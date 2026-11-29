@@ -916,7 +916,7 @@
     /* loss 曲线：先用模型里存的历史占位，训练跑起来之后改画实时 history */
     window.__chartLive = false;
     if (box && m && m.spark && m.spark.src && m.spark.src.length) {
-      box.innerHTML = chartSVG(m.spark);
+      box.innerHTML = chartSVG(m.spark) + ganChartSVG(m.spark);
       var avg = m.spark.src.slice(-100);
       var mean = avg.reduce(function (a, b) { return a + b; }, 0) / (avg.length || 1);
       if ($("chartAvg")) $("chartAvg").textContent = mean.toFixed(4);
@@ -970,6 +970,38 @@
       "</svg>";
   }
 
+  /* GAN 判别器 loss 单独一张小图：它的量级（0~1.4）和 dssim（2~4）差一个数量级，
+     挤进上面那张共享纵轴的图会把 src/dst 压成一条直线，所以给独立纵轴。
+     1.386 = 判别器在瞎猜（2·ln2，真/假两组 BCE 之和）；→0 判别器赢麻了、
+        生成器学不到东西；→2.7 反过来。 */
+  function ganChartSVG(spark) {
+    var g = (spark && spark.gan) || [];
+    var nz = g.filter(function (v) { return v > 0; });
+    if (nz.length < 2) return "";                 // GAN 没开 = 全是 0，不占地方
+    var min = Math.min.apply(null, nz), max = Math.max.apply(null, nz);
+    if (max - min < 1e-6) { min -= 0.01; max += 0.01; }
+    /* D_gan_loss 是两组 BCE 的和（真/假各一组），所以瞎猜的基准是 2*ln2 = 1.386，
+       不是单组 BCE 的 0.693 —— 实测刚开 GAN 时它就从 1.386 起步。 */
+    var span = max - min, W = 600, H = 70, BASE = 1.386;
+    function yOf(v) { return (H - ((v - min) / span) * (H - 10) - 5).toFixed(1); }
+    function pts(arr) {
+      var out = [];
+      for (var i = 0; i < arr.length; i++) {
+        out.push(((i / (arr.length - 1 || 1)) * W).toFixed(1) + "," + yOf(arr[i]));
+      }
+      return out.join(" ");
+    }
+    /* 0.693 那条线：超过它说明判别器已经压不住生成器，是一条有物理意义的基准 */
+    var base = (BASE >= min && BASE <= max)
+      ? '<line x1="0" y1="' + yOf(BASE) + '" x2="' + W + '" y2="' + yOf(BASE) +
+        '" stroke="var(--warn)" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" opacity=".7"/>'
+      : "";
+    return '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none" style="margin-top:6px">' +
+      base +
+      '<polyline fill="none" stroke="var(--warn)" stroke-width="1.8"' +
+      ' vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"' +
+      ' points="' + pts(g) + '"/></svg>';
+  }
   function movingAvg(arr, n) {
     var out = [], sum = 0;
     for (var i = 0; i < arr.length; i++) {
