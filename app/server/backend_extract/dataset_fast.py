@@ -80,10 +80,15 @@ def _features_one(path: Path):
         buf = np.fromfile(str(path), dtype=np.uint8)
         if not buf.size:
             return None
-        gray = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE)
-        if gray is None:
+        # ★ 以前只解灰度：直方图是 16 bin 的**亮度**分布，而人脸图的亮度分布
+        #   几乎一样，所以「按直方图排序」的结果基本等于随机。现在解彩色，
+        #   直方图改成 BGR 三通道各 16 bin（48 维），至少能区分冷暖/饱和度。
+        color = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+        if color is None:
             return None
+        gray = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
         small = cv2.resize(gray, (_THUMB, _THUMB), interpolation=cv2.INTER_AREA)
+        small_c = cv2.resize(color, (_THUMB, _THUMB), interpolation=cv2.INTER_AREA)
 
         # ---- dhash：9x8，相邻像素比较 → 64 bit ----
         d9 = cv2.resize(small, (9, 8), interpolation=cv2.INTER_AREA)
@@ -99,9 +104,12 @@ def _features_one(path: Path):
         e2 = float(np.var(dn.astype(np.float32))) + 1e-6
         sharp = e0 / e2
 
-        # ---- 直方图（16 bin，归一化）----
-        h, _ = np.histogram(small, bins=16, range=(0, 256))
-        hist = (h / max(1, h.sum())).astype(np.float32)
+        # ---- 直方图：BGR 三个通道各 16 bin，拼成 48 维（归一化）----
+        parts = []
+        for _ch in range(3):
+            h, _ = np.histogram(small_c[:, :, _ch], bins=16, range=(0, 256))
+            parts.append((h / max(1, h.sum())).astype(np.float32))
+        hist = np.concatenate(parts)
         return dh, sharp, hist
     except Exception:
         return None
