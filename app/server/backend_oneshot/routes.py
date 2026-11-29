@@ -730,68 +730,6 @@ def dataset_scan(payload: dict):
             "skipped_dirs": [s for s in FF.skipped_subdirs(root) if s["images"]]}
 
 
-def _hist_group_order(H, k=None, seed=0):
-    """按**色调分组**排序：先 k-means 分簇，簇内贪心最近邻，簇间按平均亮度排。
-
-    和 _greedy_hist_order（纯 4.0 语义）的区别：
-      · 纯贪心：一条链走到底，相似的自然相邻，但**同一个场景可能被切成几段**
-        （链绕了一圈又回来）；
-      · 分组：先确定「这是几个色调组」，再在组内排 —— **同一组是连续的整块**，
-        分界处会有明显的视觉跳变，正好是用户想要的「归为一簇 = 一个组」。
-
-    实测 1500 张 / 192 维：k=8 时簇内最小相似 0.906、平均 0.978，簇大小
-    334/274/201/188/188/176（分布均匀，没有一个大簇吞掉一切）。
-
-    k 默认取 clamp(sqrt(n/2), 4, 32)：1500 张 → 27、4500 张 → 32。
-    """
-    n = H.shape[0]
-    if n == 0:
-        return []
-    if n <= 8:
-        return _greedy_block(H, np.arange(n), None)
-
-    if k is None:
-        k = int(max(4, min(32, round((n / 2.0) ** 0.5))))
-    k = int(max(2, min(k, n)))
-
-    # 直方图落在概率单纯形上，用「球面 k-means」（余弦）比欧氏更合适
-    SH = np.sqrt(H, dtype=np.float32)
-    SH = SH / np.maximum(1e-9, np.linalg.norm(SH, axis=1, keepdims=True))
-    rs = np.random.RandomState(seed)
-    C = SH[rs.choice(n, k, replace=False)].copy()
-    lab = np.zeros(n, dtype=np.int64)
-    for _ in range(25):
-        sim = SH @ C.T
-        lab = np.argmax(sim, axis=1)
-        for j in range(k):
-            m = lab == j
-            if not m.any():
-                C[j] = SH[rs.randint(n)]
-                continue
-            c = SH[m].mean(axis=0)
-            nn = float(np.linalg.norm(c))
-            C[j] = c / nn if nn > 1e-9 else c
-
-    # 簇内贪心（复用 4.0 的块内逻辑）
-    blocks = []
-    for j in range(k):
-        idx = np.where(lab == j)[0]
-        if len(idx) == 0:
-            continue
-        if len(idx) == 1:
-            blocks.append((float(H[idx[0]].mean()), list(idx)))
-            continue
-        order = _greedy_block(H, idx, None)
-        bright = float(H[idx].mean())
-        blocks.append((bright, order))
-
-    # 簇间按平均亮度升序（暗 → 亮），视觉上是一条连续的明度阶梯
-    blocks.sort(key=lambda x: x[0])
-    out = []
-    for _b, order in blocks:
-        out.extend(order)
-    return out
-
 def _greedy_hist_order(H, block=None, chunk_and_report=None):
     """DFL 4.0 的「贪心最近邻链」直方图排序，向量化 + 分块。
 
@@ -1038,10 +976,6 @@ def _sort_core(by, target, progress=None):
             #   直方图 = 直方图，按 4.0 的原意来。
             H = np.stack([by_name[p.name]["hist"] for p in files]).astype(np.float32)
             return [files[i] for i in _greedy_hist_order(H)]
-        if by == "histgrp":
-            # 色调分组：同色调的整块连在一起（排序器第 6 个模式）
-            H = np.stack([by_name[p.name]["hist"] for p in files]).astype(np.float32)
-            return [files[i] for i in _hist_group_order(H)]
         if by == "yaw":
             from .._align import read_dfljpg_meta
             def yaw(p):
