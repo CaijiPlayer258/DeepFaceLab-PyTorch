@@ -414,8 +414,8 @@
           var wm = document.createElement("span");
           wm.className = "warnmark";
           wm.textContent = "⚠";
-          wm.title = "本地没有 VGG16 权重（" + j.path + "），填了不会生效"
-            + " —— 放好权重文件再开这个参数";
+          wm.setAttribute("data-tip", "本地没有 VGG16 权重，填了不会生效\n" + j.path + ""
+            + "\n放好权重文件再开这个参数");
           cc.insertBefore(wm, cc.firstChild);
         }
         try { if (window.__cfgVggMissing) window.__cfgVggMissing(j.path); } catch (e) {}
