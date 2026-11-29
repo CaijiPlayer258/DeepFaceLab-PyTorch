@@ -1065,8 +1065,16 @@ class ModelBase(object):
             from core.leras import load_events as _lev_save
             # 事件是在**失败时**才 emit 的（emit_event 只在 load 失败/重置那条路调），
             # 所以不需要再判 ok，只看 reason。
+            # ★ 优化器状态不算：动量/二阶矩丢了顶多收敛慢一点，**权重不能丢**。
+            #   而 opt 的形状和参数列表绑死（改 archi / random_warp / freeze 都会变），
+            #   形状不匹配是**正常**情况 —— 以前把它和"权重要坏"一视同仁，于是：
+            #   转换出来的模型第一次启动 → opt 形状不符 → 记一条 shape → 之后每次
+            #   save() 都被挡 → 正确的 opt 永远写不出去 → 下次启动还是同一份错的，
+            #   无限循环。用户看到的就是「每次都有这个提示」。
+            _OPT_MODS = ("src_dst_opt", "GAN_opt", "D_code_opt", "opt", "src_opt", "dst_opt")
             _bad = [e for e in _lev_save.recent_events()
-                    if str(e.get("reason") or "") in ("corrupt", "shape")]
+                    if str(e.get("reason") or "") in ("corrupt", "shape")
+                    and str(e.get("module") or "") not in _OPT_MODS]
             if _bad:
                 _mods = sorted({str(e.get("module") or "?") for e in _bad})
                 io.log_info("[!] 本轮有存档加载失败（%s）—— 取消这次备份，"
