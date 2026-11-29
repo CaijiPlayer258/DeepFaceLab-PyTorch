@@ -526,6 +526,8 @@ def model_create(body: dict):
         "max_backups": max(1, _pick("max_backups", int, 3)),
         "backup_interval": max(0, _pick("backup_interval", int, 1000)),
         "crash_threshold": float(body.get("crash_threshold") or 0.0),
+        # 身份损失权重（ArcFace）。0 = 关闭，只作用在重建分支；见 docs/42-ID-LOSS.md
+        "id_loss_power": float(body.get("id_loss_power") or 0.0),
         "pretrain": False,
         # 预训练时只跑 encoder/inter/decoder_src 一条支路，decoder_dst 不参与前向/反向，
         # 保存时权重自动同步过去。设计上预训练就是"训一个共享主干 + 一个解码器"，

@@ -48,6 +48,22 @@
       { k: "lr_dropout", l: "LR Dropout", t: "seg", o: ["n", "y", "cpu"], v: "n" },
       { k: "pia_cycle_power", l: "PIA 周期", t: "num", v: "1.0" }
     ]},
+    { t: "损失", note: "0 = 关闭", rows: [
+      /* 三项按「谁约束像素、谁约束高层特征、谁约束身份」排，和论文术语对齐：
+           Reconstruction Loss / Perceptual Loss / Identity Loss。
+         「VGG感知」那种叫法只说了实现（用 VGG16 提特征），没说它是什么损失 ——
+         换成 Perceptual Loss（Johnson et al. 2016）才和文献一致。 */
+      { k: "masked_training", l: "重建损失 · 遮罩内", t: "sw", v: 1,
+        d: "Reconstruction Loss（DSSIM + MSE）。开启后只在遮罩区域内计算，遮罩外不参与" },
+      { k: "eyes_mouth_prio", l: "重建损失 · 嘴眼优先", t: "sw", v: 0,
+        d: "提高眼睛/嘴部区域的权重；区域大小用「眼睛缩放」「嘴巴范围」调" },
+      { k: "edge_enhance_power", l: "重建损失 · 边缘增强", t: "num", v: "0.0",
+        d: "把 pred 用模型自己的遮罩合成回原图再算一次，强化轮廓；0.0~20.0" },
+      { k: "vgg_perceptual_power", l: "感知损失", t: "num", v: "0.0",
+        d: "Perceptual Loss（Johnson et al. 2016）。VGG16 四层特征做 L1，0~100，50 ≈ 与重建损失等权" },
+      { k: "id_loss_power", l: "身份损失", t: "num", v: "0.0",
+        d: "Identity Loss（ArcFace）。只加在重建分支；0.15 安全，1.0 更锐但早期会塌" }
+    ]},
     { t: "GAN 训练参数", rows: [
       { k: "gan_power", l: "GAN 强度", t: "num", v: "0.0", d: "0 = 关闭 GAN" },
       { k: "gan_patch_size", l: "GAN 块大小", t: "num", v: "32" },
@@ -75,7 +91,6 @@
       { k: "random_color_alg", l: "偏色算法", t: "sel", o: ["none", "direct", "rct", "mt", "lct"], v: "none",
         d: "对输入图像随机偏色、重建目标不变：让模型无论输入什么颜色的人脸，都只解码出正常颜色的人脸" },
       { k: "random_color_power", l: "偏色强度", t: "num", v: "0.0", d: "0.0~1.0" },
-      { k: "edge_enhance_power", l: "边缘增强", t: "num", v: "0.0", d: "0.0~20.0" },
       { k: "eyes_scale", l: "眼睛缩放", t: "num", v: "1.0", d: "0.25~2.0" }
     ]},
     { t: "冻结层参数", rows: [

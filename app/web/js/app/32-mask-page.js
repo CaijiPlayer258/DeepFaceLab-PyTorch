@@ -36,17 +36,10 @@
       t: "训练参数 · 补充",
       note: "4.0 training_config_page 同名项",
       rows: [
-        { k: "masked_training", l: "遮罩训练", t: "sw", v: 1, d: "启用后只在遮罩区域内计算损失" },
+        /* masked_training / eyes_mouth_prio 已移到「损失」卡（25-train-cfg.js）—— */
+        /* 它们约束的是重建损失怎么算，不是训练编排。                          */
         { k: "blur_out_mask", l: "遮罩羽化", t: "sw", v: 0, d: "对输入的 mask 外周做高斯模糊" },
-        { k: "eyes_mouth_prio", l: "嘴眼优先", t: "sw", v: 0, d: "优先训练嘴部和眼部区域" },
         { k: "backup_interval", l: "备份间隔", t: "num", v: "1000", d: "每 N 次迭代自动保存一次，0 = 关闭" }
-      ]
-    },
-    {
-      t: "补丁参数 · 补充",
-      note: "0 = 关闭",
-      rows: [
-        { k: "vgg_perceptual_power", l: "VGG感知", t: "num", v: "0.0", d: "VGG16 特征 L1 损失，0~100，50 约等于与重建损失等权" }
       ]
     },
     {
