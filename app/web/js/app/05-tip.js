@@ -4,12 +4,22 @@
 
    两种定位模式：
      · 默认 —— 挂在元素正下方（下面放不下翻到上方），适合表单里的 ⚠
-     · data-tip-mode="follow" —— 跟着鼠标走，适合侧栏折叠后的图标（鼠标可能停在
-       图标的任意位置，锚点会显得飘）
+     · data-tip-mode="follow" —— 跟着鼠标走，适合侧栏折叠后的图标
+
+   防闪（踩过的坑）：
+     mouseover / mouseout 会冒泡。鼠标在同一个 [data-tip] 元素内部从 svg 滑到 span，
+     也会来一对 out+over —— 照直处理就是 hide 再重新计时，于是闪。
+     两条闸：
+       ① mouseover 认 pending/cur：同一个元素再来一律不管
+       ② mouseout 看 relatedTarget：还在这个元素里面就不收
+     另外尺寸只在文字变化时量一次（offsetWidth 会强制 reflow，每帧读会卡）。
  */
 (function () {
   "use strict";
-  var tip = null, timer = 0, followEl = null, lastX = 0, lastY = 0;
+  var tip = null, timer = 0;
+  var cur = null;       /* 当前 tip 对应的元素 */
+  var pending = null;   /* 正在等延迟的那个元素 */
+  var follow = false, wx = 0, wy = 0, tw = 0, th = 0;
 
   function ensure() {
     if (tip) return tip;
@@ -19,56 +29,61 @@
     return tip;
   }
 
-  function clamp(x, y, w, h) {
+  function measure() {
+    var t = ensure();
+    tw = t.offsetWidth;
+    th = t.offsetHeight;
+  }
+
+  function clamp(x, y) {
     /* 右下放不下就往左上翻，再夹进视口 8px */
-    if (x + w > window.innerWidth - 8) x = x - w - 28;
+    if (x + tw > window.innerWidth - 8) x = x - tw - 28;
     if (x < 8) x = 8;
-    if (y + h > window.innerHeight - 8) y = y - h - 36;
+    if (y + th > window.innerHeight - 8) y = y - th - 36;
     if (y < 8) y = 8;
     return [Math.round(x), Math.round(y)];
   }
 
-  function placeFollow(cx, cy) {
+  function place() {
     var t = ensure();
-    var p = clamp(cx + 14, cy + 18, t.offsetWidth, t.offsetHeight);
-    t.style.left = p[0] + "px";
-    t.style.top = p[1] + "px";
-  }
-
-  function placeAnchor(el) {
-    var t = ensure();
-    var w = t.offsetWidth, h = t.offsetHeight;
-    var r = el.getBoundingClientRect();
-    var x = r.left + r.width / 2 - w / 2;
-    var y = r.bottom + 8;
-    var p = clamp(x, y, w, h);
+    var x, y;
+    if (follow) {
+      x = wx + 14; y = wy + 18;
+    } else {
+      var r = cur.getBoundingClientRect();
+      x = r.left + r.width / 2 - tw / 2;
+      y = r.bottom + 8;
+    }
+    var p = clamp(x, y);
     t.style.left = p[0] + "px";
     t.style.top = p[1] + "px";
   }
 
   function show(el) {
-    var text = el.getAttribute("data-tip");
+    var text = el.getAttribute("data-tip") || "";
     if (!text) return;
     var t = ensure();
-    t.textContent = text;
-    t.classList.add("on");
-    if (el.getAttribute("data-tip-mode") === "follow") {
-      followEl = el;
-      placeFollow(lastX || 0, lastY || 0);
-    } else {
-      followEl = null;
-      placeAnchor(el);
+    if (t.textContent !== text) {
+      t.textContent = text;
+      measure();                       /* 文字变了才量，别的都是读缓存 */
+    } else if (!tw || !th) {
+      measure();
     }
+    cur = el;
+    follow = el.getAttribute("data-tip-mode") === "follow";
+    place();
+    t.classList.add("on");
   }
 
   function hide() {
     clearTimeout(timer);
-    followEl = null;
+    pending = null;
+    cur = null;
     if (tip) tip.classList.remove("on");
   }
 
-  /* ---- 侧栏折叠时，导航图标挂上名字（跟随鼠标）----
-     展开态文字就在旁边，再弹一个浮层是噪音，所以只在 .collapsed 下挂。 */
+  /* ---- 侧栏折叠时给导航图标挂名字（跟随鼠标）----
+     展开态文字就在旁边，再弹浮层是噪音，所以只在 .collapsed 下挂。 */
   function syncNavTips() {
     var collapsed = !!document.querySelector(".app.collapsed");
     document.querySelectorAll(".side .nav, .foot .nav").forEach(function (el) {
@@ -99,20 +114,26 @@
   document.addEventListener("mouseover", function (e) {
     var el = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
     if (!el) return;
+    if (el === cur || el === pending) return;      /* ★ 同一个元素内部移动：什么都不做 */
     clearTimeout(timer);
-    timer = setTimeout(function () { show(el); }, 130);
+    pending = el;
+    timer = setTimeout(function () { pending = null; show(el); }, 130);
   });
-
-  document.addEventListener("mousemove", function (e) {
-    lastX = e.clientX;
-    lastY = e.clientY;
-    if (followEl) placeFollow(lastX, lastY);
-  }, { passive: true });
 
   document.addEventListener("mouseout", function (e) {
     var el = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
-    if (el) hide();
+    if (!el) return;
+    /* ★ 还在这个元素里面（只是换了个子节点）→ 不收 */
+    if (e.relatedTarget && el.contains(e.relatedTarget)) return;
+    if (el === pending) { clearTimeout(timer); pending = null; }
+    if (el === cur) hide();
   });
+
+  document.addEventListener("mousemove", function (e) {
+    wx = e.clientX;
+    wy = e.clientY;
+    if (cur && follow) place();
+  }, { passive: true });
 
   document.addEventListener("mousedown", hide, true);
   window.addEventListener("scroll", hide, true);
