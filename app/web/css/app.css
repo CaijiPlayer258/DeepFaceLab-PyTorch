@@ -67,11 +67,11 @@ body { font-family: var(--font); }
   /* Material 3 elevation：双层 —— 一层贴近物体的锐影 + 一层散开的柔影。
      原来全站是"一个 24~110px 的大 blur + 高 alpha"，看着发闷、像贴纸。
      Material 的做法是 blur 不超过 12px、alpha 不超过 .30，靠两层叠出层次。 */
-  --elev-1: 0 1px 2px rgba(0,0,0,.30), 0 1px 3px 1px rgba(0,0,0,.15);
-  --elev-2: 0 1px 2px rgba(0,0,0,.30), 0 2px 6px 2px rgba(0,0,0,.15);
-  --elev-3: 0 1px 3px rgba(0,0,0,.30), 0 4px 8px 3px rgba(0,0,0,.15);
-  --elev-4: 0 2px 3px rgba(0,0,0,.30), 0 6px 10px 4px rgba(0,0,0,.15);
-  --elev-5: 0 4px 4px rgba(0,0,0,.30), 0 8px 12px 6px rgba(0,0,0,.15);
+  --elev-1: 0 1px 2px rgba(0,0,0,.28), 0 1px 3px -2px rgba(0,0,0,.14);
+  --elev-2: 0 1px 2px rgba(0,0,0,.28), 0 2px 6px -4px rgba(0,0,0,.14);
+  --elev-3: 0 1px 3px rgba(0,0,0,.28), 0 4px 8px -4px rgba(0,0,0,.14);
+  --elev-4: 0 2px 3px rgba(0,0,0,.28), 0 6px 10px -4px rgba(0,0,0,.14);
+  --elev-5: 0 4px 4px rgba(0,0,0,.28), 0 8px 12px -4px rgba(0,0,0,.14);
 }
 /* 浅色也要能显式声明：揭幕用的克隆层需要独立于外层主题 */
 [data-theme="light"]{
@@ -98,11 +98,11 @@ body { font-family: var(--font); }
   --accent-rgb:242,242,244;
   --ok:#3ddc84; --warn:#f0b429; --bad:#ff6467;
   /* 深色下同样的几何，alpha 提高一档才看得见（黑底吃阴影） */
-  --elev-1: 0 1px 2px rgba(0,0,0,.55), 0 1px 3px 1px rgba(0,0,0,.38);
-  --elev-2: 0 1px 2px rgba(0,0,0,.55), 0 2px 6px 2px rgba(0,0,0,.38);
-  --elev-3: 0 1px 3px rgba(0,0,0,.55), 0 4px 8px 3px rgba(0,0,0,.38);
-  --elev-4: 0 2px 3px rgba(0,0,0,.55), 0 6px 10px 4px rgba(0,0,0,.38);
-  --elev-5: 0 4px 4px rgba(0,0,0,.55), 0 8px 12px 6px rgba(0,0,0,.38);
+  --elev-1: 0 1px 2px rgba(0,0,0,.50), 0 1px 3px -2px rgba(0,0,0,.34);
+  --elev-2: 0 1px 2px rgba(0,0,0,.50), 0 2px 6px -4px rgba(0,0,0,.34);
+  --elev-3: 0 1px 3px rgba(0,0,0,.50), 0 4px 8px -4px rgba(0,0,0,.34);
+  --elev-4: 0 2px 3px rgba(0,0,0,.50), 0 6px 10px -4px rgba(0,0,0,.34);
+  --elev-5: 0 4px 4px rgba(0,0,0,.50), 0 8px 12px -4px rgba(0,0,0,.34);
   --ok-rgb:61,220,132; --warn-rgb:240,180,41; --bad-rgb:255,100,103;
   --shadow:0 1px 2px rgba(0,0,0,.5),0 12px 36px rgba(0,0,0,.55);
   --shadow-high:0 14px 40px rgba(0,0,0,.66);
