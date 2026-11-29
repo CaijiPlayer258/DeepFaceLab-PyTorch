@@ -64,6 +64,14 @@ body { font-family: var(--font); }
   --aux-violet-muted:#4c3a8a; --aux-sky:#60a5fa;
   --shadow:0 1px 2px rgba(0,0,0,.05),0 10px 30px rgba(0,0,0,.07);
   --shadow-high:0 12px 34px rgba(20,20,40,.16);
+  /* Material 3 elevation：双层 —— 一层贴近物体的锐影 + 一层散开的柔影。
+     原来全站是"一个 24~110px 的大 blur + 高 alpha"，看着发闷、像贴纸。
+     Material 的做法是 blur 不超过 12px、alpha 不超过 .30，靠两层叠出层次。 */
+  --elev-1: 0 1px 2px rgba(0,0,0,.30), 0 1px 3px 1px rgba(0,0,0,.15);
+  --elev-2: 0 1px 2px rgba(0,0,0,.30), 0 2px 6px 2px rgba(0,0,0,.15);
+  --elev-3: 0 1px 3px rgba(0,0,0,.30), 0 4px 8px 3px rgba(0,0,0,.15);
+  --elev-4: 0 2px 3px rgba(0,0,0,.30), 0 6px 10px 4px rgba(0,0,0,.15);
+  --elev-5: 0 4px 4px rgba(0,0,0,.30), 0 8px 12px 6px rgba(0,0,0,.15);
 }
 /* 浅色也要能显式声明：揭幕用的克隆层需要独立于外层主题 */
 [data-theme="light"]{
@@ -89,6 +97,12 @@ body { font-family: var(--font); }
   --surface-raised:#1e1e24; --surface-hover:#232329;
   --accent-rgb:242,242,244;
   --ok:#3ddc84; --warn:#f0b429; --bad:#ff6467;
+  /* 深色下同样的几何，alpha 提高一档才看得见（黑底吃阴影） */
+  --elev-1: 0 1px 2px rgba(0,0,0,.55), 0 1px 3px 1px rgba(0,0,0,.38);
+  --elev-2: 0 1px 2px rgba(0,0,0,.55), 0 2px 6px 2px rgba(0,0,0,.38);
+  --elev-3: 0 1px 3px rgba(0,0,0,.55), 0 4px 8px 3px rgba(0,0,0,.38);
+  --elev-4: 0 2px 3px rgba(0,0,0,.55), 0 6px 10px 4px rgba(0,0,0,.38);
+  --elev-5: 0 4px 4px rgba(0,0,0,.55), 0 8px 12px 6px rgba(0,0,0,.38);
   --ok-rgb:61,220,132; --warn-rgb:240,180,41; --bad-rgb:255,100,103;
   --shadow:0 1px 2px rgba(0,0,0,.5),0 12px 36px rgba(0,0,0,.55);
   --shadow-high:0 14px 40px rgba(0,0,0,.66);
@@ -284,7 +298,7 @@ table.t tr:last-child td{border-bottom:0}
   padding:12px 14px;border-radius:12px;overflow:hidden;
   background:var(--panel);
   border:1px solid var(--line-strong);
-  box-shadow:0 10px 30px -6px rgba(0,0,0,.55), 0 2px 8px -2px rgba(0,0,0,.4);
+  box-shadow:var(--elev-4);
   transform-origin:bottom center;
   transition:bottom .24s cubic-bezier(.2,.8,.2,1), transform .24s cubic-bezier(.2,.8,.2,1), opacity .24s ease;
   will-change:bottom,transform,opacity;
@@ -1715,7 +1729,7 @@ html[data-theme="dark"] { --chart-src: #7f8cf0; --chart-dst: #e8b04a; }
   background: var(--panel);
   border: 1px solid var(--line-strong);
   border-radius: 12px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, .14), 0 2px 8px rgba(0, 0, 0, .08);
+  box-shadow: var(--elev-3);
   -webkit-app-region: no-drag;
 }
 .flyout.on {
@@ -1797,7 +1811,7 @@ html[data-theme="dark"] { --chart-src: #7f8cf0; --chart-dst: #e8b04a; }
   border: 1px solid var(--line-strong);
   border-radius: 14px;
   padding: 20px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, .26);
+  box-shadow: var(--elev-5);
   animation: cardIn .18s cubic-bezier(.25,.46,.45,.94);
 }
 @keyframes cardIn {
@@ -4130,7 +4144,7 @@ html[data-theme="dark"] #p-merge .mgempty { background: rgba(12, 16, 24, .42); }
   min-width: 100%; max-height: 260px; overflow: auto;
   padding: 5px; border: 1px solid var(--line); border-radius: 10px;
   background: var(--panel);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, .28);
+  box-shadow: var(--elev-2);
   opacity: 0; transform: translateY(-6px) scale(.985);
   transform-origin: top right; pointer-events: none;
   transition: opacity .14s ease, transform .14s ease;
@@ -6604,7 +6618,7 @@ html[data-theme="light"] .cvroundbtn:hover{background:#27272a;
   background: var(--panel-2, #1a1a1f);
   border: 1px solid var(--line, #26262d);
   border-radius: 14px;
-  box-shadow: var(--shadow-high, 0 24px 60px rgba(0,0,0,.6));
+  box-shadow: var(--elev-5);
   overflow: hidden;
 }
 
@@ -6891,7 +6905,7 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
   font: 12px/1.6 var(--font); letter-spacing: .01em;
   /* pre-line：文案里用 \n 分段，长路径单独占一行，不会把上一句挤断 */
   white-space: pre-line; word-break: break-word;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .18), 0 2px 6px rgba(0, 0, 0, .12);
+  box-shadow: var(--elev-2);
   opacity: 0; transform: translateY(-3px) scale(.985);
   transition: opacity .13s ease, transform .13s ease;
 }
@@ -6899,5 +6913,5 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
 /* 深色主题下反色：浅底 + 深字，避免"黑底压在黑底上"看不出来 */
 [data-theme="dark"] .dshtip {
   background: #f4f4f7; color: #1a1a1f;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .35);
+  box-shadow: var(--elev-3);
 }
