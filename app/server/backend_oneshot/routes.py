@@ -804,9 +804,18 @@ def _sort_core(by, target, progress=None):
             dist = (bits != ref).sum(axis=1)
             return [files[i] for i in np.argsort(dist, kind="stable")]
         if by == "hist":
-            # sum(..., None) 会拿 None 去加 ndarray，直接 TypeError（历史遗留）
-            mean = np.stack([by_name[p.name]["hist"] for p in files]).mean(axis=0)
-            return sorted(files, key=lambda p: -float((by_name[p.name]["hist"] * mean).sum()))
+            # ★ 以前是「与平均直方图的内积」—— 16 维灰度直方图的内积几乎全落在
+            #   0.99x 上，差异在小数点后第三位，排出来就是随机顺序（用户反馈
+            #   「这个直方图没啥规律」）。现在两处一起改：
+            #     · 特征换成 BGR 三通道各 16 bin（48 维，见 dataset_fast._features_one）
+            #     · 度量换成巴氏系数 sum(sqrt(h1*h2))，对「形状相似度」比内积敏感
+            H = np.stack([by_name[p.name]["hist"] for p in files]).astype(np.float64)
+            mean = H.mean(axis=0)
+            mean = mean / max(1e-9, float(mean.sum()))
+            # 三个通道各自归一化（每段 sum=1），所以 H.sum()=3 —— 除以 3 让巴氏系数
+            # 回到 0~1 的常规区间，不然界面上会看到 1.1~1.7 这种反直觉的数。
+            bc = np.sqrt(H * mean).sum(axis=1) / 3.0
+            return [files[i] for i in np.argsort(-bc, kind="stable")]
         if by == "yaw":
             from .._align import read_dfljpg_meta
             def yaw(p):
