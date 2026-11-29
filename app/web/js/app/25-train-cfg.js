@@ -45,7 +45,6 @@
       { k: "lr_plateau_patience", l: "平台耐心", t: "num", v: "0", d: "连续 N 轮不降才衰减" },
       { k: "lr_plateau_min_ratio", l: "平台最小比例", t: "num", v: "0.1" },
       { k: "lr_warmup_steps", l: "LR 预热步数", t: "num", v: "0", d: "0 = 关闭；前 N 步线性升温" },
-      { k: "lr_dropout", l: "LR Dropout", t: "seg", o: ["n", "y", "cpu"], v: "n" },
       { k: "pia_cycle_power", l: "PIA 周期", t: "num", v: "1.0" }
     ]},
     { t: "损失", note: "0 = 关闭", rows: [
