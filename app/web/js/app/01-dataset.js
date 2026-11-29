@@ -115,14 +115,18 @@
         }
         /* 速度按**阶段**单独算：rename 阶段 done 从 0 重来，如果继续用总耗时
            当分母，速度会从 700 直接掉到 90 再爬回来 —— 曲线上就是那个 V 形下坠。 */
-        var _phase = "", _phaseT0 = 0;
+        var _phase = "", _phaseT0 = 0, _fresh = true;
         var timer = setInterval(function () {
           fetch("/api/dataset/sort/status").then(function (r) { return r.json(); }).then(function (s) {
             var total = Number(s.total) || 0;
             var done = Number(s.done) || 0;
             var el0 = Number(s.elapsed) || 0;
-            if (String(s.phase) !== _phase) { _phase = String(s.phase); _phaseT0 = el0; }
+            if (String(s.phase) !== _phase) { _phase = String(s.phase); _phaseT0 = el0; _fresh = true; }
             var segEl = Math.max(0, el0 - _phaseT0);
+            /* 阶段刚切换的 1 秒内不采样：这时 done 从 0 重新累积、segEl 又很小，
+               算出来的速度接近 0，画在曲线上就是那个 V 形下坠。 */
+            var skipSample = _fresh && segEl < 1.0;
+            if (segEl >= 1.0) _fresh = false;
             /* 两个阶段各自 0→100%，直接拿 done/total 当总进度会让曲线在 100% 断掉
                （速度曲线的 x 只增不减，rename 阶段的点全被丢掉）。这里按阶段折算
                成一条 0~100% 的总进度：提特征 0~85%，改名 85~100%。 */
@@ -135,7 +139,7 @@
             var eta = (spd > 0 && total > done) ? Math.round((total - done) / spd) : 0;
             dsRunPaint({ pct: pct, msg: s.msg || s.phase || "处理中",
                          done: done, total: total, speed: spd, eta: eta,
-                         running: !!s.running });
+                         noSample: skipSample, running: !!s.running });
             if (!s.running) {
               clearInterval(timer);
               if (s.error) {
