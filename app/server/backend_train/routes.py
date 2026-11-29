@@ -256,7 +256,7 @@ def train_stop(body: dict = None):
                     # 先打标记再杀：worker 的收尾逻辑靠 _train_job["stopping"] 判断
                     # 「是用户停的还是崩的」。少了这一步，主动停止会被显示成
                     # 「训练失败 · 训练进程退出码 15」（psutil.kill = SIGTERM = 15）。
-                    _mark_stopping(name)
+                    _mark_stopping()
                     _kill_train_tree()
                     return {"ok": True, "graceful": False,
                             "msg": "训练还在加载模型（未进入迭代），已直接结束"}
@@ -269,7 +269,7 @@ def train_stop(body: dict = None):
             break
         time.sleep(1)
     if _app_mod._train_proc is not None and _app_mod._train_proc.poll() is None:
-        _mark_stopping(name)
+        _mark_stopping()
         _kill_train_tree()
         return {"ok": True, "graceful": False, "msg": "已强制结束（没等到它自己退出）"}
     return {"ok": True, "graceful": graceful,
