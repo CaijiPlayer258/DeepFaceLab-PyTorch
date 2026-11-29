@@ -498,7 +498,9 @@ class SampleLoaderV4:
                 return
             self.pak_samples = samples
             # file_paths 用伪路径占位（实际 prefetch 用 pak_samples 索引）
-            self.file_paths = [f"pak://{i}" for i in range(len(samples))]
+            _pak_idx = list(range(len(samples)))
+            random.shuffle(_pak_idx)          # 同上：顺序取之前先打乱
+            self.file_paths = [f"pak://{i}" for i in _pak_idx]
             self.total_file_count = len(samples)
             print(f"[SampleLoaderV4] PAK 加载完成: {self.total_file_count} 个打包样本")
         else:
@@ -509,6 +511,10 @@ class SampleLoaderV4:
                 if f.suffix.lower() in valid_extensions:
                     paths.append(str(f))
 
+            # 打乱：get_batch 改成顺序取（popleft）之后，随机性必须在这里给，
+            # 否则每个 batch 都是目录里相邻的几十张（同一段视频的连续帧），
+            # 等于变相降低了样本多样性。
+            random.shuffle(paths)
             self.file_paths = paths
             self.total_file_count = len(paths)
             print(f"[SampleLoaderV4] 扫描完成: {self.total_file_count} 个文件")
@@ -558,17 +564,13 @@ class SampleLoaderV4:
 
         batch = []
 
-        # 1) 从缓冲中随机采样（仅从 buffer 读取，queue 由 consumer 线程独占）
+        # 1) 从缓冲里顺序取（popleft，O(1)）
+        #    以前是 random.sample(range(buf_len), bs) + list(buffer) + 重建 deque：
+        #    每步要把 512 项的 buffer 整个浅拷贝一遍、再筛 480 项 append 回去。
+        #    而随机的目的（打散样本）在 _scan_files 里 shuffle 一次就够了。
         with self.buffer_lock:
-            buf_len = len(self.buffer)
-            if buf_len >= self.batch_size:
-                idxs = random.sample(range(buf_len), self.batch_size)
-                buf_list = list(self.buffer)
-                batch = [buf_list[i] for i in idxs]
-                skip = set(idxs)
-                remaining = [buf_list[i] for i in range(buf_len) if i not in skip]
-                self.buffer.clear()
-                self.buffer.extend(remaining)
+            if len(self.buffer) >= self.batch_size:
+                batch = [self.buffer.popleft() for _ in range(self.batch_size)]
 
         # 2) 缓冲不足时等待 consumer 线程填充
         while len(batch) < self.batch_size:
