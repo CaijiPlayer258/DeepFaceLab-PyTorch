@@ -11,6 +11,8 @@ SampleGeneratorV2 - V2 样本生成器
 4. 不包含偏航角均衡采样（由 SampleLoaderV4 完成）
 """
 
+import time
+
 import cv2
 import numpy as np
 
@@ -55,6 +57,23 @@ class SampleGeneratorV2(SampleGeneratorBase):
         self.ct_loader = ct_loader
         self._last_filenames = []
 
+        # ---- 增强流水线：和 GPU 计算重叠 ----
+        #
+        # 以前 generate_next() 是「取批次 → 在主线程算完增强 → 返回」，GPU 在这段
+        # 200ms 里完全空转；而 GPU 自己算的那 300ms 里，训练线程又在等它。两段
+        # 串行，500ms/步，GPU 利用率只有 60%。
+        #
+        # 现在改成「拿上一批已经算好的结果，同时把下一批丢给后台线程」——
+        # CPU 的增强和 GPU 的前反向就**同时**跑了。用线程而不是进程：
+        # cv2.warpAffine / resize / numpy 都释放 GIL，没有全局锁争用，而且省掉
+        # 每步 30MB 的跨进程 pickle（那是多进程方案在这里不划算的原因）。
+        from concurrent.futures import ThreadPoolExecutor
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="aug")
+        self._aug_fut = None
+        self._primed = False
+        self._aug_ms = []          # 最近几次增强耗时（毫秒），诊断用
+        self._waited_ms = 0.0      # 上一次等后台结果等了多久（≈0 说明重叠成功）
+
         if getattr(loader, 'total_file_count', 0) > 0:
             self.initialized = True
 
@@ -66,6 +85,13 @@ class SampleGeneratorV2(SampleGeneratorBase):
         return self.initialized
 
     def close(self):
+        ex = getattr(self, "_executor", None)
+        if ex is not None:
+            self._executor = None
+            try:
+                ex.shutdown(wait=False)
+            except Exception:
+                pass
         if hasattr(self, 'loader') and self.loader is not None:
             try:
                 self.loader.shutdown()
@@ -111,15 +137,46 @@ class SampleGeneratorV2(SampleGeneratorBase):
         if not self.is_initialized():
             return None
 
+        # 1) 取上一批**已经算好**的增强结果（GPU 算上一步时后台线程就做完了）
+        prev = None
+        if self._aug_fut is not None:
+            _t0 = time.perf_counter()
+            try:
+                prev = self._aug_fut.result()
+            except Exception:
+                prev = None
+            self._waited_ms = (time.perf_counter() - _t0) * 1000.0
+            self._aug_fut = None
+
+        # 2) 立刻取下一批原始样本，丢给后台线程
         batch = self.loader.get_batch()
         if not batch or len(batch) == 0:
-            return None
+            return prev
 
-        # 自动从 ct_loader 获取配对批次用于色彩迁移
-        if paired_batch is None and self.ct_loader is not None:
-            paired_batch = self.ct_loader.get_batch()
+        ct_batch = paired_batch
+        if ct_batch is None and self.ct_loader is not None:
+            ct_batch = self.ct_loader.get_batch()
 
-        return self._process_batch(batch, paired_batch=paired_batch)
+        ex = getattr(self, "_executor", None)
+        if not self._primed or ex is None:
+            # 第一次没有「上一批」可拿，只能同步算这一批 ——
+            # 但**同时**要把下一批排进后台，否则第二次进来 _aug_fut 还是 None，
+            # 会返回 None 让上层报「生成器返回空数据」。
+            self._primed = True
+            _t0 = time.perf_counter()
+            out = self._process_batch(batch, paired_batch=ct_batch)
+            self._aug_ms.append((time.perf_counter() - _t0) * 1000.0)
+            if len(self._aug_ms) > 64:
+                del self._aug_ms[:32]
+            if ex is not None:
+                nxt = self.loader.get_batch()
+                if nxt:
+                    nct = self.ct_loader.get_batch() if self.ct_loader is not None else None
+                    self._aug_fut = ex.submit(self._process_batch, nxt, nct)
+            return out
+
+        self._aug_fut = ex.submit(self._process_batch, batch, ct_batch)
+        return prev
 
     # ------------------------------------------------------------------
     # 批处理核心
