@@ -1286,7 +1286,11 @@ class ModelBase(object):
                     f"  3. 所有图片都被拒绝（参见前置错误日志）\n"
                     f"请检查 {side} 人脸集路径。"
                 )
-            sample.append(deepcopy(gen_result))
+            # 以前这里是 deepcopy(gen_result)：V2 的 _process_batch 尾部
+            # `return [np.stack(arr, axis=0) for arr in per_type]` 每次都分配新数组，
+            # 下游不可能改写 generator 的内存 —— 这一深拷贝纯粹在每步多搬
+            # 18~24 MB（bs=24/32 的 float32 图）。换成浅拷贝 list 就够。
+            sample.append(list(gen_result))
             if hasattr(generator, 'get_last_filenames'):
                 filenames.append(generator.get_last_filenames())
             else:
