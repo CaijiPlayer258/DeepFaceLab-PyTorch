@@ -281,6 +281,22 @@ def _load_optimizer(opt, filename, iter_=0, emit=True, stream=None, forced_reaso
         reset = opt.reset_state() or {}
     except Exception:
         pass
+    # ★ 暴力覆盖：刚重置出来的新状态**立刻**落盘。
+    #
+    #   以前只重置内存、等下一个 save 周期去写。问题是提示里已经写着
+    #   「已重置该模块状态」，磁盘上却还是那份读不回来的旧文件 ——
+    #   没跑到保存点（用户中途停）、或者保存被别的闸门拦住，下次启动就
+    #   原样重演一遍：加载失败 → 重置 → 还是那份 → 每次的优化器都是新的。
+    #   loss 曲线也就每次从高掉下来一次（动量/二阶矩清零，等效学习率突然变大）。
+    #
+    #   优化器状态丢了顶多收敛慢一点，不值得为它留一份永远读不回来的文件。
+    try:
+        opt.save_weights(filename)
+        print("[!] %s: 磁盘上那份读不回来，已用新状态覆盖（下次启动不会再报）"
+              % optimizer_label(opt), flush=True)
+    except Exception as _e:                                  # noqa: BLE001
+        print("[!] %s: 覆盖旧状态失败（%s: %s）—— 下次启动仍会重复这条"
+              % (optimizer_label(opt), type(_e).__name__, str(_e)[:120]), flush=True)
     exp, fnd, total, truncated = _trim_shapes(res)
     res.expected_shapes, res.found_shapes = exp, fnd
     event = _lev.make_event(
