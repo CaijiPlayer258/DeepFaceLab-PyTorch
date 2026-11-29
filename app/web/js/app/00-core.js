@@ -1388,6 +1388,11 @@
       ' data-step="' + i + '">开始处理</button>';
     acts.querySelector("button").addEventListener("click", function () {
       if (i === 0) { dsRun(); return; }
+      /* ★ 排序器（i === 1）以前**根本没有分支** —— 点「开始处理」只会掉进下面那条
+         「这一节的后端还没接」的 toast，从来不会打到任何后端接口。
+         用户反馈的「按相似人脸排序，按钮按了没反应」就是这个：不是慢、不是没进度，
+         是压根没接。后端 /api/dataset/sort 一直是好的（实测 4561 张 7 秒排完）。 */
+      if (i === 1) { runStep(1); return; }
       if (i === 2) { dsMask(); return; }
       toast(MODULES[i].n, "这一节的后端还没接", "info");
     });
