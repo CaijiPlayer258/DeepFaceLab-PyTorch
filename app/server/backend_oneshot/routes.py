@@ -730,16 +730,54 @@ def dataset_scan(payload: dict):
             "skipped_dirs": [s for s in FF.skipped_subdirs(root) if s["images"]]}
 
 
-@router.post("/api/dataset/sort")
-def dataset_sort(payload: dict):
-    """按指定特征排序并重命名（sorted_00001_原名.jpg），可逆。"""
-    by = payload.get("by") or "blur"
-    target = _norm_target(payload.get("dir") or "data_src")
+# ---------------- 数据集排序（后台任务 + 进度） ----------------
+#
+# 为什么要有 start/status 这一对：排序本身要「全量提取特征 + 两段式重命名」，
+# 4 万张实测约 60 秒（提取 26s + 改名 34s）。原来是**同步**的一个 POST，
+# 60 秒里前端只有一句静态的「正在排序」，用户等了半分钟以为按钮没反应，
+# 去点别的或者刷新页面 —— 表现就是「按了没反应」。
+#
+# 现在：start 立刻返回、后台线程干活、前端轮询 status 画真实进度。
+# 老的同步端点保留（/api/dataset/sort），给脚本和兼容用。
+_SORT_LOCK = threading.Lock()
+_SORT_JOB = {
+    "running": False, "phase": "", "done": 0, "total": 0,
+    "by": "", "count": 0, "error": "", "started": 0.0,
+    "elapsed": 0.0, "msg": "",
+}
+
+
+def _sort_set(**kw):
+    with _SORT_LOCK:
+        _SORT_JOB.update(kw)
+
+
+def _sort_get():
+    with _SORT_LOCK:
+        d = dict(_SORT_JOB)
+    if d.get("running") and d.get("started"):
+        d["elapsed"] = round(time.time() - float(d["started"]), 1)
+    return d
+
+
+def _sort_progress_cb(phase, done, total, msg):
+    _sort_set(phase=phase, done=int(done), total=int(total), msg=str(msg))
+
+
+def _sort_core(by, target, progress=None):
+    """按指定特征排序并重命名（sorted_00001_原名.jpg），可逆。
+
+    progress(phase, done, total, msg)：phase 是 extract / rename，
+    由调用方决定要不要接（同步端点传 None 就完全不报）。
+    """
     root, _redirected = _resolve_root(target)
 
     files = FF.list_images(root)
     if not files:
-        return {"ok": True, "count": 0}
+        return {"ok": True, "count": 0, "by": by, "total": 0}
+
+    if progress:
+        progress("extract", 0, len(files), "正在提取特征 0 / %d" % len(files))
 
     def order_key():
         if by == "origname":
@@ -748,7 +786,12 @@ def dataset_sort(payload: dict):
             def base(n):
                 return re.sub(r"^sorted_\d+_", "", n)
             return sorted(files, key=lambda p: base(p.name))
-        recs, _bad = FF.extract_cached(root, files, workers=8)
+        def _p(d, t):
+            if progress:
+                progress("extract", d, t, "正在提取特征 %d / %d" % (d, t))
+
+        recs, _bad = FF.extract_cached(root, files, workers=8,
+                                       progress=_p if progress else None)
         by_name = {r["name"]: r for r in recs}
         if by == "blur":
             return sorted(files, key=lambda p: -by_name[p.name]["sharp"])
@@ -784,6 +827,9 @@ def dataset_sort(payload: dict):
         if p.name != want:
             plan.append((p, want))
 
+    if progress:
+        progress("rename", 0, len(plan), "正在重命名 0 / %d" % len(plan))
+
     final = []
     tmp = []
     from concurrent.futures import ThreadPoolExecutor
@@ -797,11 +843,58 @@ def dataset_sort(payload: dict):
     if plan:
         with ThreadPoolExecutor(max_workers=8) as ex:
             tmp = list(ex.map(_stage, enumerate(plan)))
-    for t, want in tmp:
+    _n = len(tmp)
+    for k, (t, want) in enumerate(tmp):
         t.rename(t.with_name(want))
         final.append(want)
+        if progress and (k % 200 == 0 or k == _n - 1):
+            progress("rename", k + 1, _n, "正在重命名 %d / %d" % (k + 1, _n))
 
-    return {"ok": True, "count": len(final), "by": by}
+    return {"ok": True, "count": len(final), "by": by, "total": len(files)}
+
+
+def _sort_worker(by, target):
+    try:
+        _sort_set(phase="extract", msg="正在提取特征", done=0, total=0)
+        out = _sort_core(by, target, progress=_sort_progress_cb)
+        _sort_set(running=False, phase="done", count=int(out.get("count") or 0),
+                  done=int(out.get("count") or 0), total=int(out.get("count") or 0),
+                  msg="已重排 %d 张" % int(out.get("count") or 0))
+    except Exception as e:                                       # noqa: BLE001
+        _sort_set(running=False, phase="error",
+                  error="%s: %s" % (type(e).__name__, str(e)[:200]),
+                  msg="排序失败")
+
+
+@router.post("/api/dataset/sort/start")
+def dataset_sort_start(payload: dict = None):
+    """起一个后台排序任务，立刻返回；进度看 /api/dataset/sort/status。"""
+    payload = payload or {}
+    with _SORT_LOCK:
+        if _SORT_JOB.get("running"):
+            return {"ok": False, "msg": "已经在排序中，等它跑完"}
+        _SORT_JOB.update(running=True, phase="scan", done=0, total=0,
+                         by=str(payload.get("by") or "blur"), count=0,
+                         error="", started=time.time(), elapsed=0.0,
+                         msg="正在扫描文件")
+    by = payload.get("by") or "blur"
+    target = _norm_target(payload.get("dir") or "data_src")
+    th = threading.Thread(target=_sort_worker, args=(by, target), daemon=True)
+    th.start()
+    return {"ok": True, "started": True, "by": by}
+
+
+@router.get("/api/dataset/sort/status")
+def dataset_sort_status():
+    return _sort_get()
+
+
+@router.post("/api/dataset/sort")
+def dataset_sort(payload: dict):
+    """同步版（保留兼容）：一口气跑完，不报进度。新界面走 /start + /status。"""
+    by = payload.get("by") or "blur"
+    target = _norm_target(payload.get("dir") or "data_src")
+    return _sort_core(by, target, progress=None)
 
 
 # ---------------- 遮挡率（排序器，不是过滤器） ----------------

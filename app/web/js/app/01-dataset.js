@@ -99,15 +99,44 @@
     if (i === 1) {
       var BY = ["blur", "yaw", "origname", "phash", "hist"];
       var by = BY[k] || "blur";
-      toast("开始排序", MODULES[1].modes[k] + " · 正在处理…", "info");
-      dsRunShow("正在排序");
-      fetch("/api/dataset/sort", {
+      var byName = MODULES[1].modes[k];
+      /* 排序要「全量提特征 + 两段改名」，4 万张约 60 秒。以前是一个同步 POST，
+         这 60 秒里界面只有一句静态的「正在排序」—— 用户等半分钟以为按钮没反应。
+         现在 start 立刻返回，这里轮询 status 画真实进度（done/total + 速度 + ETA）。 */
+      dsRunShow("正在排序 · " + byName);
+      toast("开始排序", byName + " · 已开始，进度在下方", "info");
+      fetch("/api/dataset/sort/start", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ by: by, dir: "data_src" })
       }).then(function (r) { return r.json(); }).then(function (d) {
-        toast("排序完成", "已重排 " + d.count + " 张", "success");
-        dsRunPaint({ pct: 100, msg: "已按「" + MODULES[1].modes[k] + "」重排 " + d.count + " 张",
-                     done: d.count, total: d.count, speed: 0, eta: 0, running: false });
+        if (!d || !d.ok) {
+          toast("排序没起来", (d && d.msg) || "后端拒绝", "error");
+          return;
+        }
+        var timer = setInterval(function () {
+          fetch("/api/dataset/sort/status").then(function (r) { return r.json(); }).then(function (s) {
+            var total = Number(s.total) || 0;
+            var done = Number(s.done) || 0;
+            var pct = total > 0 ? Math.min(100, Math.round(done * 100 / total)) : 0;
+            var el = Number(s.elapsed) || 0;
+            var spd = el > 0 ? done / el : 0;
+            var eta = (spd > 0 && total > done) ? Math.round((total - done) / spd) : 0;
+            dsRunPaint({ pct: pct, msg: s.msg || s.phase || "处理中",
+                         done: done, total: total, speed: spd, eta: eta,
+                         running: !!s.running });
+            if (!s.running) {
+              clearInterval(timer);
+              if (s.error) {
+                toast("排序失败", s.error, "error");
+              } else {
+                var n = Number(s.count) || 0;
+                toast("排序完成", "已重排 " + n + " 张", "success");
+                dsRunPaint({ pct: 100, msg: "已按「" + byName + "」重排 " + n + " 张",
+                             done: n, total: n, speed: 0, eta: 0, running: false });
+              }
+            }
+          }).catch(function () { /* 单次轮询失败不算完，等下一次 */ });
+        }, 300);
       }).catch(function (e) {
         toast("排序失败", String((e && e.message) || e), "error");
       });
