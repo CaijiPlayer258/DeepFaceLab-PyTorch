@@ -97,7 +97,7 @@
 
     /* ---------- 排序器 ---------- */
     if (i === 1) {
-      var BY = ["blur", "yaw", "origname", "phash", "hist", "histgrp"];
+      var BY = ["blur", "yaw", "origname", "phash", "hist"];
       var by = BY[k] || "blur";
       var byName = MODULES[1].modes[k];
       /* 排序要「全量提特征 + 两段改名」，4 万张约 60 秒。以前是一个同步 POST，
