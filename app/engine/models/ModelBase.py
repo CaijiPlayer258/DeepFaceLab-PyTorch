@@ -1257,10 +1257,19 @@ class ModelBase(object):
 
         return imagelib.equalize_and_stack_square(images)
 
-    def generate_next_samples(self):
+    def generate_next_samples(self, src_only=False):
+        """取下一批样本。
+
+        src_only=True 时**只取 src 那一路**（冻结 decoder_dst / 预训练单解码器时用）。
+        以前无论要不要 dst，这里都会把 dst 生成器整批取出来再做 deepcopy —— 冻结
+        dst 支路时那一批从头到尾没人用，CPU 却实打实付了解码 + 增强 + 18MB/批的
+        拷贝。GPU 那边活少了一半，CPU 这边一点没少，利用率自然上不去。
+        """
         sample = []
         filenames = []
         for i, generator in enumerate(self.generator_list):
+            if src_only and i > 0:
+                break                      # dst 那一路完全不碰
             side = 'src' if i == 0 else 'dst'
             if not generator.is_initialized():
                 raise RuntimeError(

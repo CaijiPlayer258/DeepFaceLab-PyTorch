@@ -2614,7 +2614,18 @@ class SAEHDModel(ModelBase):
         if self.get_iter() == 0 and not self.pretrain and not getattr(self, 'pretrain_just_disabled', False):
             io.log_info('You are training the model from scratch. It is strongly recommended to use a pretrained model to speed up the training and improve the quality.\n')
 
-        _sb, _db = self.generate_next_samples()
+        # 冻结 decoder_dst / 预训练单解码器时，dst 那一路根本不参与前向和反向 ——
+        # 那就别取它。取一次要解码 + 增强 + deepcopy 一整个 batch（24 张 256×256
+        # 的 float32 ≈ 18 MB/步），GPU 白白等这些没人读的数据。
+        _freeze_ddst_now = ('df' in self.archi_type) and bool(
+            self.options.get('freeze_decoder_dst', False))
+        _src_only_now = _freeze_ddst_now or bool(
+            getattr(self, 'pretrain_single_decoder', False))
+        _samples = self.generate_next_samples(src_only=_src_only_now)
+        _sb = _samples[0]
+        # 没有 dst 那一路时用 src 占位：下游 _recon_losses 里有些 dst 张量是
+        # 无条件算的（比如 target_dstm_blur），传 None 会直接炸。
+        _db = _samples[1] if len(_samples) > 1 else _sb
         warped_src, target_src, target_srcm, target_srcm_em = _sb[:4]
         warped_dst, target_dst, target_dstm, target_dstm_em = _db[:4]
 
@@ -2667,7 +2678,12 @@ class SAEHDModel(ModelBase):
         return pred_src_src, pred_src_srcm, pred_dst_dst, pred_dst_dstm, pred_src_dst, pred_src_dstm
 
     def onGetPreview(self, samples, for_history=False):
-        _sb, _db = samples
+        # 冻结 decoder_dst（src-only）时 generate_next_samples 只返回一路上来的样本，
+        # last_sample 也就只有 1 项 —— 以前这里硬解包成两个，预览直接
+        # ValueError: not enough values to unpack。缺的那一路用 src 顶上（预览的
+        # dst 列会显示 src 的图，但那条支路本来就没在训练）。
+        _sb = samples[0]
+        _db = samples[1] if len(samples) > 1 else _sb
         warped_src, target_src, target_srcm, target_srcm_em = _sb[:4]
         warped_dst, target_dst, target_dstm, target_dstm_em = _db[:4]
         # 第 5 个输出（可选）= 偏色但无其它增强的原图 C
