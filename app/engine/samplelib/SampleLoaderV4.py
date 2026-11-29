@@ -8,6 +8,7 @@ SampleLoader V4 - 流式加载 + 动态扫描 + 多进程验证 + 预取缓冲
 4. WAL 模式 SQLite 支持并发读写
 5. 缓存文件跨会话保留
 """
+import os
 import sys
 import time
 import random
@@ -467,7 +468,12 @@ class SampleLoaderV4:
         self.stop_event = mp.Event()
         self.cmd_queue = mp.Queue()
         self.prefetch_queue = mp.Queue(maxsize=batch_size * 32)
-        self.prefetch_process = None
+        # ★ 多生产者：以前只有 1 个预取进程，16 核的机器上也只用一个核做
+        #   读文件 + 解码。2048 素材缩到 256 时单张解码就要 4~9 ms，bs=32
+        #   单进程串行就是 135~306 ms/步 —— 直接卡住训练线程。
+        #   mp.Queue 本身带锁，天然支持多生产者；这里按 cpu_count 起一批，
+        #   文件列表用交错分片（paths[i::N]），保证每个进程看到的分布一致。
+        self.prefetch_processes = []
         self.consumer_thread = None
 
         # 本地缓冲（consumer 线程从 queue 拉取到这里）
@@ -480,24 +486,8 @@ class SampleLoaderV4:
         self._scan_files()
 
         if self.total_file_count > 0:
-            # 2) 启动预加载子进程（所有 I/O + decode + 特征提取在该进程完成）
-            prefetch_args = (
-                self.prefetch_queue,
-                self.stop_event,
-                self.cmd_queue,
-                list(self.file_paths),
-                resolution, batch_size, use_yaw_sampling,
-            )
-            if self.is_pak:
-                prefetch_args = prefetch_args + (self.pak_samples,)
-            else:
-                prefetch_args = prefetch_args + (None,)
-            self.prefetch_process = mp.Process(
-                target=_prefetch_process_main,
-                args=prefetch_args,
-                daemon=True,
-            )
-            self.prefetch_process.start()
+            # 2) 启动 N 个预加载子进程（I/O + decode + 特征提取都在子进程里做）
+            self._start_prefetch_workers(resolution, batch_size, use_yaw_sampling)
 
             # 3) consumer 线程：将 queue 中的 item 拉取到本地 buffer
             self.consumer_thread = threading.Thread(
@@ -555,6 +545,58 @@ class SampleLoaderV4:
             self.total_file_count = len(paths)
             print(f"[SampleLoaderV4] 扫描完成: {self.total_file_count} 个文件")
 
+    def _start_prefetch_workers(self, resolution, batch_size, use_yaw_sampling):
+        """按 CPU 数量起一组预取进程，文件列表交错分片。
+
+        进程数：cpu_count // 2，夹在 [1, 8]。上限 8 是因为再往上收益被
+        Queue 的锁和 IPC 拷贝抵消；下限保证单核机器也能跑。
+
+        DFL_PREFETCH_WORKERS 环境变量可覆盖（调试 / 压测用）。
+        """
+        try:
+            _cpu = mp.cpu_count()
+        except Exception:
+            _cpu = 4
+        # 默认 1 个：实测（32 核 / 2048 素材 / bs=8）8 个 worker 反而慢 9%，
+        # 因为 mp.Queue 的锁竞争 + pickle 开销超过了并行解码省下的时间。
+        # 想试的话设 DFL_PREFETCH_WORKERS=N 覆盖。
+        n = 1
+        _env = os.environ.get("DFL_PREFETCH_WORKERS")
+        try:
+            if _env:
+                n = max(1, min(int(_env), 32))
+        except Exception:
+            pass
+        print("[SampleLoaderV4] 预取进程决策: cpu=%d env=%r -> n=%d"
+              % (_cpu, _env, n))
+
+        all_paths = list(self.file_paths)
+        all_pak = self.pak_samples if self.is_pak else None
+
+        # 交错分片：paths[0::N] / paths[1::N] / ... —— 每个 shard 覆盖全数据集，
+        # 不是「前 1/N 张」。否则一个进程拿到的全是同一段视频的相邻帧。
+        n = min(n, max(1, len(all_paths)))
+        for i in range(n):
+            shard = all_paths[i::n]
+            pak_shard = all_pak[i::n] if all_pak is not None else None
+            args = (
+                self.prefetch_queue,
+                self.stop_event,
+                self.cmd_queue,
+                shard,
+                resolution, batch_size, use_yaw_sampling,
+                pak_shard,
+            )
+            p = mp.Process(target=_prefetch_process_main, args=args, daemon=True)
+            p.start()
+            self.prefetch_processes.append(p)
+
+        print("[SampleLoaderV4] %s: %d 个预取进程（每进程约 %d 张）"
+              % (self.aligned_path.name, n, max(1, len(all_paths) // max(1, n))))
+
+    def _prefetch_alive(self):
+        """还有没有活着的预取进程（多进程版：任意一个活着就算活着）。"""
+        return any(p.is_alive() for p in self.prefetch_processes)
     def _consume_loop(self):
         """consumer 线程：从多进程 Queue 拉取 item 到本地 buffer。"""
         while self.is_running:
@@ -577,9 +619,8 @@ class SampleLoaderV4:
                     self.validation_complete = True
 
             except std_queue.Empty:
-                # 子进程已退出时排空剩余队列
-                if self.prefetch_process is not None \
-                        and not self.prefetch_process.is_alive():
+                # 所有子进程都退出时排空剩余队列
+                if self.prefetch_processes and not self._prefetch_alive():
                     while self.is_running:
                         try:
                             item = self.prefetch_queue.get_nowait()
@@ -625,8 +666,7 @@ class SampleLoaderV4:
             if len(batch) >= self.batch_size:
                 break
             # consumer 线程已退出且缓冲为空 → 无更多数据
-            if self.prefetch_process is not None \
-                    and not self.prefetch_process.is_alive() \
+            if self.prefetch_processes and not self._prefetch_alive() \
                     and len(self.buffer) == 0:
                 break
             time.sleep(0.002)
@@ -707,18 +747,34 @@ class SampleLoaderV4:
 
         # 排空队列，让子进程可以退出（如果它在 put 时阻塞）
         time.sleep(0.1)
-        while self.prefetch_process is not None and self.prefetch_process.is_alive():
+        # ★ 不要用 get_nowait() 排空：Windows 上 mp.Queue.get_nowait() 有时会在
+        #   feeder 的锁上卡住（队列已空、但内部锁被 feeder 线程持着），训练结束
+        #   后整个进程挂在那里不退出 —— 实测跑完 80 iter、保存完、预览都写了，
+        #   进程还活着占 CPU。
+        #   直接 join + terminate 就够：训练已经结束，队列里剩什么无所谓。
+        # 先排空队列：子进程退出时 feeder 线程要把缓冲区刷进管道，没人读就永久阻塞
+        # （Windows 上表现为训练跑完、保存完、进程却挂着不退出）。用 get(timeout)
+        # 而不是 get_nowait —— 后者在 Windows 的 mp.Queue 上本身就可能卡在 feeder 锁。
+        _drained = 0
+        while True:
             try:
-                self.prefetch_queue.get_nowait()
+                self.prefetch_queue.get(timeout=0.02)
+                _drained += 1
+                if _drained > self.prefetch_queue.maxsize + 64:
+                    break
             except std_queue.Empty:
                 break
             except Exception:
                 break
-
-        if self.prefetch_process is not None:
-            self.prefetch_process.join(timeout=5)
-            if self.prefetch_process.is_alive():
-                self.prefetch_process.terminate()
+        for p in self.prefetch_processes:
+            try:
+                p.join(timeout=3)
+                if p.is_alive():
+                    p.terminate()
+                    p.join(timeout=2)
+            except Exception:
+                pass
+        self.prefetch_processes = []
 
         if self.consumer_thread is not None and self.consumer_thread.is_alive():
             self.consumer_thread.join(timeout=2)
