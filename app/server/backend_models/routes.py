@@ -544,7 +544,10 @@ def model_create(body: dict):
         "backup_interval": max(0, _pick("backup_interval", int, 1000)),
         "crash_threshold": float(body.get("crash_threshold") or 0.0),
         # 身份损失权重（ArcFace）。0 = 关闭，只作用在重建分支；见 docs/42-ID-LOSS.md
+        # 两个附加损失默认都是 0（关）。显式写进来而不是"不写"：不写的话 dat 里没有
+        # 这个键，参数页回填时会标成 missing、用户改完再改回 0 也会被当成"改过"提交。
         "id_loss_power": float(body.get("id_loss_power") or 0.0),
+        "vgg_perceptual_power": float(body.get("vgg_perceptual_power") or 0.0),
         "pretrain": False,
         # 预训练时只跑 encoder/inter/decoder_src 一条支路，decoder_dst 不参与前向/反向，
         # 保存时权重自动同步过去。设计上预训练就是"训一个共享主干 + 一个解码器"，
