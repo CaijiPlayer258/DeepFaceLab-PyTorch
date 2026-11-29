@@ -52,6 +52,8 @@ _HOT_OPTIONS = {
     "rotation_range", "scale_range", "t_range",
     # 眼睛 / 嘴巴缩放、边缘增强
     "eyes_scale", "mouth_scale", "edge_enhance_power",
+    # 损失权重：训练中改立即生效（引擎每步读 self.options）
+    "vgg_perceptual_power", "id_loss_power",
     # Inter code 分布日志间隔
     "log_code_stats",
 }

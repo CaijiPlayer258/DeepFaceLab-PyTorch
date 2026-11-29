@@ -25,6 +25,64 @@ import torch.nn.functional as F
 import torch.utils.checkpoint
 from torchvision import models
 
+
+# ── 身份损失（实验用，DFL_ID_LOSS_W 控制，默认 0 = 完全关）────────────────
+# 动机：df 架构训练时只保证 decoder_src(src_code)=src、decoder_dst(dst_code)=dst，
+# 而**换脸用的 decoder_src(dst_code) 从来没被任何 loss 约束过** —— 它的泛化全靠
+# inter 把两个 code 放进同一个空间。所以给「换脸输出」加一个身份约束，理论上能直接
+# 压 identity leak。这里用 ArcFace 当尺子。
+_ID_LOSS_W = float(os.environ.get("DFL_ID_LOSS_W", "0") or 0.0)
+# 只对哪条路径加 ID：
+#   both  = 重建 pred_src_src + 换脸 pred_src_dst（默认）
+#   recon = 只对重建项加（不碰换脸路径，也不多跑一次 decoder 前向）
+_ID_LOSS_MODE = (os.environ.get("DFL_ID_LOSS_MODE", "both") or "both").strip().lower()
+_ID_LOSS_SWAP = _ID_LOSS_MODE not in ("recon", "src", "src_only")
+_ARC_CACHE = {}
+
+
+def _arc_face(device):
+    """可微的 ArcFace（MobileFaceNet, w600k_mbf）。
+
+    onnxruntime 不能反传梯度，所以用 onnx2torch 把 weights/arcface_mbf.onnx 转成
+    torch 模块。实测与 ORT 逐位一致（cos=1.000000、max|Δ|=0.000000、8 张真实对齐脸），
+    权重冻结 + eval + float32（训练是 bf16 混合精度，进这里之前会先 .float()）。
+    """
+    key = str(device)
+    hit = _ARC_CACHE.get(key)
+    if hit is not None:
+        return hit
+    import onnx
+    import onnx2torch
+    from onnx import shape_inference
+
+    repo = Path(__file__).resolve().parents[4]
+    cands = [repo / "weights" / "arcface_mbf.onnx"]
+    try:
+        from core.leras import nn as _nn
+        _r = getattr(getattr(_nn, "getCurrentDeviceConfig", lambda: None)(), "root", None)
+        if _r:
+            cands.append(Path(str(_r)) / "weights" / "arcface_mbf.onnx")
+    except Exception:
+        pass
+    path = next((p for p in cands if p.is_file()), None)
+    if path is None:
+        raise FileNotFoundError("找不到 arcface_mbf.onnx（找过：%s）" % [str(c) for c in cands])
+
+    proto = onnx.load(str(path))
+    try:
+        proto = shape_inference.infer_shapes(proto)
+    except Exception:
+        pass
+    # 必须传 ModelProto：传路径时 onnx2torch 会把 shape-inference 结果写进**当前目录**的
+    # 临时文件，Windows 上会 PermissionError（实测）
+    m = onnx2torch.convert(proto)
+    m.eval()
+    for p in m.parameters():
+        p.requires_grad_(False)
+    m = m.to(device)
+    _ARC_CACHE[key] = m
+    return m
+
 try:
     import torch_xla
     import torch_xla.core.xla_model as xm
@@ -1934,6 +1992,32 @@ class SAEHDModel(ModelBase):
         }
 
     # --- losses ---
+    # --- 身份损失（ArcFace 当尺子，见文件头的 _arc_face）---
+
+    def _id_power(self):
+        """当前 ID loss 权重。options 里读（可热更新），环境变量优先（实验用）。"""
+        if _ID_LOSS_W > 0.0:
+            return _ID_LOSS_W
+        try:
+            return float(self.options.get("id_loss_power", 0.0) or 0.0)
+        except Exception:
+            return 0.0
+    def _arc_embed(self, x):
+        """[B,3,H,W] float（0..1、BGR）→ L2 归一化的 512 维。"""
+        m = _arc_face(self.device)
+        y = x.float().clamp(0.0, 1.0)
+        if y.shape[-2] != 112 or y.shape[-1] != 112:
+            y = F.interpolate(y, size=(112, 112), mode="bilinear", align_corners=False)
+        y = y[:, [2, 1, 0], :, :] * 2.0 - 1.0     # BGR->RGB, [0,1]->[-1,1]
+        e = m(y)
+        return F.normalize(e, dim=1)
+
+    def _id_loss(self, pred, ref):
+        a = self._arc_embed(pred)
+        with torch.no_grad():
+            b = self._arc_embed(ref)
+        return (1.0 - (a * b).sum(dim=1)).mean()
+
     @staticmethod
     def _em_split(em):
         """把「眼睛+嘴巴」合并掩码切成 (eyes, mouth)。
@@ -2133,6 +2217,18 @@ class SAEHDModel(ModelBase):
             extra_masked_gan_loss = extra_masked_gan_loss + 0.000001 * nn.total_variation_mse(pred_src_src)
             extra_masked_gan_loss = extra_masked_gan_loss + 0.02 * ((pred_src_src_anti_masked - target_src_anti_masked) ** 2).mean()
 
+        # ---- 身份损失（DFL_ID_LOSS_W>0 才生效；默认 0 时与基线逐位一致）----
+        if self._id_power() > 0.0 and not skip_dst:
+            _l_id = self._id_loss(pred_src_src, target_src)
+            if _ID_LOSS_SWAP:
+                _sw = fw.get("pred_src_dst") if isinstance(fw, dict) else None
+                if _sw is not None:
+                    # 换脸输出 decoder_src(dst_code) 的身份也贴 src —— 这条路径
+                    # 在 SAEHD 原版训练里从来没被任何 loss 约束过。
+                    # DFL_ID_LOSS_MODE=recon 时**只**约束重建，不碰这里。
+                    _l_id = _l_id + self._id_loss(_sw, target_src)
+            src_loss = src_loss + self._id_power() * _l_id
+
         return src_loss, dst_loss, extra_style_loss, extra_masked_gan_loss
 
     # ============================================================
@@ -2242,7 +2338,7 @@ class SAEHDModel(ModelBase):
         # 两者都为 0（默认）时无人读取 -> 跳过它们的 forward，省掉两次 decoder 前向。
         _face_style_on = (not self.pretrain) and float(self.options['face_style_power']) != 0.0
         _bg_style_on = (not self.pretrain) and float(self.options['bg_style_power']) != 0.0
-        _need_swap = (not _src_only) and (_face_style_on or _bg_style_on)
+        _need_swap = (not _src_only) and (_face_style_on or _bg_style_on or (self._id_power() > 0.0 and _ID_LOSS_SWAP))
         _need_swap_ng = (not _src_only) and _face_style_on
 
         with torch.cuda.amp.autocast(dtype=torch.bfloat16, enabled=self.use_bf16):
@@ -2393,7 +2489,7 @@ class SAEHDModel(ModelBase):
         _src_only = _freeze_ddst or getattr(self, 'pretrain_single_decoder', False)
         _face_style_on = (not self.pretrain) and float(self.options['face_style_power']) != 0.0
         _bg_style_on = (not self.pretrain) and float(self.options['bg_style_power']) != 0.0
-        _need_swap = (not _src_only) and (_face_style_on or _bg_style_on)
+        _need_swap = (not _src_only) and (_face_style_on or _bg_style_on or (self._id_power() > 0.0 and _ID_LOSS_SWAP))
         _need_swap_ng = (not _src_only) and _face_style_on
         if _src_only:
             fw = self._forward_df_src_only(warped_src)
