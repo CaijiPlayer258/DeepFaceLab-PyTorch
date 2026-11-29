@@ -104,10 +104,11 @@ def _features_one(path: Path):
         e2 = float(np.var(dn.astype(np.float32))) + 1e-6
         sharp = e0 / e2
 
-        # ---- 直方图：BGR 三个通道各 16 bin，拼成 48 维（归一化）----
+        # ---- 直方图：BGR 三通道各 256 bin（对齐 DFL 4.0 的
+        #      _calculate_histogram_worker：cv2.calcHist 256 bin + 归一化）----
         parts = []
         for _ch in range(3):
-            h, _ = np.histogram(small_c[:, :, _ch], bins=16, range=(0, 256))
+            h, _ = np.histogram(small_c[:, :, _ch], bins=256, range=(0, 256))
             parts.append((h / max(1, h.sum())).astype(np.float32))
         hist = np.concatenate(parts)
         return dh, sharp, hist
