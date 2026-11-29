@@ -86,6 +86,25 @@ def _count_today_releases(today: _dt.date) -> int:
     return len(_today_release_commits(today))
 
 
+def _count_tags_for(base: str, mmdd: str) -> int:
+    """同一天（同一 MMDD）已经打了几个 tag。跨日发版时这才是可信的口径。"""
+    import subprocess
+    try:
+        out = subprocess.run(["git", "tag", "--list", "v%s-%s-b*" % (base, mmdd)],
+                             cwd=str(ROOT), capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=15)
+    except Exception:
+        return 0
+    n = 0
+    for t in (out.stdout or "").splitlines():
+        t = t.strip()
+        if not t:
+            continue
+        tm = _FMT.match(t[1:] if t.startswith("v") else t)
+        if tm and tm.group(2) == mmdd:
+            n += 1
+    return n
+
 def next_build(today: _dt.date, current: str) -> int:
     """当天已经发过就用下一个 b 号。
 
@@ -99,10 +118,13 @@ def next_build(today: _dt.date, current: str) -> int:
     if int(mmdd[:2]) != today.month or int(mmdd[2:]) != today.day:
         return 0                      # 换了一天 → 从 b0 重新数
     cur_b = int(b or 0)
-    # ★ 自愈：手里的号比「当天真实发布数」还大 → 说明是被手工传歪的历史包袱，
-    #   按当天真实数重排。（比如 11-28 当天只发了 3 版，version.txt 却写着 b70。）
-    real = _count_today_releases(today)
-    if real > 0 and cur_b > real:
+    # ★ 自愈用的是**同一天同一 MMDD 的 tag 数**，不是「今天的 release commit 数」。
+    #   后者的假设是「版本号里的日期 == 今天」，跨日发版就塌了：2026-11-29 当天
+    #   只有 1 条 release 提交（b0~b8 的提交时间都在 11-28），于是 cur_b=9 > real=1
+    #   被判成「手工传歪的历史包袱」，自愈回 b1 —— 直接覆盖掉已经发出去的 b9。
+    #   而 verify() 早就是按 tag 数的（它的注释就写着这个坑），next_build 没跟上。
+    real = _count_tags_for(base, mmdd)
+    if real > 0 and cur_b > real - 1:
         return real
     return cur_b + 1
 
