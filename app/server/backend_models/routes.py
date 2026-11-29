@@ -512,7 +512,6 @@ def model_create(body: dict):
         "target_iter": max(0, _pick("target_iter", int, 0)),
         "optimizer": str(body.get("optimizer") or "adabelief"),
         "lr": float(body.get("lr") or 5e-05),
-        "lr_dropout": "n",
         "masked_training": True,
         "eyes_mouth_prio": False,
         "uniform_yaw": False,

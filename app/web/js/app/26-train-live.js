@@ -666,7 +666,7 @@
     crash_threshold: 1, backup_interval: 1, max_backups: 1,
     face_style_power: 1, bg_style_power: 1,
     masked_training: 1, blur_out_mask: 1, eyes_mouth_prio: 1, uniform_yaw: 1,
-    lr: 1, lr_cos: 1, lr_dropout: 1,
+    lr: 1, lr_cos: 1,
     random_src_flip: 1, random_dst_flip: 1, random_hsv_power: 1,
     random_warp: 1, random_occlusion: 1, random_noise: 1,
     random_color_power: 1, random_color_alg: 1,

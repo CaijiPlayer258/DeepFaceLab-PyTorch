@@ -181,7 +181,7 @@ loss 显示最后一次的值；状态条写「已停止 · 停在 12,345 iter�
 | 数据增强：随机扭曲 / 随机遮挡 / 随机噪点 / 随机偏色 / 随机 HSV / 刚性形变（旋转·缩放·偏移范围） | 分辨率、架构、各维度、face_type |
 | 眼睛缩放 / 嘴巴范围 / 边缘增强 / 遮罩羽化（blur_out_mask） | 冻结分支开关 |
 | 颜色迁移模式 ct_mode、翻转、uniform_yaw | batch_size、优化器、预训练 |
-| 损失权重：face_style / bg_style、学习率 lr / 余弦周期 / lr_dropout | GAN 强度（要重建判别器）、真脸强度（同理） |
+| 损失权重：face_style / bg_style、学习率 lr / 余弦周期 | GAN 强度（要重建判别器）、真脸强度（同理） |
 | 崩溃阈值、备份间隔、最大备份数、masked_training、blur_out_mask、eyes_mouth_prio | 冻结分支开关 |
 
 实现分两头：

@@ -43,7 +43,7 @@ _HOT_OPTIONS = {
     "crash_threshold", "backup_interval", "max_backups", "accum_steps",
     "face_style_power", "bg_style_power",
     "masked_training", "blur_out_mask", "eyes_mouth_prio", "uniform_yaw",
-    "lr", "lr_cos", "lr_dropout",
+    "lr", "lr_cos",
     "random_src_flip", "random_dst_flip", "random_hsv_power",
     "random_warp", "random_occlusion", "random_noise",
     "random_color_power", "random_color_alg",

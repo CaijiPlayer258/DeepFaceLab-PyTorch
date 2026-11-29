@@ -170,10 +170,6 @@ class SAEHDModel(ModelBase):
             self.options.pop('adabelief', None)
         self.options['optimizer'] = default_optimizer
 
-        lr_dropout = self.load_or_def_option('lr_dropout', 'n')
-        lr_dropout = {True: 'y', False: 'n'}.get(lr_dropout, lr_dropout)
-        default_lr_dropout = self.options['lr_dropout'] = lr_dropout
-
         default_random_warp = self.options['random_warp'] = self.load_or_def_option('random_warp', True)
         default_random_hsv_power = self.options['random_hsv_power'] = self.load_or_def_option('random_hsv_power', 0.0)
         # 扭曲之前的两个独立随机增强（互不影响，也不受 random_warp 影响）
@@ -417,13 +413,6 @@ class SAEHDModel(ModelBase):
                 help_message='adam - 标准 Adam，省显存。adabelief - AdaBelief，精度/泛化更好但更费显存。lion - Google 2023，适合大模型，省显存。',
             )
 
-            self.options['lr_dropout'] = io.input_str(
-                '使用学习率 dropout',
-                default_lr_dropout,
-                ['n', 'y', 'cpu'],
-                help_message='n - 关闭。y - 开启。cpu - 在 CPU 上启用（节省显存）。',
-            )
-
             self.ask_lr()
 
             self.ask_lr_scheduler()
@@ -507,7 +496,7 @@ class SAEHDModel(ModelBase):
                         'GAN 强度（GAN power）',
                         default_gan_power,
                         add_info='0.0 .. 5.0',
-                        help_message='仅建议在人脸已足够清晰时开启（lr_dropout 开启、random_warp 关闭）。常用值 0.1。',
+                        help_message='仅建议在人脸已足够清晰时开启（random_warp 关闭）。常用值 0.1。',
                     ),
                     0.0,
                     5.0,
@@ -927,7 +916,6 @@ class SAEHDModel(ModelBase):
                         '但保留随机偏色（偏色后的 dst 直接当作 dst 的原图，便于观察颜色矫正）。')
 
         if self.pretrain:
-            self.options_show_override['lr_dropout'] = 'n'
             self.options_show_override['random_warp'] = False
             self.options_show_override['gan_power'] = 0.0
             self.options_show_override['random_hsv_power'] = 0.0
@@ -1040,14 +1028,12 @@ class SAEHDModel(ModelBase):
             except (ValueError, TypeError):
                 lr = 5e-5
                 io.log_info(f'[WARN] 学习率值异常 ({_lr_raw!r})，已重置为 {lr}')
-            # lr_cos 与 lr_dropout **解耦**。
-            # lr_dropout 是 早期版本的历史参数（只在那行 lr_masks 加噪上有作用，
-            # 对新架构基本没用），以前却把它当"学习率策略"的开关、还会顺手改 lr_cos，
-            # 导致选了 y 就莫名其妙开了余弦热重启。现在：lr_cos != 0 就是开启
-            # 余弦退火·热重启（SGDR），与 lr_dropout 无关。
+            # lr_cos 是唯一的学习率调度开关：lr_cos != 0 就是开启余弦退火·热重启（SGDR）。
             # 术语：余弦退火=单调下降；余弦退火·热重启=周期性弹回峰值。这里是后者。
             lr_cos = int(self.options.get('lr_cos', 0) or 0)
-            lr_dropout = 0.3 if (self.options['lr_dropout'] in ['y', 'cpu'] and not self.pretrain) else 1.0
+            # lr_dropout 已移除（实测对训练没有可见收益）：恒为 1.0，即不丢弃任何参数的更新。
+            # 老 dat 里残留的 'y' / 'cpu' 一律忽略，见 docs/42-ID-LOSS.md 同一批实验的结论。
+            lr_dropout = 1.0
 
             # ---- 单调余弦退火（单次，不重启）----
             # 术语：余弦退火 = 单调下降到 ~0、不重启；余弦退火·热重启(SGDR) = 周期性弹回峰值。
