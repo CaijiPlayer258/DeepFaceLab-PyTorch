@@ -769,6 +769,16 @@ def trainerThread (s2c, c2s, e,
                             model_save()
                             is_reached_goal = True
                             io.log_info ('现在可以使用预览。')
+                            # ★ 达到目标就收工。以前这里只设标志不退出，于是：
+                            #     训练线程卡在下面 `while not s2c.empty()` 等 close；
+                            #     主线程卡在 s2c.empty() 等 trainerThread 发 close；
+                            #   两个线程互相等 —— 表现就是「保存完了、预览也写了，
+                            #   进程永远不退出」，还一直占着 GPU 显存和模型锁。
+                            #
+                            #   没有「保持线程活着好让用户看预览」这种需求：
+                            #   训练结束后本来就该退出，想看预览重新启动就是了。
+                            #   挂着进程才是问题 —— 显存、模型锁、端口全被占着。
+                            break
                 
                 # 迭代间隔备份 (0 = 禁用自动备份)
                 _bi = int(model.options.get('backup_interval', 500))
@@ -779,8 +789,6 @@ def trainerThread (s2c, c2s, e,
                     send_preview()
 
                 if i==0:
-                    if is_reached_goal:
-                        model.pass_one_iter()
                     send_preview()
 
                 if debug:

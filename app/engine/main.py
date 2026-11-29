@@ -3,6 +3,18 @@ if __name__ == "__main__":
     import multiprocessing
     multiprocessing.set_start_method("spawn")
 
+    # 诊断用：DFL_DUMP_STACK=<秒> 时周期性 dump 所有线程的栈（不退出）。
+    # 用来定位「训练跑完、保存完、预览写完，进程却不退出」——atexit 都跑不到，
+    # 说明卡在更早的退出路径，只能靠栈说话。
+    import os as _os0
+    if _os0.environ.get("DFL_DUMP_STACK"):
+        try:
+            import faulthandler as _fh
+            _fh.dump_traceback_later(int(_os0.environ["DFL_DUMP_STACK"]),
+                                     repeat=True, exit=False)
+        except Exception:
+            pass
+
     from core.leras import nn
     nn.initialize_main_env()
     import os
