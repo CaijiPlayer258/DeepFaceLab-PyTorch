@@ -8,6 +8,7 @@ SampleLoader V4 - 流式加载 + 动态扫描 + 多进程验证 + 预取缓冲
 4. WAL 模式 SQLite 支持并发读写
 5. 缓存文件跨会话保留
 """
+import atexit
 import os
 import sys
 import time
@@ -590,6 +591,16 @@ class SampleLoaderV4:
             p = mp.Process(target=_prefetch_process_main, args=args, daemon=True)
             p.start()
             self.prefetch_processes.append(p)
+
+        # ★ 注册退出钩子。Trainer 里**从来没有**调过 close()，之前全靠
+        #   daemon=True 让子进程跟着主进程一起死 —— 可主进程自己退不出去：
+        #   mp.Queue 的 feeder 线程在退出时要刷缓冲区，没人读就永久阻塞。
+        #   表现就是「Saving: 100% · 正在保存… · 预览写完」之后进程一直挂着。
+        #   close() 是幂等的（内部有 _closed 标志），重复注册无所谓。
+        try:
+            atexit.register(self.close)
+        except Exception:
+            pass
 
         print("[SampleLoaderV4] %s: %d 个预取进程（每进程约 %d 张）"
               % (self.aligned_path.name, n, max(1, len(all_paths) // max(1, n))))
