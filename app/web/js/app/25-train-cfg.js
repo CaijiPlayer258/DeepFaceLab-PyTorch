@@ -48,20 +48,24 @@
       { k: "pia_cycle_power", l: "PIA 周期", t: "num", v: "1.0" }
     ]},
     { t: "损失", note: "0 = 关闭", rows: [
-      /* 三项按「谁约束像素、谁约束高层特征、谁约束身份」排，和论文术语对齐：
-           Reconstruction Loss / Perceptual Loss / Identity Loss。
-         「VGG感知」那种叫法只说了实现（用 VGG16 提特征），没说它是什么损失 ——
-         换成 Perceptual Loss（Johnson et al. 2016）才和文献一致。 */
+      /* 前 3 行是重建损失自己的三个旋钮；后 3 行是「三种损失各占多少」的横向对比。
+         重建损失没有权重参数（它恒为基准），所以那一行用 t:"info" 做成只读——
+         否则用户会以为「感知填 50 就是重建的 50 倍」，而实际 50 只等于 1 倍。 */
       { k: "masked_training", l: "重建损失 · 遮罩内", t: "sw", v: 1,
         d: "Reconstruction Loss（DSSIM + MSE）。只算遮罩区域；关掉算全图。遮罩分支始终在训练" },
       { k: "eyes_mouth_prio", l: "重建损失 · 嘴眼优先", t: "sw", v: 0,
         d: "提高眼睛/嘴部区域的权重；区域大小用「眼睛缩放」「嘴巴范围」调" },
       { k: "edge_enhance_power", l: "重建损失 · 遮罩边界", t: "num", v: "0.0",
         d: "把预测按遮罩贴回原图、再和原图比一次：压住遮罩边缘的接缝。0.0~20.0（原名「边缘增强」，其实和边缘滤波无关）" },
+      { k: "_loss_base", t: "info", l: "重建损失", v: "1.00 基准",
+        d: "Reconstruction Loss。上面三项的加权和，恒为基准 —— 下面两项填的是相对它的倍数" },
+      /* 为什么这里不放"档位按钮 + 数字框"两个控件：一个数只能有一个控件。
+         两者并排时，选中的档位和框里的值会各说各话（选了"轻"、框里还是 0），
+         用户不知道该信哪个。推荐值写进说明就够了。 */
       { k: "vgg_perceptual_power", l: "感知损失", t: "num", v: "0.0",
-        d: "Perceptual Loss（Johnson et al. 2016）。VGG16 四层特征做 L1，0~100，50 ≈ 与重建损失等权" },
+        d: "Perceptual Loss（Johnson 2016）。VGG16 特征 L1，0~100：50 ≈ 与重建等权，常用 25 / 50 / 100" },
       { k: "id_loss_power", l: "身份损失", t: "num", v: "0.0",
-        d: "Identity Loss（ArcFace）。只加在重建分支；0.15 安全，1.0 更锐但早期会塌" }
+        d: "Identity Loss（ArcFace）。只加在重建分支；0.15 安全，超过 0.3 前 2000 迭代会塌（实测）" }
     ]},
     { t: "GAN 训练参数", rows: [
       { k: "gan_power", l: "GAN 强度", t: "num", v: "0.0", d: "0 = 关闭 GAN" },
@@ -313,6 +317,46 @@
             sel.dataset.ro = "1";
             sel.title = "创建后不可改：要换人脸类型只能新建模型";
           }
+        } else if (r.t === "info") {
+          /* 只读的"参数行"：长得像参数，但不能写。用来在参数之间插一条标尺，
+             比如损失卡里那句「重建损失 = 1.00 基准」。 */
+          var inf = document.createElement("span");
+          inf.className = "cv infoval";
+          inf.textContent = r.v == null ? "" : String(r.v);
+          cc.appendChild(inf);
+          row.classList.add("ro");
+        } else if (r.t === "preset") {
+          /* 档位 + 手填：点档位把值写进右边那个数字框，手改数字则取消档位高亮。
+             真正提交的是 num（data-cfg 打在它身上），档位只是快捷键 ——
+             这样老 dat 里的任意数值都能原样回显，不会被档位吃掉。 */
+          var pseg = document.createElement("div");
+          pseg.className = "seg presetseg";
+          var pinp = document.createElement("input");
+          pinp.className = "inp presetnum";
+          pinp.value = r.v;
+          if (r.k) pinp.dataset.cfg = r.k;
+          pinp.dataset.v0 = String(pinp.value);
+          (r.o || []).forEach(function (o) {
+            var b = document.createElement("b");
+            b.textContent = o.l;
+            b.dataset.v = String(o.v);
+            if (String(r.v) === String(o.v)) b.className = "on";
+            b.addEventListener("click", function () {
+              Array.prototype.forEach.call(pseg.children, function (x) { x.classList.remove("on"); });
+              b.classList.add("on");
+              pinp.value = o.v;
+              pinp.dataset.dirty = "1";
+            });
+            pseg.appendChild(b);
+          });
+          pinp.addEventListener("input", function () {
+            var cur = String(pinp.value).trim();
+            Array.prototype.forEach.call(pseg.children, function (x) {
+              x.classList.toggle("on", String(x.dataset.v) === cur);
+            });
+          });
+          cc.appendChild(pseg);
+          cc.appendChild(pinp);
         } else if (r.t === "sw") {
           var sw = document.createElement("div");
           sw.className = "sw" + (r.v ? " on" : "");
@@ -337,6 +381,30 @@
     try { filterFreezeRows(box, (m && m.archi) || window.__cfgArchi || ""); } catch (e) { /* 过滤失败就全留着 */ }
 
     try { if (window.__enhanceSelects) window.__enhanceSelects(box); } catch (e) { /* 增强失败不影响页面 */ }
+
+    /* 感知损失要的 VGG16 权重在不在本地：填了却没权重 = 静默不生效（引擎只在
+       日志里说一句），这是最容易被当成「这个参数没用」的坑，所以直接标在行上。 */
+    try {
+      fetch("/api/vgg_weight").then(function (r) { return r.json(); }).then(function (j) {
+        if (!j || j.ok) return;
+        var el = box.querySelector('[data-cfg="vgg_perceptual_power"]');
+        var row = el && el.closest ? el.closest(".cfgrow") : null;
+        if (!row) return;
+        row.classList.add("warnrow");
+        /* 不往说明里塞字：那一行本来就有 80 多字，再加前缀会顶到 100 字、
+           把行高撑成两行。用一个 ⚠ 图标 + tooltip 表达同样的事。 */
+        var cc = row.querySelector(".cc");
+        if (cc && !cc.querySelector(".warnmark")) {
+          var wm = document.createElement("span");
+          wm.className = "warnmark";
+          wm.textContent = "⚠";
+          wm.title = "本地没有 VGG16 权重（" + j.path + "），填了不会生效"
+            + " —— 放好权重文件再开这个参数";
+          cc.insertBefore(wm, cc.firstChild);
+        }
+        try { if (window.__cfgVggMissing) window.__cfgVggMissing(j.path); } catch (e) {}
+      });
+    } catch (e) { /* 权重检查失败不能挡住参数页 */ }
 
     try {
       if (typeof nmReadonlyPanel === "function") {
@@ -377,7 +445,13 @@
         }
         delete el.dataset.missing;
         filled++;
-        if (el.tagName === "INPUT") el.value = v;
+        if (el.tagName === "INPUT") {
+          el.value = v;
+          /* 档位行的数字框改完要让档位高亮跟上，否则回填后显示"关"、实际是 0.15 */
+          if (el.classList.contains("presetnum")) {
+            try { el.dispatchEvent(new Event("input", { bubbles: true })); } catch (e) {}
+          }
+        }
         else if (el.tagName === "SELECT") {
           /* 短码必须照 4.0 引擎的原表（Model_SAEHD:195 就是 ["h","mf","f","wf","head"]）。
              以前这里写的是 wf/ff/hf：face_type="f" 的模型在框里显示成第一项

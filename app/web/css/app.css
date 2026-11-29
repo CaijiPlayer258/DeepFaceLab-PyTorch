@@ -1260,6 +1260,18 @@ html[data-theme="dark"] { --chart-src: #7f8cf0; --chart-dst: #e8b04a; }
 .cfgrow .cc .seg b { padding: 4px 10px; font-size: 12px; }
 .cfgrow.ro .cl { color: var(--ink-3); }
 .cfgrow.ro .cv { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+/* 档位行：seg 档位 + 右侧数字框。数字框比普通 inp 窄，否则 4 个档位挤不下 */
+.cfgrow .cc .presetnum { width: 82px; min-width: 82px; text-align: right; }
+.cfgrow .cc .presetseg b { padding: 4px 8px; font-size: 12px; white-space: nowrap; }
+/* 只读的"参数行"（t:"info"）：数字右对齐、和真参数长得一样，但不能改 */
+.cfgrow .cc .infoval { font-size: 12px; font-weight: 600; color: var(--ink-2);
+  font-variant-numeric: tabular-nums; padding-right: 8px; }
+/* 这一行代表的参数当前不可用（比如感知损失缺 VGG 权重）：说明文字转警告色 */
+/* 参数当前不可用（比如感知损失缺 VGG 权重）：.cc 前面挂一个 ⚠，悬停看原因。
+   不往 .cd 里塞字 —— 那一行本来就有 80 多字，再加前缀会顶成两行。 */
+.cfgrow .cc .warnmark { color: var(--bad); font-size: 13px; line-height: 1; cursor: help; flex: 0 0 auto; }
+/* 整行说明也能转警告色，给以后的用法留着 */
+.cfgrow.warnrow .cd { color: var(--bad); }
 .cfgactions {
   display: flex; align-items: center; gap: 10px;
   margin-top: 16px;

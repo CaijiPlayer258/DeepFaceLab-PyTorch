@@ -294,6 +294,24 @@ def model_export_status():
                 "log": _export_job["log"][-40:]}
 
 
+@router.get("/api/vgg_weight")
+def vgg_weight_status():
+    """感知损失要用的 VGG16 权重在不在本地。
+
+    界面上填了 vgg_perceptual_power 但本地没权重 = **静默不生效**（引擎只在日志里
+    说一句，训练照跑）。这是最容易被当成「这个参数没用」的坑，所以开个口子让前端问。
+    torch.hub 的根是 TORCH_HOME（默认 ~/.cache/torch），权重要在其下 hub/checkpoints。
+    """
+    import os as _os
+    from pathlib import Path as _P
+    root = _os.environ.get("TORCH_HOME")
+    base = _P(root) if root else (_P.home() / ".cache" / "torch")
+    p = base / "hub" / "checkpoints" / "vgg16-397923af.pth"
+    ok = p.is_file()
+    return {"ok": ok, "path": str(p),
+            "size": (p.stat().st_size if ok else 0)}
+
+
 @router.get("/api/model_spec")
 def model_spec():
     """新建模型页要用的全部下拉/范围/推荐值，一次拿全。"""
