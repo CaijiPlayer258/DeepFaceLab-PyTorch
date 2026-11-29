@@ -52,8 +52,10 @@ _HOT_OPTIONS = {
     "rotation_range", "scale_range", "t_range",
     # 眼睛 / 嘴巴缩放、边缘增强
     "eyes_scale", "mouth_scale", "edge_enhance_power",
-    # 损失权重：训练中改立即生效（引擎每步读 self.options）
-    "vgg_perceptual_power", "id_loss_power",
+    # 身份损失：引擎每步读 self.options，训练中改立即生效。
+    # vgg_perceptual_power 不在这里 —— 它的 extractor 只在 __init__ 里建一次，
+    # 放进来就是"界面说立即生效、实际不动"（写这行的时候已经踩过一次）。
+    "id_loss_power",
     # Inter code 分布日志间隔
     "log_code_stats",
 }
@@ -87,17 +89,22 @@ def _read_dat_info(dat_path: Path):
 
 
 def _spark(loss_history, n=2500):
-    """取最后 n 次迭代，拆成 src / dst 两条曲线。"""
+    """取最后 n 次迭代，拆成 src / dst / gan 三条曲线。
+
+    gan 是 GAN 判别器的 BCE loss（0.693 = 在瞎猜）。GAN 关着时恒 0，
+    前端按「有没有非零值」决定画不画，不占地方。
+    """
     tail = loss_history[-n:] if len(loss_history) > n else loss_history
-    src, dst = [], []
+    src, dst, gan = [], [], []
     for e in tail:
         if isinstance(e, (list, tuple)) and len(e) >= 2:
             try:
                 src.append(round(float(e[0]), 5))
                 dst.append(round(float(e[1]), 5))
+                gan.append(round(float(e[2]), 5) if len(e) >= 3 else 0.0)
             except Exception:
                 pass
-    return {"src": src, "dst": dst}
+    return {"src": src, "dst": dst, "gan": gan}
 
 
 def _preview_png(dat: dict, out: Path) -> bool:
@@ -211,11 +218,13 @@ def _fast_model_entry(dat_path: Path) -> dict:
     if len(opt) < 10 or "ae_dims" not in opt:
         return None
     pj = _read_preview_json(dat_path)
-    spark = {"src": [], "dst": []}
+    spark = {"src": [], "dst": [], "gan": []}
     if pj:
         tail = pj.get("loss_tail") or []
         spark = {"src": [round(float(e[0]), 5) for e in tail if len(e) >= 2],
-                 "dst": [round(float(e[1]), 5) for e in tail if len(e) >= 2]}
+                 "dst": [round(float(e[1]), 5) for e in tail if len(e) >= 2],
+                 "gan": [round(float(e[2]), 5) if len(e) >= 3 else 0.0
+                         for e in tail if len(e) >= 2]}
 
     # 预览图有两条落盘路：训练 save() 写的 <name>_preview.jpg，和 .cache/<name>.png
     # （慢路从 sample_for_preview 现拼的）。以前快路**只认 jpg** —— 于是「由 npy 转换来、

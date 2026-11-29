@@ -942,7 +942,11 @@ class ModelBase(object):
             tail = list(self.loss_history)[-2500:]
             payload = {
                 'iter': int(self.iter),
-                'loss_tail': [[float(x[0]), float(x[1])] for x in tail
+                # 三项：src / dst / GAN 判别器 loss。GAN 关着时第三项是 0.0，
+                # 但**必须在**——前端靠"有没有非零"决定画不画那条线，
+                # 而长度不齐会让老版本的 np.array 退化成 object 数组。
+                'loss_tail': [[float(x[0]), float(x[1]),
+                               (float(x[2]) if len(x) >= 3 else 0.0)] for x in tail
                               if isinstance(x, (list, tuple)) and len(x) >= 2],
                 'updated': int(time.time()),
             }
@@ -1358,8 +1362,16 @@ class ModelBase(object):
 
         # crash detection: check last 100 iterations for loss spikes
         ct = self.options.get('crash_threshold', 0.0)
+        # GAN 一开，对抗项会把重建 loss 顶高一截：实测 256/df-ud 上前 30 个迭代 dst 就
+        # 摸到 4.3，而默认阈值正是 4.0 —— 于是每轮都判「崩溃」、save() 全部被挡，
+        # 训练跑到目标也拿不到权重。GAN 打开时把阈值放宽一倍。
+        if ct > 0.0 and self.gan_power != 0.0:
+            ct *= 2.0
         if ct > 0.0:
-            recent = self.loss_history[-100:]
+            # 只看 src/dst 两列：GAN 的判别器 loss 量级和 dssim 完全不同（0~1.4），
+            # 混进来会让 gan_power 一开就误判崩溃 —— 而 save() 一旦被 _crash_detected
+            # 挡住，训练跑完也拿不到权重。老 dat 的行只有 2 项，r[:2] 一样安全。
+            recent = [r[:2] for r in self.loss_history[-100:]]
             # ★ NaN/Inf 也算 crash。以前只有 `max(l) > ct` —— 而 **`nan > 4.0` 恒为
             #   False**（IEEE 754 的规定），所以 loss 变成 nan 之后这个探测器**永远
             #   不响**，save() 的闸门一直开着，backup_interval 一到就把 NaN 权重写成
@@ -1913,7 +1925,9 @@ class ModelBase(object):
         lh_img = np.ones((lh_height, w, c)) * 0.1
 
         if len(loss_history) != 0:
-            loss_count = len(loss_history[0])
+            # 只画 src/dst 两条：这张图只有 100px 高，再塞 GAN 就挤成一团；
+            # GAN 曲线交给前端 spark（那里有坐标轴和数值）。
+            loss_count = min(2, len(loss_history[0]))
             lh_len = len(loss_history)
 
             l_per_col = lh_len / w

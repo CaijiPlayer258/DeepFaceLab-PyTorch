@@ -53,11 +53,11 @@
          「VGG感知」那种叫法只说了实现（用 VGG16 提特征），没说它是什么损失 ——
          换成 Perceptual Loss（Johnson et al. 2016）才和文献一致。 */
       { k: "masked_training", l: "重建损失 · 遮罩内", t: "sw", v: 1,
-        d: "Reconstruction Loss（DSSIM + MSE）。开启后只在遮罩区域内计算，遮罩外不参与" },
+        d: "Reconstruction Loss（DSSIM + MSE）。只算遮罩区域；关掉算全图。遮罩分支始终在训练" },
       { k: "eyes_mouth_prio", l: "重建损失 · 嘴眼优先", t: "sw", v: 0,
         d: "提高眼睛/嘴部区域的权重；区域大小用「眼睛缩放」「嘴巴范围」调" },
-      { k: "edge_enhance_power", l: "重建损失 · 边缘增强", t: "num", v: "0.0",
-        d: "把 pred 用模型自己的遮罩合成回原图再算一次，强化轮廓；0.0~20.0" },
+      { k: "edge_enhance_power", l: "重建损失 · 遮罩边界", t: "num", v: "0.0",
+        d: "把预测按遮罩贴回原图、再和原图比一次：压住遮罩边缘的接缝。0.0~20.0（原名「边缘增强」，其实和边缘滤波无关）" },
       { k: "vgg_perceptual_power", l: "感知损失", t: "num", v: "0.0",
         d: "Perceptual Loss（Johnson et al. 2016）。VGG16 四层特征做 L1，0~100，50 ≈ 与重建损失等权" },
       { k: "id_loss_power", l: "身份损失", t: "num", v: "0.0",
@@ -65,8 +65,10 @@
     ]},
     { t: "GAN 训练参数", rows: [
       { k: "gan_power", l: "GAN 强度", t: "num", v: "0.0", d: "0 = 关闭 GAN" },
-      { k: "gan_patch_size", l: "GAN 块大小", t: "num", v: "32" },
-      { k: "gan_dims", l: "GAN 维度", t: "num", v: "16" }
+      { k: "GAN 块大小", l: "GAN 块大小", t: "num", v: "32",
+        d: "判别器的感受野。改这个会重建判别器——之前的 GAN 进度全部作废，建议新建模型时就定好" },
+      { k: "gan_dims", l: "GAN 维度", t: "num", v: "16",
+        d: "判别器通道数。同样会重建判别器，改完等于从头训 GAN" }
     ]},
     { t: "补丁参数", note: "0 = 关闭", rows: [
       { k: "true_face_power", l: "真脸强度", t: "num", v: "0.0", d: "CodeDiscriminator 真脸损失权重" },

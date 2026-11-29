@@ -1018,7 +1018,25 @@ class SAEHDModel(ModelBase):
             except Exception as _vgg_e:
                 self.vgg_extractor = None
                 self.vgg_perceptual_power = 0.0
-                io.log_info('[VGG] 警告: 显存不足，VGG16 感知损失已自动禁用（不影响训练，如需启用请降低 batch_size 或分辨率）')
+                # 以前一律报"显存不足"：离线环境其实是下载权重失败（vgg16 的 500 MB
+                # 走 torchvision 的 hub 缓存），按显存不足去调 batch_size 是白费。
+                _es = str(_vgg_e)
+                _is_net = any(k in _es for k in (
+                    "urlopen", "URLError", "Connection", "timed out", "download",
+                    "SSL", "HTTPS", "Name or service", "getaddrinfo"))
+                if _is_net:
+                    _hub = ""
+                    try:
+                        import torch.hub as _th
+                        _hub = _th.get_dir()
+                    except Exception:
+                        pass
+                    io.log_info('[VGG] 警告: 拿不到 VGG16 预训练权重（离线 / 被墙），感知损失已自动禁用。')
+                    io.log_info('[VGG]   手动放权重到: %s\\checkpoints\\vgg16-397923af.pth 后再开 vgg_perceptual_power'.format(_hub))
+                    io.log_info('[VGG]   原始错误: %s' % _es[:200])
+                else:
+                    io.log_info('[VGG] 警告: VGG16 感知损失初始化失败（多半是显存不足），已自动禁用。')
+                    io.log_info('[VGG]   不影响训练；要启用请降低 batch_size / 分辨率。原始错误: %s' % _es[:200])
 
         # Optimizers
         if self.is_training:
@@ -2396,6 +2414,11 @@ class SAEHDModel(ModelBase):
 
         # GAN
         D_gan_loss = None
+        # 判别器 loss 单独记一份进 loss_history：它是判断 GAN 有没有失衡的唯一信号
+        # （0.693 = 判别器在瞎猜；→0 判别器赢麻了，生成器学不到东西；→1.4 反过来）。
+        # GAN 关闭时恒为 0.0 —— 每行长度必须一致，否则 get_loss_history_preview
+        # 的 np.array 会退化成 object 数组直接报错。
+        gan_loss_val = 0.0
         if self.gan_power != 0.0:
             pred_src_src = fw['pred_src_src']
             target_src_masked_opt = target_src * target_srcm if self.masked_training else target_src
@@ -2421,6 +2444,7 @@ class SAEHDModel(ModelBase):
                 F.binary_cross_entropy_with_logits(pred_d1, torch.ones_like(pred_d1))
                 + F.binary_cross_entropy_with_logits(pred_d2, torch.ones_like(pred_d2))
             )
+            gan_loss_val = float(D_gan_loss.detach().cpu())
 
         # backward + optimizer steps
         # 平台期检测：把监测指标喂给优化器。用 src+dst 的和（与界面显示的两个 loss 同源），
@@ -2449,7 +2473,9 @@ class SAEHDModel(ModelBase):
         # save per-sample vectors for WebUI preview (before mean reduction)
         self._last_src_loss_per_sample = src_loss_vec.detach().cpu()
         self._last_dst_loss_per_sample = dst_loss_vec.detach().cpu()
-        return float(src_loss_vec.mean().detach().cpu()), float(dst_loss_vec.mean().detach().cpu())
+        return (float(src_loss_vec.mean().detach().cpu()),
+                float(dst_loss_vec.mean().detach().cpu()),
+                gan_loss_val)
 
     # ---- XLA eager mode: compiled core ----
     def _xla_core(self, warped_src, target_src, target_srcm, target_srcm_em,
@@ -2578,7 +2604,10 @@ class SAEHDModel(ModelBase):
         detach_device = torch.device('cpu')
         self._last_src_loss_per_sample = src_loss_vec.detach().to(detach_device)
         self._last_dst_loss_per_sample = dst_loss_vec.detach().to(detach_device)
-        return float(src_loss_vec.mean().detach().to(detach_device)), float(dst_loss_vec.mean().detach().to(detach_device))
+        # XLA eager 路径不记 GAN（那边没有 D_src 前向），恒给 0.0 保持每行 3 项
+        return (float(src_loss_vec.mean().detach().to(detach_device)),
+                float(dst_loss_vec.mean().detach().to(detach_device)),
+                0.0)
 
     # --- training hook ---
     def onTrainOneIter(self):
@@ -2589,7 +2618,7 @@ class SAEHDModel(ModelBase):
         warped_src, target_src, target_srcm, target_srcm_em = _sb[:4]
         warped_dst, target_dst, target_dstm, target_dstm_em = _db[:4]
 
-        src_loss, dst_loss = self.train_one_step(
+        src_loss, dst_loss, gan_loss = self.train_one_step(
             warped_src,
             target_src,
             target_srcm,
@@ -2600,7 +2629,7 @@ class SAEHDModel(ModelBase):
             target_dstm_em,
         )
 
-        return (('src_loss', src_loss), ('dst_loss', dst_loss))
+        return (('src_loss', src_loss), ('dst_loss', dst_loss), ('gan_loss', gan_loss))
 
     # --- preview / merge ---
     def AE_view(self, in_src, in_dst):
