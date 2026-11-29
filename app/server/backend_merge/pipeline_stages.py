@@ -2644,6 +2644,15 @@ def _stage_worker(cfg: dict):
                 _vram_release_inproc("分段导出结束")
             except Exception:                               # noqa: BLE001
                 pass
+            # ★ 预览 worker 那份也要断。_vram_release_inproc 只管本进程，而预览 worker
+            #   是**另一个进程**、独立攥着一份 dfm/XSeg 会话（384 的实测 2.3 GB）。
+            #   以前这条只在「快速导出」收尾调了，分段导出漏了 —— 于是：导完第一个视频
+            #   → 回预览页（worker 懒加载一份 2.4 GB）→ 再导第二个，导出要的 2.4 GB
+            #   叠加在 worker 那 2.4 GB 上，8 GB 卡就报显存不足。
+            try:
+                _free_preview_sessions("分段导出结束")
+            except Exception:                               # noqa: BLE001
+                pass
             _vid_close_log()
 
 
@@ -2783,6 +2792,6 @@ from .vram import (
     _gpu_mem_used_mb, _is_oom,
     _pred_pick_batch, _sess_batch_cap, _vram_cpu_on, _vram_forced_rollback, _vram_guard,
     _vram_measure_begin, _vram_measure_end, _vram_models_mb, _vram_oom_inject_on,
-    _vram_release_inproc,
+    _vram_release_inproc, _free_preview_sessions,
 )
 
