@@ -6879,3 +6879,25 @@ html[lang="en"] .legal .legal-zh { display: none !important; }
 .legalDeclineNote .legal-en{display:none}
 html[lang="en"] .legalDeclineNote .legal-en{display:block}
 html[lang="en"] .legalDeclineNote .legal-zh{display:none}
+
+/* ===== data-tip 的浮层（配 05-tip.js）=====
+   原生 title 画不了圆角、换行、跟随主题，而且延迟接近 1 秒。
+   深色底 + 白字是这类工具面板的通用做法，浅色界面里也够清楚。 */
+.dshtip {
+  position: fixed; z-index: 9999; pointer-events: none;
+  left: 0; top: 0;
+  max-width: 340px; padding: 8px 11px; border-radius: 9px;
+  background: #212127; color: #f3f3f6;
+  font: 12px/1.6 var(--font); letter-spacing: .01em;
+  /* pre-line：文案里用 \n 分段，长路径单独占一行，不会把上一句挤断 */
+  white-space: pre-line; word-break: break-word;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18), 0 2px 6px rgba(0, 0, 0, .12);
+  opacity: 0; transform: translateY(-3px) scale(.985);
+  transition: opacity .13s ease, transform .13s ease;
+}
+.dshtip.on { opacity: 1; transform: none; }
+/* 深色主题下反色：浅底 + 深字，避免"黑底压在黑底上"看不出来 */
+[data-theme="dark"] .dshtip {
+  background: #f4f4f7; color: #1a1a1f;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .35);
+}
