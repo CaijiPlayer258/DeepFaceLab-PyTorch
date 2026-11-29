@@ -62,10 +62,13 @@
       /* 为什么这里不放"档位按钮 + 数字框"两个控件：一个数只能有一个控件。
          两者并排时，选中的档位和框里的值会各说各话（选了"轻"、框里还是 0），
          用户不知道该信哪个。推荐值写进说明就够了。 */
-      { k: "vgg_perceptual_power", l: "感知损失", t: "num", v: "0.0",
-        d: "Perceptual Loss（Johnson 2016）。VGG16 特征 L1，0~100：50 ≈ 与重建等权，常用 25 / 50 / 100" },
-      { k: "id_loss_power", l: "身份损失", t: "num", v: "0.0",
-        d: "Identity Loss（ArcFace）。只加在重建分支；0.15 安全，超过 0.3 前 2000 迭代会塌（实测）" }
+      /* mul 是「显示 × mul = 存进 dat 的值」的显示层换算：
+         感知损失的引擎权重是 power/50，所以界面上填 1.0 就是与重建等权，
+         存进 dat 还是老格式的 50 —— 老模型回填时除以 50 显示成 1.0，不会看起来"没动"。 */
+      { k: "vgg_perceptual_power", l: "感知损失", t: "num", v: "0.0", mul: 50, max: 2,
+        d: "Perceptual Loss（Johnson 2016）。VGG16 特征 L1，按「相对重建损失的倍数」填：1.0 ≈ 等权" },
+      { k: "id_loss_power", l: "身份损失", t: "num", v: "0.0", max: 1,
+        d: "Identity Loss（ArcFace）。同样按倍数；0.15 安全，超过 0.3 前 2000 迭代会塌（实测）" }
     ]},
     { t: "GAN 训练参数", rows: [
       { k: "gan_power", l: "GAN 强度", t: "num", v: "0.0", d: "0 = 关闭 GAN" },
@@ -273,6 +276,19 @@
           inp.className = "inp";
           inp.value = r.v;
           if (r.k) inp.dataset.cfg = r.k;
+          /* 显示层换算：界面上填的是「倍数」，dat 里存的是引擎要的原始权重 */
+          if (r.mul && Number(r.mul) !== 1) inp.dataset.mul = String(r.mul);
+          /* 上限：身份损失填过头会直接 mode collapse（实测 1.0 就够塌），
+             失焦时先纠正用户看到的数字，提交时再兜一次。 */
+          if (r.max != null) {
+            inp.dataset.max = String(r.max);
+            inp.addEventListener("change", function () {
+              var _n = Number(inp.value);
+              if (!isFinite(_n)) { inp.value = String(inp.dataset.v0 || r.v); return; }
+              if (_n < 0) inp.value = "0";
+              else if (_n > Number(r.max)) inp.value = String(r.max);
+            });
+          }
           inp.dataset.v0 = String(inp.value);
           cc.appendChild(inp);
         } else if (r.t === "seg") {
@@ -446,7 +462,10 @@
         delete el.dataset.missing;
         filled++;
         if (el.tagName === "INPUT") {
-          el.value = v;
+          var _mulF = Number(el.dataset.mul || 1);
+          var _shown = (typeof v === "number" && _mulF !== 1)
+            ? Math.round((v / _mulF) * 1e6) / 1e6 : v;
+          el.value = _shown;
           /* 档位行的数字框改完要让档位高亮跟上，否则回填后显示"关"、实际是 0.15 */
           if (el.classList.contains("presetnum")) {
             try { el.dispatchEvent(new Event("input", { bubbles: true })); } catch (e) {}

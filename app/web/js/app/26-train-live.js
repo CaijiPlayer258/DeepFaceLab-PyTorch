@@ -778,7 +778,19 @@
       if (el.tagName === "INPUT") {
         var v = el.value.trim();
         if (v === "") return;
-        patch[k] = !isNaN(Number(v)) ? Number(v) : v;
+        var _pv = !isNaN(Number(v)) ? Number(v) : v;
+        /* data-mul：界面上填的是「倍数」，dat 里存的是引擎原始权重（比如感知损失
+           ×50）。不收回去的话，界面填 1.0 会被当成 1.0 存进 dat，等于关掉该损失。 */
+        var _mulC = Number(el.dataset.mul || 1);
+        /* 上限兜底：失焦时的钳制能被绕过（直接改 value 再点保存），这里再挡一次。
+           身份损失填过头会 mode collapse，感知填过头只是纹理压过像素——两者都该拦。 */
+        var _maxC = el.dataset.max != null ? Number(el.dataset.max) : null;
+        if (typeof _pv === "number") {
+          if (_maxC != null && _pv > _maxC) _pv = _maxC;
+          if (_pv < 0) _pv = 0;
+          if (_mulC !== 1) _pv = Math.round(_pv * _mulC * 1e6) / 1e6;
+        }
+        patch[k] = _pv;
       } else if (el.tagName === "SELECT") {
         patch[k] = el.value;
       } else if (el.classList.contains("sw")) {
