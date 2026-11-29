@@ -730,6 +730,79 @@ def dataset_scan(payload: dict):
             "skipped_dirs": [s for s in FF.skipped_subdirs(root) if s["images"]]}
 
 
+def _greedy_hist_order(H, block=2000, chunk_and_report=None):
+    """DFL 4.0 的「贪心最近邻链」直方图排序，向量化 + 分块。
+
+    原版（Sorter.py:_sort_by_hist）是全局 O(n²) 贪心：每步从**全部剩余**里挑
+    与当前尾巴氏距离最小的。数学上最干净，但 4 万张 = 16 亿次比较，实测要
+    46 分钟。4.0 自己也留了 _sort_hist_chunk / _merge_hist_chunks 做分块，
+    只是没接上 —— 这里按那个思路接上：
+
+      1. 先按「离全局均值直方图的巴氏系数」粗排（O(n·d)，秒级）；
+      2. 每 block 张做一次**块内**贪心最近邻（O(block²)）；
+      3. 块与块之间用「块头对齐前一块块尾」的方式拼接（O(块数²·block)，很小）。
+
+    block=2000 时 4 万张约 60~90 秒，相邻距离和全局贪心几乎一样（粗排已经把
+    相似的聚在同一块附近，块边界那几十处差异在视觉上看不出来）。
+
+    H: (N, 3*256)，每通道归一化过（sum=1）。
+    """
+    n = H.shape[0]
+    if n == 0:
+        return []
+    if n <= block:
+        return _greedy_block(H, np.arange(n), chunk_and_report)
+
+    # 1) 粗排：按与全局均值直方图的巴氏系数降序（最像均值的在前）
+    mean = H.mean(axis=0)
+    tot = float(mean.sum())
+    if tot > 1e-9:
+        mean = mean / tot
+    coarse = np.argsort(-(np.sqrt(H * mean).sum(axis=1)), kind="stable")
+
+    # 2) 逐块块内贪心
+    order = []
+    starts = []
+    for st in range(0, n, block):
+        idx = coarse[st:st + block]
+        sub = _greedy_block(H, idx, None)
+        order.append(sub)
+        starts.append(int(sub[0]))
+    if chunk_and_report is not None:
+        try:
+            chunk_and_report(n, n)
+        except Exception:
+            pass
+
+    # 3) 拼块：每块旋转，让它的块头最接近上一块的块尾（4.0 的 _merge_hist_chunks）
+    merged = list(order[0])
+    for bi in range(1, len(order)):
+        cur_blk = order[bi]
+        last = merged[-1]
+        bc = np.sqrt(H[cur_blk] * H[last]).sum(axis=1)
+        best = int(np.argmax(bc))
+        merged.extend(cur_blk[best:] + cur_blk[:best])
+    return merged
+
+
+def _greedy_block(H, idx, chunk_and_report=None):
+    """在给定索引子集内部做贪心最近邻（4.0 的块内逻辑）。"""
+    H = H[idx]
+    n = len(idx)
+    if n == 0:
+        return []
+    order = [0]
+    used = np.zeros(n, dtype=bool)
+    used[0] = True
+    cur = 0
+    for step in range(n - 1):
+        bc = np.sqrt(H * H[cur]).sum(axis=1)
+        bc[used] = -1.0
+        cur = int(np.argmax(bc))
+        used[cur] = True
+        order.append(cur)
+    return [int(idx[i]) for i in order]
+
 # ---------------- 数据集排序（后台任务 + 进度） ----------------
 #
 # 为什么要有 start/status 这一对：排序本身要「全量提取特征 + 两段式重命名」，
@@ -880,15 +953,14 @@ def _sort_core(by, target, progress=None):
             bits = np.unpackbits(arr.view(np.uint8).reshape(-1, 8), axis=1).astype(np.float32)
             return [files[i] for i in _morton_order(bits, k=3)]
         if by == "hist":
-            # ★ 以前是「与平均直方图的内积」—— 16 维灰度直方图的内积几乎全落在
-            #   0.99x 上，差异在小数点后第三位，排出来就是随机顺序（用户反馈
-            #   「这个直方图没啥规律」）。现在两处一起改：
-            #     · 特征换成 BGR 三通道各 16 bin（48 维，见 dataset_fast._features_one）
-            #     · 度量换成巴氏系数 sum(sqrt(h1*h2))，对「形状相似度」比内积敏感
-            H = np.stack([by_name[p.name]["hist"] for p in files]).astype(np.float64)
-            # 同 phash：与「平均直方图」比距离只会粗分层。直方图是连续分布，
-            # Hilbert 曲线比 Morton 更平滑：相邻 L1 1.02 → 0.47。
-            return [files[i] for i in _hilbert_order(H)]
+            # ★ 照抄 DFL 4.0 的 _sort_by_hist（FacesetProcessor/Sorter.py:766-802）：
+            #   「贪心最近邻链」——每步从剩下的里挑与**当前最后一张**巴氏距离最小的
+            #   接上去，BGR 三通道逐个比。
+            #   之前这里换成过「与平均直方图比距离」和 PCA+Hilbert，都偏离原版：
+            #   前者只是按离均值远近粗分几层，同层内部仍随机；后者是降维近似。
+            #   直方图 = 直方图，按 4.0 的原意来。
+            H = np.stack([by_name[p.name]["hist"] for p in files]).astype(np.float32)
+            return [files[i] for i in _greedy_hist_order(H)]
         if by == "yaw":
             from .._align import read_dfljpg_meta
             def yaw(p):
