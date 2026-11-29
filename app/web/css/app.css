@@ -6910,8 +6910,10 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
   transition: opacity .13s ease, transform .13s ease;
 }
 .dshtip.on { opacity: 1; transform: none; }
-/* 深色主题下反色：浅底 + 深字，避免"黑底压在黑底上"看不出来 */
+/* 深色主题下**不反色**：还是深底，只比面板亮一档（#2b2b33 vs 面板 #141418）。
+   反成白底在深色界面里太跳 —— GitHub / Linear / VS Code 的 tooltip 都这么处理。 */
 [data-theme="dark"] .dshtip {
-  background: #f4f4f7; color: #1a1a1f;
-  box-shadow: var(--elev-3);
+  background: #2b2b33; color: var(--ink);
+  border: 1px solid #3a3a44;
+  box-shadow: 0 4px 8px 3px rgba(0, 0, 0, .5), 0 1px 3px rgba(0, 0, 0, .55);
 }
