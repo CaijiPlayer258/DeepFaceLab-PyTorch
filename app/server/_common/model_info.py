@@ -365,7 +365,7 @@ def _gpu_list():
     try:
         out = _sp.run([exe, "--query-gpu=index,name,memory.total,memory.free",
                        "--format=csv,noheader,nounits"],
-                      capture_output=True, text=True, timeout=8,
+                      capture_output=True, text=True, encoding="utf-8", timeout=8,
                       creationflags=_NO_WINDOW).stdout
     except Exception:
         return []

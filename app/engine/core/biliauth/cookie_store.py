@@ -17,7 +17,7 @@ def _get_machine_key() -> bytes:
     """Derive a machine-specific encryption key from hardware UUID."""
     try:
         r = subprocess.run('wmic csproduct get uuid', shell=True, timeout=5,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8")
         if r.returncode == 0:
             raw = r.stdout.strip().split('\n')[-1].strip()
             if raw:

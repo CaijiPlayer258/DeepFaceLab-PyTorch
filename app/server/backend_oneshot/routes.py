@@ -418,7 +418,7 @@ def _faceid_one_shot(root, eps, min_samples, merge_sim, prog) -> dict:
         cmd += ["--progress", str(prog)]
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
-    proc = _sp.run(cmd, capture_output=True, text=True, timeout=3600,
+    proc = _sp.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=3600,
                    cwd=str(Path(__file__).resolve().parents[2]), env=env,
                    creationflags=_NO_WINDOW)
     if proc.returncode != 0:

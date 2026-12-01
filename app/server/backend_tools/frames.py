@@ -65,7 +65,7 @@ def _probe_fallback(src: Path, exe: str) -> dict:
     import re
     try:
         p = subprocess.run([exe, "-hide_banner", "-i", str(src)],
-                           capture_output=True, text=True, errors="replace", timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         txt = p.stderr or ""
     except Exception:
         return {"frames": 0, "duration": 0.0, "fps": 0.0, "w": None, "h": None}

@@ -159,7 +159,7 @@ def _vram_free_smi(fresh: bool = False):
         out = subprocess.run(["nvidia-smi",
                               "--query-gpu=memory.free,memory.total,memory.used",
                               "--format=csv,noheader,nounits"], capture_output=True,
-                             text=True, timeout=10,
+                             text=True, encoding="utf-8", timeout=10,
                              creationflags=getattr(_app_mod, "_NO_WINDOW", 0))
         row = [x for x in (out.stdout or "").strip().splitlines() if x.strip()]
         f, t, u = [int(float(x)) for x in row[0].split(",")[:3]]
@@ -2546,7 +2546,7 @@ def _gpu_mem_used_mb():
     try:
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, encoding="utf-8", timeout=10,
             creationflags=getattr(_app_mod, "_NO_WINDOW", 0))
         vals = [int(x) for x in (out.stdout or "").split() if x.strip().isdigit()]
         return max(vals) if vals else None

@@ -575,7 +575,7 @@ def _list_encoders(ffmpeg):
     """ffmpeg -encoders 里有名字的编码器集合（空集 = 读不到）。"""
     try:
         r = subprocess.run([ffmpeg, "-hide_banner", "-encoders"],
-                           capture_output=True, text=True, errors="replace",
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
                            creationflags=_NO_WINDOW, timeout=30)
     except Exception:
         return set()
@@ -593,7 +593,7 @@ def _probe_encoder(ffmpeg, enc):
            "-f", "lavfi", "-i", "color=c=black:s=256x256:r=25:d=0.2",
            "-frames:v", "1", "-c:v", enc, "-pix_fmt", "yuv420p", "-f", "null", "-"]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            creationflags=_NO_WINDOW, timeout=40)
         return r.returncode == 0
     except Exception:
@@ -656,14 +656,14 @@ def _has_audio(ffmpeg, video, ffprobe=""):
         try:
             r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "a",
                                 "-show_entries", "stream=index", "-of", "csv=p=0", str(p)],
-                               capture_output=True, text=True, errors="replace",
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
                                creationflags=_NO_WINDOW, timeout=30)
             return bool((r.stdout or "").strip())
         except Exception:
             pass
     try:
         r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(p)],
-                           capture_output=True, text=True, errors="replace",
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
                            creationflags=_NO_WINDOW, timeout=30)
         return "Audio:" in ((r.stderr or "") + (r.stdout or ""))
     except Exception:
