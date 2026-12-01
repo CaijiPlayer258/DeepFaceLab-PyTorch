@@ -146,7 +146,7 @@ def _frames_run(src: str, dst: str, fps: float = 2.0, rotate: int = 0,
            str(frames_dir / "frame_%06d.jpg")]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            creationflags=_NO_WINDOW, text=True, bufsize=1)
+                            creationflags=_NO_WINDOW, text=True, encoding="utf-8", bufsize=1)
     t0 = JOB.t0 or time.time()      # 与 SSE 的 elapsed 同一个时钟
     made = 0
     try:

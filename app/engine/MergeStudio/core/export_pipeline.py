@@ -1331,7 +1331,7 @@ def _stage5_encode_video(frames_dir, output_path, source_video, encoder, fmt, pr
     probe = subprocess.run(
         [_FFPROBE, "-v", "error", "-select_streams", "v:0",
          "-show_entries", "stream=r_frame_rate,bit_rate", "-of", "csv=p=0", source_video],
-        capture_output=True, text=True, creationflags=_NO_WINDOW
+        capture_output=True, text=True, encoding="utf-8", creationflags=_NO_WINDOW
     )
     parts = probe.stdout.strip().split(',')
     fps_str = parts[0].split('/')

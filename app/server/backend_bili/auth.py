@@ -75,7 +75,7 @@ STATUS_TEXT = {
 def _machine_key() -> bytes:
     try:
         r = subprocess.run("wmic csproduct get uuid", shell=True, timeout=4,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8")
         if r.returncode == 0:
             raw = r.stdout.strip().split("\n")[-1].strip()
             if raw:
