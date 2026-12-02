@@ -63,7 +63,42 @@ _FACEID_MODEL = "w600k_mbf.onnx"
 
 
 def _model_path(name: str | None = None) -> Path:
-    return Path(__file__).resolve().parents[3] / "weights" / "onnx" / "ArcFace" / _FACEID_MODEL
+    """找 ArcFace 权重。**必须和 emb.py 用同一份候选表。**
+
+    以前这里写死 `weights/onnx/ArcFace/w600k_mbf.onnx`，而仓库里实际放的是
+    `weights/arcface_mbf.onnx`（emb.py 认的那个）—— 于是人脸库/合成能跑，
+    点到「人脸聚类」却报：
+
+      RuntimeError: 引擎加载失败: [ONNXRuntimeError] : 3 : NO_SUCHFILE :
+      Load model from ...\\weights\\onnx\\ArcFacew600k_mbf.onnx failed
+
+    （更早的版本还有一处字符串拼接漏了分隔符，路径直接变成 `ArcFacew600k_mbf.onnx`。）
+    现在统一委托给 emb.model_path()，两处永远看同一组路径。
+    """
+    if name:
+        # 显式点名时仍然尊重调用方，但同样按候选表找
+        p = Path(name)
+        if p.is_file():
+            return p
+        for cand in _emb_candidates():
+            if cand.name == p.name and cand.is_file():
+                return cand
+        return p
+    from . import emb as _emb
+    found = _emb.model_path()
+    if found is not None:
+        return found
+    # 一个都没有：返回首选路径，让 onnxruntime 报出原始错误（带上找过的地方）
+    cands = _emb_candidates()
+    return cands[0] if cands else Path(__file__).resolve().parents[3] / "weights" / _FACEID_MODEL
+
+
+def _emb_candidates():
+    try:
+        from . import emb as _emb
+        return _emb.candidates()
+    except Exception:
+        return []
 
 
 def make_session(name: str | None = None, cache_dir: str | None = None):
