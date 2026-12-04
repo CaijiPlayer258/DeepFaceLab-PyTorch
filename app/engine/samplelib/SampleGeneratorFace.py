@@ -175,8 +175,11 @@ class SampleGeneratorFace(SampleGeneratorBase):
                         except Exception:
                             _bn = '?'
                         if _tries <= 5 or _tries % 50 == 0:
-                            print("[WARN] 样本 %s 处理失败（第 %d 次）：%s: %s —— 跳过，换一张"
-                                  % (_bn, _tries, type(_e).__name__, str(_e)[:120]), flush=True)
+                            if isinstance(_e, FileNotFoundError):
+                                print("[INFO] Sample %s is no longer in the dataset (deleted?), resampled another one" % _bn, flush=True)
+                            else:
+                                print("[WARN] 样本 %s 处理失败（第 %d 次）：%s: %s —— 跳过，换一张"
+                                      % (_bn, _tries, type(_e).__name__, str(_e)[:120]), flush=True)
                         if _tries >= 200:
                             raise RuntimeError("连续 %d 个样本都处理失败，最后一个是 %s：%s"
                                                % (_tries, _bn, str(_e)[:200]))
