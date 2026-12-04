@@ -34,8 +34,17 @@ function startBackend() {
       windowsHide: true
     });
 
-    let buf = "";
-    const timer = setTimeout(() => reject(new Error("backend timeout")), 25000);
+    let settled = false;
+    let waitingPort = false;
+    let poll = null;
+    let timer = null;
+    const finish = (ok, val) => {
+      if (settled) return;
+      settled = true;
+      if (poll) clearInterval(poll);
+      if (timer) clearTimeout(timer);
+      ok ? resolve(val) : reject(val);
+    };
 
     const tail = () => {
       try {
@@ -45,22 +54,40 @@ function startBackend() {
       }
     };
 
+    timer = setTimeout(() => finish(false, new Error("backend timeout\n" + tail())), 30000);
+
+    const waitPortReady = (port) => {
+      const net = require("net");
+      const probe = () => {
+        if (settled) return;
+        const sock = net.createConnection({ host: "127.0.0.1", port });
+        sock.once("connect", () => {
+          sock.destroy();
+          finish(true, port);
+        });
+        sock.once("error", () => {
+          sock.destroy();
+          if (!settled) setTimeout(probe, 150);
+        });
+      };
+      probe();
+    };
+
     pyProc.on("exit", (code) => {
-      clearTimeout(timer);
-      if (code !== 0) reject(new Error("backend exited " + code + "\n" + tail()));
+      if (code !== 0) finish(false, new Error("backend exited " + code + "\n" + tail()));
+      else if (!settled) finish(false, new Error("backend exited before ready\n" + tail()));
     });
 
-    const poll = setInterval(() => {
+    poll = setInterval(() => {
+      if (settled || waitingPort) return;
       const text = tail();
       const m = text.match(/PORT=(\d+)/);
       if (m) {
+        waitingPort = true;
         clearInterval(poll);
-        clearTimeout(timer);
-        resolve(Number(m[1]));
+        waitPortReady(Number(m[1]));
       } else if (text.includes("Traceback")) {
-        clearInterval(poll);
-        clearTimeout(timer);
-        reject(new Error(text));
+        finish(false, new Error(text));
       }
     }, 200);
   });
@@ -98,7 +125,16 @@ async function createWindow(port) {
     shell.openExternal(url);
     return { action: "deny" };
   });
-  await win.loadURL("http://127.0.0.1:" + port + "/");
+  const url = "http://127.0.0.1:" + port + "/";
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      await win.loadURL(url);
+      break;
+    } catch (e) {
+      if (attempt >= 3 || !String(e && e.message || e).includes("ERR_CONNECTION_REFUSED")) throw e;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
 }
 
 const THEME_BG = { dark: "#12121b", light: "#ffffff" };
@@ -180,16 +216,18 @@ ipcMain.handle("dialog:dir", async (e, title) => {
   return r.canceled ? "" : (r.filePaths[0] || "");
 });
 
-app.whenReady().then(async () => {
-  try {
-    const port = await startBackend();
-    await createWindow(port);
-  } catch (e) {
-    const { dialog } = require("electron");
-    dialog.showErrorBox("DeepFaceLab 启动失败", String(e.message || e));
-    app.quit();
-  }
-});
+if (__gotLock) {
+  app.whenReady().then(async () => {
+    try {
+      const port = await startBackend();
+      await createWindow(port);
+    } catch (e) {
+      const { dialog } = require("electron");
+      dialog.showErrorBox("DeepFaceLab 启动失败", String(e.message || e));
+      app.quit();
+    }
+  });
+}
 
 function killBackend() {
   if (pyProc && !pyProc.killed) {
