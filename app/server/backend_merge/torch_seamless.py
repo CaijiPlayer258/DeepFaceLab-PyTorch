@@ -153,7 +153,7 @@ def cg_solve(rhs, iters=200, tol=1e-6, x0=None, return_info=False):
 # ---------------------------------------------------------------- pipeline
 def poisson_blend_roi(D, P, M, mode="dst", cg_iters=200, cg_tol=1e-6, return_info=False):
     """D,P: [B,3,h,w] float (D = destination ROI, P = source patch already masked),
-    M: [B,1,h,w] float in 0..255 (binary mask).
+    M: [B,1,h,w] float in 0..255 (binary or soft feathered mask).
 
     Returns the ROI result as uint8-valued float [B,3,h,w] (exactly what
     Cloning::solve writes) plus optional solver info.
@@ -211,9 +211,12 @@ def seamless_roi_from_frames(dst, src, mask, center, mode="dst", **kw):
         t = center[b][1] - rh // 2
         D = dst[b:b + 1, :, t:t + rh, l:l + rw].float()
         S = src[b:b + 1, :, y0:y0 + rh, x0:x0 + rw].float()
-        Mb = (m[y0:y0 + rh, x0:x0 + rw] > 0).float() * 255.0
-        Pm = S * (Mb > 0).float() / 1.0
-        out = poisson_blend_roi(D, Pm, Mb.unsqueeze(0), mode=mode, **kw)
+        # Preserve the original 0..255 uint8 mask values for erosion & gradient
+        # blending (matching OpenCV seamlessClone on feathered/soft masks);
+        # Pm still masks source pixels where m > 0, and M is shaped [1, 1, rh, rw].
+        Ms = m[y0:y0 + rh, x0:x0 + rw].float()
+        Pm = S * (Ms > 0).float()
+        out = poisson_blend_roi(D, Pm, Ms.unsqueeze(0).unsqueeze(0), mode=mode, **kw)
         outs[b:b + 1, :, t:t + rh, l:l + rw] = out.round().clamp(0, 255).to(torch.uint8)
         rects.append((l, t, rw, rh))
     return outs, rects
