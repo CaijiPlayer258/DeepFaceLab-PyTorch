@@ -28,11 +28,15 @@ class Devices(object):
     def _enumerate_torch_devices_dict():
         """Return dict[index] = (type, name, total_mem). Safe to call in-process."""
         if sys.platform[0:3] == 'win':
-            compute_cache_path = Path(os.environ['APPDATA']) / 'NVIDIA' / ('ComputeCache_ALL')
+            appdata = os.environ.get('APPDATA') or str(Path.home() / 'AppData' / 'Roaming')
+            compute_cache_path = Path(appdata) / 'NVIDIA' / 'ComputeCache_ALL'
             os.environ['CUDA_CACHE_PATH'] = str(compute_cache_path)
             if not compute_cache_path.exists():
                 io.log_info("正在缓存 GPU 内核...")
-                compute_cache_path.mkdir(parents=True, exist_ok=True)
+                try:
+                    compute_cache_path.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    pass
 
         import torch
 
@@ -142,9 +146,10 @@ class Devices(object):
 
     @staticmethod
     def _get_torch_devices_proc(q : multiprocessing.Queue):
-        
-        physical_devices_f = Devices._enumerate_torch_devices_dict()
-                        
+        try:
+            physical_devices_f = Devices._enumerate_torch_devices_dict()
+        except Exception:
+            physical_devices_f = {}
         q.put(physical_devices_f)
         time.sleep(0.1)
         
@@ -181,7 +186,10 @@ class Devices(object):
             p = multiprocessing.Process(target=Devices._get_torch_devices_proc, args=(q,), daemon=True)
             p.start()
             p.join()
-            visible_devices = q.get()
+            try:
+                visible_devices = q.get_nowait()
+            except Exception:
+                visible_devices = Devices._enumerate_torch_devices_dict()
         else:
             visible_devices = Devices._enumerate_torch_devices_dict()
 

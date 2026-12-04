@@ -8,6 +8,16 @@ import sys
 from pathlib import Path
 import cv2
 import numpy as np
+
+def _imread_unicode(path_like, flags=cv2.IMREAD_COLOR):
+    """Unicode-safe image read on Windows (avoids cv2.imread returning None on non-ASCII paths)."""
+    try:
+        buf = np.fromfile(str(path_like), dtype=np.uint8)
+        if buf.size == 0:
+            return None
+        return cv2.imdecode(buf, flags)
+    except Exception:
+        return cv2.imread(str(path_like), flags)
 import json
 import shutil
 import argparse
@@ -343,7 +353,7 @@ def _calculate_sharpness_worker(args):
     image_path_str, landmarks, _ = args[0], args[1], args[2]
     train_res = args[3] if len(args) > 3 else _DEFAULT_TRAIN_RES
     try:
-        image = cv2.imread(image_path_str)
+        image = _imread_unicode(image_path_str)
         if image is None:
             return (Path(image_path_str).name, 0.0, "Failed to read image")
 
@@ -374,7 +384,7 @@ def _calibrate_sharp_thresholds(image_files, train_res=_DEFAULT_TRAIN_RES, sampl
     # 先读样本（原图 + 与 worker 一致的遮罩 + 缩放比）
     samples = []
     for i in idx:
-        img = cv2.imread(str(image_files[int(i)]))
+        img = _imread_unicode(image_files[int(i)])
         if img is None:
             continue
         mask = _load_face_mask(str(image_files[int(i)]), img)
@@ -828,7 +838,7 @@ class FaceIDFilter(FacesetBaseProcessor):
         """
         try:
             # 读取图像
-            img = cv2.imread(str(image_path))
+            img = _imread_unicode(image_path)
             if img is None:
                 print(S('FILTER_IMAGE_READ_ERROR', image_path.name))
                 return None
@@ -1745,7 +1755,7 @@ def _calculate_phash_worker(args):
     
     try:
         # 读取图像
-        img = cv2.imread(image_path_str)
+        img = _imread_unicode(image_path_str)
         if img is None:
             return (Path(image_path_str).name, None, "Failed to read image")
         
