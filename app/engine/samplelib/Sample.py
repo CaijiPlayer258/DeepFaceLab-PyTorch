@@ -114,8 +114,12 @@ class Sample(object):
                 return f.read()
 
     def load_bgr(self):
-        img = cv2_imread (self.filename, loader_func=self.read_raw_file).astype(np.float32) / 255.0
-        return img
+        img = cv2_imread(self.filename, loader_func=self.read_raw_file, verbose=False)
+        if img is None:
+            if self._filename_offset_size is None and not Path(self.filename).is_file():
+                raise FileNotFoundError('sample file not found: %s' % self.filename)
+            raise ValueError('cannot decode sample image: %s' % self.filename)
+        return img.astype(np.float32) / 255.0
 
     def get_config(self):
         return {'sample_type': self.sample_type,

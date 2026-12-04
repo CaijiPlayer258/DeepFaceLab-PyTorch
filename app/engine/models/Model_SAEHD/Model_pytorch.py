@@ -1572,10 +1572,17 @@ class SAEHDModel(ModelBase):
                 random_ct_samples_path = training_data_dst_path if ct_mode is not None and not self.pretrain else None
 
                 cpu_count = multiprocessing.cpu_count()
-                src_generators_count = cpu_count // 2
-                dst_generators_count = cpu_count // 2
+                # 生成器 worker 封顶（env DFL_GENERATORS_CAP，默认 4）：
+                # 每个 worker 是独立 torch 子进程，16+ 核机器在 Windows 上按 cpu//2 * 2 * 1.5(ct)
+                # 派生过多子进程容易耗尽页面文件 / 提交内存（WinError 1455）。
+                try:
+                    _cap = max(1, int(os.environ.get('DFL_GENERATORS_CAP', '4')))
+                except ValueError:
+                    _cap = 4
+                src_generators_count = max(1, min(cpu_count // 2, _cap))
+                dst_generators_count = max(1, min(cpu_count // 2, _cap))
                 if ct_mode is not None:
-                    src_generators_count = int(src_generators_count * 1.5)
+                    src_generators_count = max(1, int(src_generators_count * 1.5))
 
                 self.set_training_data_generators(
                     [
