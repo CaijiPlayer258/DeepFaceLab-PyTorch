@@ -273,6 +273,7 @@
     /* 焦点先给「取消」，避免回车误确认 */
     setTimeout(function () { if ($("cfCancel")) $("cfCancel").focus(); }, 30);
   }
+  window.confirmBox = confirmBox;
 
   function closeConfirm() {
     var box = $("confirmBox");
