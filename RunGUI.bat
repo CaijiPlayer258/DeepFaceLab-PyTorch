@@ -6,8 +6,9 @@ rem ============================================================
 setlocal
 cd /d "%~dp0"
 
-rem Electron must not run in plain-node mode
+rem Electron must not run in plain-node mode or inherit a parent Crashpad pipe
 set "ELECTRON_RUN_AS_NODE="
+set "CHROME_CRASHPAD_PIPE_NAME="
 
 set "ELECTRON=desktop\node_modules\electron\dist\electron.exe"
 
@@ -38,10 +39,10 @@ exit /b 1
 echo [ERROR] Portable Python runtime not found.
 echo.
 echo   Missing: %PY%
-echo   Expected one of:\r
-    runtime\unified\pythonw.exe\r
-    runtime\server\Scripts\pythonw.exe\r
-    runtime\engine\pythonw.exe
+echo   Expected one of:
+echo     runtime\unified\pythonw.exe
+echo     runtime\server\Scripts\pythonw.exe
+echo     runtime\engine\pythonw.exe
 echo.
 pause
 exit /b 1
