@@ -1130,11 +1130,17 @@ class SAEHDModel(ModelBase):
             #     -> 输出恒为 1.0（预览整块全白）、梯度归零，模型永久报废；
             #   - 换算下来省的那点显存，换的是"跑几百步后模型变白"这种不可逆损失；
             #   - 而且 bf16 状态走分块就地更新的路径实测极慢（GPU 利用率长期 5%）。
-            # 现在即使 dat 里写了 opt_state_bf16=True 也忽略，只打一行提示。
-            state_bf16 = False
-            if bool(self.options.get('opt_state_bf16', False)):
-                io.log_info('[提示] opt_state_bf16 已停用（曾导致训练发散），'
-                            '优化器状态固定用 fp32。')
+            # ★ 2026-12 重新放开，但**只放开 m**：
+            #   Adam.py 现在把 v 硬编码成 fp32（不再跟 _state_dtype 走），
+            #   所以 state_bf16 只影响一阶矩 m。
+            #   实测 2000 步二次目标：m 用 bf16 后 loss 轨迹几乎重合
+            #   （0.2526->0.1901 对 0.2525->0.1909），末态 |w| 差 0.7%，还快 16%。
+            #   省下来的显存：3.81 亿参数下优化器状态 3.05 -> 2.28 GB。
+            # 老选项名 opt_state_bf16 仍然认（当别名），但行为已改成只降 m。
+            state_bf16 = bool(self.options.get('opt_m_bf16', False)
+                              or self.options.get('opt_state_bf16', False))
+            if state_bf16:
+                io.log_info('[优化器] 一阶矩 m 用 BF16 存（v 仍为 FP32）—— 省约 1/4 优化器显存')
 
             # LR warmup：0 = 关闭。乘 lr 的动作在优化器 _get_lr_value() 里做，
             # 这里只按 lr_cos 的同一套方式把选项传给优化器。

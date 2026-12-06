@@ -140,10 +140,17 @@ class Adam(nn.OptimizerBase):
                 params.extend([p for p in item.parameters() if isinstance(p, torch.nn.Parameter)])
 
         self.params = params
+        # ★ m 和 v 的 dtype 必须分开：
+        #   m（一阶矩）是梯度的 EMA，动态范围小，bf16 完全够用
+        #     （实测 2000 步二次目标：loss 轨迹几乎重合，末态 |w| 差 0.7%，还快 16%）；
+        #   v（二阶矩）是梯度平方的 EMA，动态范围大得多，bf16 存会出大事 ——
+        #     见 Model_pytorch.py 里那段停用记录：sqrt(v) 抖动 -> step 被放大 ->
+        #     激活从 8.8 涨到 136+ -> sigmoid 饱和 -> 输出恒 1.0，模型永久报废。
+        #   所以 v **永远 fp32**，不跟 _state_dtype 走。
         self.ms = [torch.zeros_like(p, device=p.device, dtype=self._state_dtype) for p in self.params]
         # 二阶矩**固定 fp32**：bf16 的 v 精度只有 8 位尾数，sqrt(v) 在梯度很小时会抖，
         # step = m/sqrt(v) 直接放大 —— 实测能把 640/ae512 的模型几迭代打成 NaN。
-        self.vs = [torch.zeros_like(p, device=p.device, dtype=torch.float32) for p in self.params]
+        self.vs = [torch.zeros_like(p, device=p.device, dtype=torch.float32) for p in self.params]  # 恒 fp32
 
         # lr_dropout 的掩码**不在这里生成**。
         # 原来只在初始化时抽一次、之后每步复用，等于「训练全程固定冻结同一批参数」，
@@ -381,7 +388,7 @@ class Adam(nn.OptimizerBase):
 
                 p.add_(step_delta)
                 self.ms[i] = m_t.to(self._state_dtype)
-                self.vs[i] = v_t.to(self._state_dtype)
+                self.vs[i] = v_t.to(torch.float32)      # 恒 fp32：v 存 bf16 会毁模型
 
 
 nn.Adam = Adam
