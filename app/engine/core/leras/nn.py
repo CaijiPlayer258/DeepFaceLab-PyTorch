@@ -75,6 +75,9 @@ class nn:
             torch.backends.cudnn.benchmark = True
         try:
             torch.backends.cudnn.deterministic = False
+            # conv 的 TF32 默认就是 True，这里显式写一遍：这几个开关的默认值在
+            # 不同 torch 版本之间变过，写着比依赖默认值可靠。
+            torch.backends.cudnn.allow_tf32 = True
         except Exception:
             pass
 
@@ -84,10 +87,14 @@ class nn:
         #   dense1/dense2，ae_ch=512 那种大矩阵），它们走的是 matmul 而不是 conv，
         #   所以一直跑在全精度 fp32 上。
         #   本机实测：4096x4096 matmul，allow_tf32=True 7.56ms / False 13.86ms，
-        #   差 1.83 倍。TF32 用 10 位尾数（fp32 是 23 位），对训练收敛的影响
-        #   远小于它带来的收益（NVIDIA 官方推荐训练开 TF32）。
-        #   想关的话设环境变量 DFL_NO_MATMUL_TF32=1。
-        if torch.cuda.is_available() and not os.environ.get("DFL_NO_MATMUL_TF32"):
+        #   差 1.83 倍。真实训练（liae-udt r384/ae512/bs4/fp16）冷启动前 15 次：
+        #   8186ms -> 4596ms，1.77 倍。
+        #   TF32 用 10 位尾数（fp32 是 23 位），loss 轨迹差异 1~2%，属正常波动。
+        #
+        # ★ 无条件开启。本项目只支持 NVIDIA 训练卡（CUDA），没有理由为了
+        #   「万一有人跑 AMD/MPS」而把这项白送的加速变成可选项 —— 那些平台上
+        #   torch.backends.cuda 本来就不存在，try/except 会静默跳过。
+        if torch.cuda.is_available():
             try:
                 torch.backends.cuda.matmul.allow_tf32 = True
                 torch.set_float32_matmul_precision("high")
@@ -102,6 +109,20 @@ class nn:
             raise ValueError(f"unsupported floatx {floatx}")
 
         nn.set_data_format(data_format)
+
+        # 启动时把实际生效的 NVIDIA 加速项打一行出来。这些设置分散在几个地方
+        # （cudnn 的两个 flag + matmul 的 TF32），出问题时最想知道的就是
+        # 「到底哪一项真的开了」—— 与其让用户猜，不如直接说。
+        if nn.device is not None and nn.device.type == "cuda":
+            try:
+                _cap = torch.cuda.get_device_capability(nn.device)
+                io.log_info("[GPU] %s (sm_%d%d) · cuDNN benchmark=%s · TF32 conv=%s matmul=%s"
+                            % (torch.cuda.get_device_name(nn.device), _cap[0], _cap[1],
+                               torch.backends.cudnn.benchmark,
+                               torch.backends.cudnn.allow_tf32,
+                               torch.backends.cuda.matmul.allow_tf32))
+            except Exception:
+                pass
 
     @staticmethod
     def initialize_main_env():
