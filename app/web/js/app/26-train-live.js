@@ -190,6 +190,26 @@
     var box = document.getElementById("cfgVram");
     if (!box) return;
     var o = (window.CFG_VALS && window.CFG_VALS()) || {};
+
+    /* ★ 模型参数没读回来之前不要估 —— 显示骨架条。
+
+       以前这里无条件算：go() 切页后 0ms 就调了一次，那时 /config 还没回来，
+       控件是空的，resolution/ae_dims 用默认值、precision 回落 fp32，
+       算出一个 14 GB 的结论挂在「放不下，请降低分辨率或批次」上，
+       而模型真实只需要 4 GB。一个错误的数字比一个明确的「还在算」有害得多：
+       用户会真的去降分辨率或砍批次。
+
+       就绪判定看三个关键输入有没有拿到。新建模型时 __cfgOpts 是 null，
+       但结构卡里的 resolution/ae 是现成的，所以不能只靠 __cfgOpts。 */
+    var _hasPrec = !!(o.precision || o.use_bf16 !== undefined || window.__cfgOpts);
+    var _ready = !!(o.resolution && o.ae_dims && _hasPrec);
+    if (!_ready && !document.getElementById("nmStruct")) {
+      box.className = "vram skel";
+      box.innerHTML = "<span class=\"skelbar\"></span>"
+        + "<span style=\"color:var(--ink-3)\">正在读取模型参数…</span>";
+      box.title = "模型参数还没读回来，读完会显示估算值";
+      return;
+    }
     /* 参数页没有 resolution 这一行（分辨率在新建模型时就定了，之后改不了），
        只能从当前打开的模型里取；取不到就按 128 估，并标注出来。 */
     var m = window.__cfgModel || {};
