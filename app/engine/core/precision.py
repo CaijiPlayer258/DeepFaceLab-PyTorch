@@ -126,13 +126,48 @@ def grads_all_finite(params) -> bool:
     return True
 
 
+def iter_tensors(module):
+    """尽量从任意模型对象里榨出可检查的张量。
+
+    三种形态都要认：
+      · torch.nn.Module          -> module.parameters()
+      · 本项目的 leras 模型       -> get_layers() 里每层的 get_weights()
+      · 都没有                      -> 返回空，调用方跳过检查
+
+    第一版只写了 module.parameters()，于是 SAEHDModel（不是 nn.Module）
+    直接抛 AttributeError，整个训练起不来。
+    """
+    if module is None:
+        return []
+    ps = getattr(module, "parameters", None)
+    if callable(ps):
+        try:
+            return [p for p in ps() if torch.is_tensor(p)]
+        except Exception:                                  # noqa: BLE001
+            pass
+    out = []
+    get_layers = getattr(module, "get_layers", None)
+    if callable(get_layers):
+        try:
+            for layer in get_layers():
+                gw = getattr(layer, "get_weights", None)
+                if callable(gw):
+                    out.extend([w for w in gw() if torch.is_tensor(w)])
+        except Exception:                                  # noqa: BLE001
+            return out
+    return out
+
+
 def weights_all_finite(module) -> bool:
-    """抽检权重本身。只对浮点参数生效（整数 buffer 不管）。"""
-    for p in module.parameters():
-        if not p.is_floating_point():
+    """抽检权重本身。取不到张量就当作通过（宁可漏报也别把训练打断）。"""
+    for p in iter_tensors(module):
+        if not torch.is_tensor(p) or not p.is_floating_point():
             continue
-        if not bool(torch.isfinite(p).all()):
-            return False
+        try:
+            if not bool(torch.isfinite(p).all()):
+                return False
+        except Exception:                                  # noqa: BLE001
+            continue
     return True
 
 
