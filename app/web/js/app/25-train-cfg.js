@@ -219,6 +219,12 @@
   function openCfg(m) {
     var box = $("cfgBox");
     if (!box) return;
+    /* 没传模型时退到列表第一个 —— 刷新页面、或用 #train-cfg 直达时 m 是空的，
+       以前会渲染出一张没有参数、显存条永远「正在读取」的空页（因为 __cfgModel
+       是 null，paintVram 补不到 resolution）。列表里只要有一个模型就用它兜底。 */
+    if (!m) {
+      try { m = (window.MODELS || [])[0] || null; } catch (e) { m = null; }
+    }
     window.__cfgModel = m || window.__cfgModel || null;   /* 冻结层过滤要知道当前架构 */
     window.__cfgArchi = (m && m.archi) || window.__cfgArchi || "";
 
@@ -623,7 +629,7 @@
     window.__cfgOpts = null;
 
     /* 拉真实的 *_data.dat options 回填 —— 页面上的值不再是写死的默认值 */
-    if (m) {
+    if (m && m.name) {
       fetch("/api/models/" + encodeURIComponent(m.name) + "/config")
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {

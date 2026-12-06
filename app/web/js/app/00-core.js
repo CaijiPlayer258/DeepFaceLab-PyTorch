@@ -99,6 +99,38 @@
     if (k && PAGE_IDS[k]) go(k, { keepHash: true });
   });
 
+  /* ★ 支持 #train-cfg/<模型名>：直达某个模型的参数页。
+
+     以前 #train-cfg 只能把页面切过去，参数卡是空的 —— 因为 openCfg(m) 是由
+     「模型列表里点参数按钮」触发的，hash 路由不碰它。刷新页面落在这一页时，
+     用户看到一张没有参数、显存条永远「正在读取」的空页。
+
+     现在 hash 里带模型名就自动 openCfg。MODELS 是异步从 /api/models 拉的，
+     所以最多等 3 秒；等不到就算了（保持原来的空页行为，不报错）。 */
+  (function autoOpenCfgFromHash() {
+    var raw = String(location.hash || "").replace(/^#/, "");
+    var i = raw.indexOf("/");
+    if (i <= 0) return;
+    var page = raw.slice(0, i);
+    var name = decodeURIComponent(raw.slice(i + 1));
+    if (page !== "train-cfg" || !name) return;
+
+    var waited = 0;
+    (function tick() {
+      var list = window.MODELS || [];
+      var hit = null;
+      for (var j = 0; j < list.length; j++) {
+        if (list[j] && list[j].name === name) { hit = list[j]; break; }
+      }
+      if (hit) {
+        try { if (window.openCfg) window.openCfg(hit); } catch (e) {}
+        return;
+      }
+      waited += 200;
+      if (waited < 3000) setTimeout(tick, 200);
+    })();
+  })();
+
   /* ---------- 顶栏面包屑 ---------- */
   var CRUMBS = {
     output: [{ t: "输出" }],
