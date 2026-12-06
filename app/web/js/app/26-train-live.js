@@ -201,19 +201,41 @@
 
        就绪判定看三个关键输入有没有拿到。新建模型时 __cfgOpts 是 null，
        但结构卡里的 resolution/ae 是现成的，所以不能只靠 __cfgOpts。 */
+    /* 只要分辨率和精度到手就能算，其余（ae/e/d/dm）公式里本来就有默认值。
+       判定宁可松一点 —— 卡太严的代价是骨架永久挂着，那比估值偏一点更糟。 */
     var _hasPrec = !!(o.precision || o.use_bf16 !== undefined || window.__cfgOpts);
-    var _ready = !!(o.resolution && o.ae_dims && _hasPrec);
+    var _ready = !!(o.resolution && _hasPrec);
     if (!_ready && !document.getElementById("nmStruct")) {
       box.className = "vram skel";
       box.innerHTML = "<span class=\"skelbar\"></span>"
         + "<span style=\"color:var(--ink-3)\">正在读取模型参数…</span>";
       box.title = "模型参数还没读回来，读完会显示估算值";
+      /* 兜底：万一 /config 请求失败或超时，绝不把骨架永久挂在界面上。
+         3 秒后无论判定如何都用默认值算一遍，并在 title 里注明「有字段缺失」。 */
+      if (!window.__vramSkelTimer) {
+        window.__vramSkelTimer = setTimeout(function () {
+          window.__vramSkelTimer = null;
+          window.__vramSkelForced = true;
+          if (window.paintVram) window.paintVram();
+        }, 3000);
+      }
       return;
     }
+    if (window.__vramSkelTimer) { clearTimeout(window.__vramSkelTimer); window.__vramSkelTimer = null; }
+    var _forced = !!window.__vramSkelForced;
     /* 参数页没有 resolution 这一行（分辨率在新建模型时就定了，之后改不了），
        只能从当前打开的模型里取；取不到就按 128 估，并标注出来。 */
     var m = window.__cfgModel || {};
     if (!o.resolution) o.resolution = m.resolution || m.res || 0;
+    /* ae_dims / e_dims / d_dims / d_mask_dims 都是**结构参数** —— 建模型时就定死，
+       参数页没有对应控件，CFG_VALS() 永远读不到。以前只给 resolution 做了兜底，
+       结果就绪判定要求 o.ae_dims 时永远不成立，骨架条一直挂着（用户：
+       「它一直在读，我不知道在读什么，前端都显示完了」）。从模型对象补齐。 */
+    if (!o.ae_dims) o.ae_dims = m.ae_dims || 0;
+    if (!o.e_dims) o.e_dims = m.e_dims || 0;
+    if (!o.d_dims) o.d_dims = m.d_dims || 0;
+    if (!o.d_mask_dims) o.d_mask_dims = m.d_mask_dims || 0;
+    if (!o.archi) o.archi = m.archi || "";
     var assumed = false;
     if (!o.resolution) { o.resolution = 128; assumed = true; }
     /* ★ 新建模型时，分辨率和 ae 维度在「新建模型 · 结构」卡里，不在 cfgBox 的
