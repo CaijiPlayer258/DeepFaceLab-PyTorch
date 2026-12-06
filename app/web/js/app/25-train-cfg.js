@@ -426,7 +426,7 @@
           wm.textContent = "⚠";
           wm.style.cursor = "pointer";
           wm.setAttribute("data-tip", "本地没有 VGG16 权重，填了不会生效\n" + j.path
-            + "\n\n点击这里下载（约 528 MB，下好就能用）");
+            + "\n\n点击图标下载（约 528 MB，下好就能用）");
 
           /* 点一下就开始拉权重。下载在服务端后台线程里跑，这里轮询进度，
              并把 tip 钉住 —— 不然鼠标一移开、或者点下去触发 mousedown，
