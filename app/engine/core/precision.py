@@ -43,8 +43,17 @@ _ALIASES = {
     "fp8": "fp8", "float8": "fp8", "8": "fp8",
 }
 
-# 每种精度的 autocast dtype（fp8 没有，必须手动缩放）
-_AUTOCAST = {"bf16": torch.bfloat16, "fp16": torch.float16}
+# 每种精度的 autocast dtype。
+#
+# fp8 **刻意**映射到 bfloat16：不是懒得做，是做了没用。实测数据（本机 5070）：
+#   · cuDNN 根本没有 Float8 的卷积核 —— conv2d(fp8) 直接抛
+#     "getCudnnDataTypeFromScalarType() not supported for Float8_e4m3fn"；
+#   · FP8 只在 matmul/Linear 上有加速（4096^2: 3.90ms -> 2.20ms，1.8x）；
+#   · 而 SAEHD df-ud 256 的 FLOPs 里 conv 占 95.3%、linear 只占 4.7%。
+# 也就是说 FP8 的理论收益上限约 2%，而 per-tensor scaling 的 scale 计算
+# 和额外 cast 大概率把这 2% 吃回去。所以 precision="fp8" 落到 bf16 跑，
+# 界面上仍然保留这一档（方便将来 cuDNN 支持 fp8 conv 时直接打开）。
+_AUTOCAST = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp8": torch.bfloat16}
 
 # 连续多少步非有限就降级
 _DEGRADE_AFTER = 20
@@ -68,7 +77,7 @@ def describe(precision: str) -> str:
         "fp32": "FP32（最稳，最慢，显存最大）",
         "bf16": "BF16（范围等同 FP32，几乎不会溢出；8 位有效数字）",
         "fp16": "FP16（快，但梯度小于 6e-5 会被冲成 0，靠 GradScaler 兜）",
-        "fp8":  "FP8（5070 上 matmul 快 2.3 倍，动态范围极窄，需逐张量缩放）",
+        "fp8":  "FP8（实测在本架构上无收益：cuDNN 没有 fp8 卷积核，而 conv 占 95% FLOPs；当前落到 BF16 跑）",
     }[p]
 
 
