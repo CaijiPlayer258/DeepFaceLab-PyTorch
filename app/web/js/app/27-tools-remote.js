@@ -337,13 +337,43 @@
 
   /* 「保存」：只写参数，不动训练。训练中改的增强类参数会被后端热推给 4.0，立即生效。 */
   var cfgSave = $("cfgSave");
+
+  /* 保存按钮的内联状态：idle / busy / ok / none。
+     不用 toast —— toast 弹在右下角，正好压住「恢复默认 / 保存 / 开始训练」
+     这一排按钮。保存是个短动作，反馈放在按钮自己身上最合适。 */
+  function saveState(kind, note) {
+    if (!cfgSave) return;
+    if (kind === "busy") {
+      cfgSave.disabled = true;
+      cfgSave.innerHTML = '<span class="btnspin"></span>保存中';
+    } else if (kind === "ok") {
+      cfgSave.disabled = false;
+      cfgSave.innerHTML = '<span class="btnok">✓</span>已保存';
+      clearTimeout(cfgSave.__reset);
+      cfgSave.__reset = setTimeout(function () {
+        cfgSave.textContent = "保存";
+      }, 1600);
+    } else if (kind === "none") {
+      /* 没有改动 = 正常情况（用户没动过任何控件），不是错误，也不值得弹窗。 */
+      cfgSave.disabled = false;
+      cfgSave.textContent = "无改动";
+      clearTimeout(cfgSave.__reset);
+      cfgSave.__reset = setTimeout(function () {
+        cfgSave.textContent = "保存";
+      }, 1400);
+    } else {
+      cfgSave.disabled = false;
+      cfgSave.textContent = "保存";
+    }
+    if (note) cfgSave.title = note;
+  }
+
   if (cfgSave) cfgSave.addEventListener("click", function () {
     var m = window.__cfgModel || (window.MODELS || [])[0] || MODELS[0];
-    if (!m) { toast("保存失败", "还没选中模型", "error"); return; }
+    if (!m) { saveState("none", "还没选中模型"); return; }
     var patch = collectCfgPatch();
-    if (!Object.keys(patch).length) { toast("没有改动", "参数还是原来的值", "info"); return; }
-    cfgSave.disabled = true;
-    cfgSave.textContent = "保存中…";
+    if (!Object.keys(patch).length) { saveState("none", "参数还是原来的值"); return; }
+    saveState("busy");
     fetch("/api/models/" + encodeURIComponent(m.name) + "/config", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ options: patch })
@@ -353,29 +383,31 @@
         return d;
       });
     }).then(function (d) {
-      cfgSave.disabled = false;
-      cfgSave.textContent = "保存";
+      saveState("ok");
       /* 老 dat 一保存就落成新格式了：迁移那行撤掉，转换提示（如果还没有 .pth）留着 */
       try {
         if (window.LegacyNotice) window.LegacyNotice.render(document.getElementById("cfgLegacy"), d.legacy);
       } catch (e2) { /* 提示层失败不影响保存结果 */ }
+      /* 结果只写进按钮的 title 和短暂文字，不弹 toast。
+         哪种情况需要用户知道，用 title 挂在按钮上，鼠标停在上面就能看。 */
       var hot = d.hot || [], cold = d.need_restart || [];
+      var note = "";
       if (d.hot_applied) {
-        toast("已保存 · " + hot.length + " 项即时生效",
-          (cold.length ? "要重启训练才生效：" + cold.slice(0, 4).join("、") : "全部立即生效"),
-          "success");
+        note = hot.length + " 项即时生效" + (cold.length ? "，要重启训练才生效：" + cold.slice(0, 4).join("、") : "，全部立即生效");
       } else if (hot.length && d.hot_error) {
-        toast("已保存，但没推给训练进程", String(d.hot_error).slice(0, 90), "error");
+        note = "已写入文件，但没推给训练进程：" + String(d.hot_error).slice(0, 80);
       } else if (!d.count) {
-        toast("没有改动", "参数和文件里的一致", "info");
+        note = "参数和文件里的一致";
       } else {
-        toast("已保存", cold.length ? ("要重启训练才生效：" + cold.slice(0, 4).join("、")) : "下次启动训练时生效",
-          "success");
+        note = cold.length ? ("要重启训练才生效：" + cold.slice(0, 4).join("、")) : "下次启动训练时生效";
       }
+      saveState("ok", note);
     }).catch(function (e) {
-      cfgSave.disabled = false;
-      cfgSave.textContent = "保存";
-      toast("保存失败", String((e && e.message) || e).slice(0, 110), "error");
+      /* 真正的失败才需要醒目。用 title + 文字，不挡控件。 */
+      saveState("none", "保存失败：" + String((e && e.message) || e).slice(0, 100));
+      cfgSave.textContent = "保存失败";
+      clearTimeout(cfgSave.__reset);
+      cfgSave.__reset = setTimeout(function () { cfgSave.textContent = "保存"; }, 2600);
     });
   });
 
@@ -409,15 +441,25 @@
     var liveNow = !!(lt0 && lt0.running && m && lt0.name === m.name);
 
     cfgStart.disabled = true;
-    fetch("/api/models/" + encodeURIComponent(m.name) + "/config", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ options: patch })
-    }).then(function (r) {
-      return r.json().then(function (d) {
-        if (!r.ok) throw new Error(d.detail || "保存失败");
-        return d;
-      });
-    }).then(function (d) {
+
+    /* ★ 没改动就不 POST。
+
+       以前无条件发请求，patch 是 {} 时后端返回 400「没有要写入的参数」，
+       前端把它当失败，弹一条红色「保存失败」—— 而用户点的是「开始训练」，
+       根本没打算保存任何东西。没改动不是错误，这里直接跳到启动流程。 */
+    var _patchEmpty = !Object.keys(patch).length;
+    var _req = _patchEmpty
+      ? Promise.resolve({ count: 0, skipped: true })
+      : fetch("/api/models/" + encodeURIComponent(m.name) + "/config", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ options: patch })
+        }).then(function (r) {
+          return r.json().then(function (d) {
+            if (!r.ok) throw new Error(d.detail || "保存失败");
+            return d;
+          });
+        });
+    _req.then(function (d) {
       cfgStart.disabled = false;
       if (liveNow) {
         /* 训练中：已经热推了，就地提示，不跳页面、不重启 */
