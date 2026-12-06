@@ -648,6 +648,11 @@
           setTimeout(function () {
             var n = fillCfgRows(window.__cfgOpts, true);
             if (n && window.syncCfgBaseline) window.syncCfgBaseline();
+            /* ★ 回填完（含晚到的设备卡那一轮）必须重算一次显存。
+               go() 里那次 paintVram 是在切页后 0ms 调的，那时 /config 还没回来、
+               precision 等控件还是空的，CFG_VALS() 读不到就回落成 fp32 ——
+               表现是「刚进参数页显示 14 GB，手动切一下精度才变正常」。 */
+            if (window.paintVram) window.paintVram();
           }, 0);
         })
         .catch(function (e) { console.warn("config load failed", e); });
