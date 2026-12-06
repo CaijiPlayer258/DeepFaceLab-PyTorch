@@ -201,14 +201,38 @@
 
        就绪判定看三个关键输入有没有拿到。新建模型时 __cfgOpts 是 null，
        但结构卡里的 resolution/ae 是现成的，所以不能只靠 __cfgOpts。 */
-    /* 只要分辨率和精度到手就能算，其余（ae/e/d/dm）公式里本来就有默认值。
+    /* ★ 先补齐结构参数，再做就绪判定 —— 顺序错了等于白judge。
+
+       参数页没有 resolution / ae_dims / e_dims / d_dims / d_mask_dims 这些控件
+       （都是建模型时定死的），CFG_VALS() 读不到，必须从 __cfgModel 补。
+       以前这段兜底写在判定**后面**，于是判定时 o.resolution 恒为 undefined，
+       _ready 永远 false，骨架永久挂着 —— 用户看到「已读入 48 项真实参数」
+       却还在「正在读取模型参数…」。 */
+    var m = window.__cfgModel || {};
+    if (!o.resolution) o.resolution = m.resolution || m.res || 0;
+    if (!o.ae_dims) o.ae_dims = m.ae_dims || 0;
+    if (!o.e_dims) o.e_dims = m.e_dims || 0;
+    if (!o.d_dims) o.d_dims = m.d_dims || 0;
+    if (!o.d_mask_dims) o.d_mask_dims = m.d_mask_dims || 0;
+    if (!o.archi) o.archi = m.archi || "";
+
+    /* 只要分辨率和精度到手就能算，其余公式里本来就有默认值。
        判定宁可松一点 —— 卡太严的代价是骨架永久挂着，那比估值偏一点更糟。 */
     var _hasPrec = !!(o.precision || o.use_bf16 !== undefined || window.__cfgOpts);
-    var _ready = !!(o.resolution && _hasPrec);
+    /* _forced 是 3 秒兜底留下的标记：到点之后就算字段还缺也强制算，
+       绝不让骨架永久挂在界面上。 */
+    var _forced = !!window.__vramSkelForced;
+    var _ready = _forced || !!(o.resolution && _hasPrec);
     if (!_ready && !document.getElementById("nmStruct")) {
       box.className = "vram skel";
+      /* 把缺了哪一项直接写在骨架旁边 —— 排查时不用打开 devtools，
+         看一眼界面就知道是 resolution 没读到还是精度没读到。 */
+      var _miss = [];
+      if (!o.resolution) _miss.push("resolution");
+      if (!_hasPrec) _miss.push("precision");
       box.innerHTML = "<span class=\"skelbar\"></span>"
-        + "<span style=\"color:var(--ink-3)\">正在读取模型参数…</span>";
+        + "<span style=\"color:var(--ink-3)\">正在读取模型参数…（缺 "
+        + (_miss.join(" / ") || "?") + "）</span>";
       box.title = "模型参数还没读回来，读完会显示估算值";
       /* 兜底：万一 /config 请求失败或超时，绝不把骨架永久挂在界面上。
          3 秒后无论判定如何都用默认值算一遍，并在 title 里注明「有字段缺失」。 */
@@ -222,20 +246,6 @@
       return;
     }
     if (window.__vramSkelTimer) { clearTimeout(window.__vramSkelTimer); window.__vramSkelTimer = null; }
-    var _forced = !!window.__vramSkelForced;
-    /* 参数页没有 resolution 这一行（分辨率在新建模型时就定了，之后改不了），
-       只能从当前打开的模型里取；取不到就按 128 估，并标注出来。 */
-    var m = window.__cfgModel || {};
-    if (!o.resolution) o.resolution = m.resolution || m.res || 0;
-    /* ae_dims / e_dims / d_dims / d_mask_dims 都是**结构参数** —— 建模型时就定死，
-       参数页没有对应控件，CFG_VALS() 永远读不到。以前只给 resolution 做了兜底，
-       结果就绪判定要求 o.ae_dims 时永远不成立，骨架条一直挂着（用户：
-       「它一直在读，我不知道在读什么，前端都显示完了」）。从模型对象补齐。 */
-    if (!o.ae_dims) o.ae_dims = m.ae_dims || 0;
-    if (!o.e_dims) o.e_dims = m.e_dims || 0;
-    if (!o.d_dims) o.d_dims = m.d_dims || 0;
-    if (!o.d_mask_dims) o.d_mask_dims = m.d_mask_dims || 0;
-    if (!o.archi) o.archi = m.archi || "";
     var assumed = false;
     if (!o.resolution) { o.resolution = 128; assumed = true; }
     /* ★ 新建模型时，分辨率和 ae 维度在「新建模型 · 结构」卡里，不在 cfgBox 的
