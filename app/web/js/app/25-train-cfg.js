@@ -15,7 +15,13 @@
       { k: "target_batch", l: "目标批次", t: "num", v: "0",
         d: "想要的等效批次；= 批次大小 × 累积次数。0 = 关闭累积" },
       { k: "target_iter", l: "目标迭代数", t: "num", v: "0", d: "0 表示无限训练" },
-      { k: "use_bf16", l: "训练精度", t: "seg", o: ["bf16", "fp32"], v: "bf16" },
+      /* 四档精度，存 precision 字符串。老模型没有这个键、只有 use_bf16 时，
+         后端会自己迁移（True→bf16 / False→fp32），所以这里换 key 不会丢配置。 */
+      { k: "precision", l: "训练精度", t: "seg",
+        o: ["fp32", "bf16", "fp16", "fp8"], v: "bf16",
+        d: "fp32 最稳最慢 · bf16 几乎不溢出 · fp16 快但有下溢要靠缩放 · fp8 更快但需逐张量缩放" },
+      { k: "nan_guard", l: "NaN 保护", t: "sw", v: 0,
+        d: "每步扫一遍梯度，命中非有限就丢弃该步。约 4% 开销；fp16/fp8 自动开启" },
       { k: "gradient_checkpointing", l: "梯度检查点", t: "sw", v: 0, d: "省显存，略慢" },
       { k: "clipgrad", l: "梯度裁剪", t: "sw", v: 1, d: "防止梯度爆炸" },
       { k: "models_opt_on_gpu", l: "优化器放显存", t: "sw", v: 1, d: "关掉可省显存" },

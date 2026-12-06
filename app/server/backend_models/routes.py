@@ -556,12 +556,19 @@ def model_create(body: dict):
         "pretrain_single_decoder": bool(body.get("pretrain_single_decoder", True)),
         "use_fast_generator": True,
         "models_opt_on_gpu": True,
-        # BF16 混合精度：4.0 新模型默认就是开的，4.1 的 create 以前漏了这一项 ——
-        # 结果新模型一律 fp32 训练，640 这种分辨率光权重+梯度就要多占一倍显存。
-        "use_bf16": bool(body.get("use_bf16", True)),
+        # 训练精度：四档字符串（fp32 / bf16 / fp16 / fp8）。
+        # 以前只有一个 use_bf16 布尔：填 bf16 就开、fp32 就关，fp16/fp8 根本没路。
+        # 现在传 precision；老客户端只传 use_bf16 时按旧语义迁移。
+        # use_bf16 也要写进 dat：archi 构建那边还在读它，派生关系是 precision == "bf16"。
+        "_precision": _norm_precision(body.get("precision"), body.get("use_bf16", True)),
         # 梯度检查点：省激活显存（权重/梯度/优化器状态它省不了）
         "gradient_checkpointing": bool(body.get("gradient_checkpointing", False)),
     }
+        # 精度派生：use_bf16 是 archi 构建那边还在读的老键，统一从这里回填，
+    # 免得两条路径对 precision 的理解不一致。
+    options["precision"] = options.pop("_precision")
+    options["use_bf16"] = (options["precision"] == "bf16")
+
     # ★ 协议核心：body.options 里是训练参数（批次大小 / 预训练 / 优化器 / 学习率 …），
     #   按默认值的类型收敛后一次性合并。前端不需要再发第二个 config 请求。
     _opts_in = body.get("options")
