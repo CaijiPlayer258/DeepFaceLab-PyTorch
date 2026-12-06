@@ -59,6 +59,14 @@
     t.style.top = p[1] + "px";
   }
 
+  /* ★ data-tip-pin="1"：显示后不因 mouseout / mousedown / scroll 消失，
+     只有切换界面（调 window.__tipClearPins）才收。
+     用于「点一下看详情、内容要留在页面上」的场景（VGG 权重下载进度就是这样）。
+     同屏只允许一个 pin：pin 新的会先把旧的 pin 摘掉。 */
+  function isPinned(el) {
+    return !!(el && el.getAttribute && el.getAttribute("data-tip-pin") === "1");
+  }
+
   function show(el) {
     var text = el.getAttribute("data-tip") || "";
     if (!text) return;
@@ -75,12 +83,39 @@
     t.classList.add("on");
   }
 
-  function hide() {
+  function hide(force) {
+    /* 被 pin 住的元素不吃「鼠标移开 / 点击 / 滚动」这类自动收起，
+       否则用户刚点开下载提示就没了。只有显式 force（切界面）才收。 */
+    if (!force && isPinned(cur)) return;
     clearTimeout(timer);
     pending = null;
     cur = null;
     if (tip) tip.classList.remove("on");
   }
+
+  /* 切换界面时由 go() 调用：把所有 pin 摘掉并收起。 */
+  window.__tipClearPins = function () {
+    try {
+      document.querySelectorAll("[data-tip-pin]").forEach(function (el) {
+        el.removeAttribute("data-tip-pin");
+      });
+    } catch (e) { /* 老内核不支持就算了 */ }
+    hide(true);
+  };
+
+  /* 给某个元素挂上 pin 并立刻显示它的 tip。同屏只留一个。 */
+  window.__tipPin = function (el) {
+    if (!el) return;
+    try {
+      document.querySelectorAll("[data-tip-pin]").forEach(function (o) {
+        if (o !== el) o.removeAttribute("data-tip-pin");
+      });
+    } catch (e) { /* 忽略 */ }
+    el.setAttribute("data-tip-pin", "1");
+    if (!el.getAttribute("data-tip")) return;
+    cur = null;                       /* 强制重画，避免 show() 里 cur===el 的早退 */
+    show(el);
+  };
 
   /* ---- 侧栏折叠时给导航图标挂名字（跟随鼠标）----
      展开态文字就在旁边，再弹浮层是噪音，所以只在 .collapsed 下挂。 */

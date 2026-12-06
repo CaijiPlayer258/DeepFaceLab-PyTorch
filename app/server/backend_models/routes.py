@@ -294,6 +294,133 @@ def model_export_status():
                 "log": _export_job["log"][-40:]}
 
 
+# ---------------- VGG16 权重：状态 / 下载 ----------------
+#
+# 权重来自 torchvision（torch.hub 缓存），URL 是 PyTorch 官方的静态地址。
+# 文件约 528 MB，不能一次性读进内存 —— 分块写盘 + 报进度。
+VGG_URL = "https://download.pytorch.org/models/vgg16-397923af.pth"
+_VGG_STATE = {"running": False, "done": 0, "total": 0, "error": "", "ok": False,
+              "speed": 0.0, "eta": 0.0, "resumed_from": 0}
+_VGG_LOCK = threading.Lock()
+
+
+def _vgg_weight_path():
+    """torchvision 会把这个文件放在 torch.hub 的 checkpoints 目录下。"""
+    import os as _os
+    from pathlib import Path as _P
+    root = _os.environ.get("TORCH_HOME")
+    base = _P(root) if root else (_P.home() / ".cache" / "torch")
+    return base / "hub" / "checkpoints" / "vgg16-397923af.pth"
+
+
+def _vgg_download_worker(dest):
+    """下载 VGG16 权重。**支持断点续传**。
+
+    为什么必须要续传：这个文件 553 MB。实测直连 download.pytorch.org 只有
+    0.06~0.08 MB/s（不是网络差，是这条 CDN 在国内被限速），全程要 1.8~2.6 小时。
+    这么长时间里断一次就从头来，等于永远下不完。所以下次点下载时，
+    会从 .part 文件已有的字节数继续要（HTTP Range）。
+
+    代理：requests 默认 trust_env=True，会读 HTTP_PROXY / HTTPS_PROXY。
+    用户挂了代理再点下载就会走代理，不用额外配置。
+    """
+    import os as _os
+    import time as _t
+    try:
+        import requests
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        have = tmp.stat().st_size if tmp.is_file() else 0
+        with _VGG_LOCK:
+            _VGG_STATE.update({"running": True, "done": have, "total": 0,
+                               "error": "", "ok": False, "resumed_from": have})
+        headers = {}
+        if have > 0:
+            headers["Range"] = "bytes=%d-" % have
+        with requests.get(VGG_URL, stream=True, timeout=60, headers=headers) as r:
+            r.raise_for_status()
+            if r.status_code == 206:                       # 服务器接受了续传
+                clen = int(r.headers.get("Content-Length") or 0)
+                total = have + clen
+            else:                                          # 200：服务器无视 Range
+                total = int(r.headers.get("Content-Length") or 0)
+                if have > 0:
+                    have = 0                               # 从头来，别追加到旧数据后面
+            with _VGG_LOCK:
+                _VGG_STATE["total"] = total
+            got = have
+            mode = "ab" if have > 0 else "wb"
+            _t0 = _t.time()
+            _t_last = _t0
+            _b_last = got
+            with open(tmp, mode) as f:
+                for chunk in r.iter_content(chunk_size=(1 << 20)):
+                    if not chunk:
+                        continue
+                    f.write(chunk)
+                    got += len(chunk)
+                    now = _t.time()
+                    with _VGG_LOCK:
+                        _VGG_STATE["done"] = got
+                        if now - _t_last >= 1.0:           # 每秒更新一次速度/ETA
+                            dt = now - _t_last
+                            sp = (got - _b_last) / dt
+                            _VGG_STATE["speed"] = sp
+                            _VGG_STATE["eta"] = ((total - got) / sp) if (sp > 1 and total > got) else 0
+                            _t_last = now
+                            _b_last = got
+        size_ok = (not total) or (got >= total)
+        if not size_ok:
+            raise IOError("下载不完整：%d / %d 字节" % (got, total))
+        _os.replace(str(tmp), str(dest))          # 原子替换，避免半截文件被当成已下载
+        with _VGG_LOCK:
+            _VGG_STATE.update({"running": False, "ok": True, "done": got,
+                               "speed": 0, "eta": 0})
+    except Exception as e:                                     # noqa: BLE001
+        _msg = "%s: %s" % (type(e).__name__, str(e)[:200])
+        try:
+            _have = tmp.stat().st_size if tmp.is_file() else 0
+            if _have:
+                _msg += "（已下载 %.1f MB，再点一次会接着下）" % (_have / 1048576)
+        except Exception:
+            pass
+        with _VGG_LOCK:
+            _VGG_STATE.update({"running": False, "ok": False, "error": _msg,
+                               "speed": 0, "eta": 0})
+
+
+@router.post("/api/vgg_weight/download")
+def vgg_weight_download():
+    """开始下载 VGG16 权重（后台线程，前端轮询 /progress）。
+
+    为什么不用 torchvision 自己下：那条路在训练进程里、失败只能反映成
+    「感知损失静默不生效」。这里显式下载 + 报进度，用户能看见到底卡在哪。
+    """
+    dest = _vgg_weight_path()
+    if dest.is_file():
+        return {"ok": True, "already": True, "path": str(dest),
+                "size": dest.stat().st_size}
+    with _VGG_LOCK:
+        if _VGG_STATE["running"]:
+            return {"ok": True, "already": False, "started": False, "msg": "已经在下载了"}
+    t = threading.Thread(target=_vgg_download_worker, args=(dest,), daemon=True,
+                         name="vgg-download")
+    t.start()
+    return {"ok": True, "already": False, "started": True}
+
+
+@router.get("/api/vgg_weight/progress")
+def vgg_weight_progress():
+    dest = _vgg_weight_path()
+    with _VGG_LOCK:
+        out = dict(_VGG_STATE)
+    out["path"] = str(dest)
+    if dest.is_file():
+        out["ok"] = True
+        out["size"] = dest.stat().st_size
+    return out
+
+
 @router.get("/api/vgg_weight")
 def vgg_weight_status():
     """感知损失要用的 VGG16 权重在不在本地。

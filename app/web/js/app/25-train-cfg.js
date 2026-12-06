@@ -424,8 +424,85 @@
           var wm = document.createElement("span");
           wm.className = "warnmark";
           wm.textContent = "⚠";
-          wm.setAttribute("data-tip", "本地没有 VGG16 权重，填了不会生效\n" + j.path + ""
-            + "\n放好权重文件再开这个参数");
+          wm.style.cursor = "pointer";
+          wm.setAttribute("data-tip", "本地没有 VGG16 权重，填了不会生效\n" + j.path
+            + "\n\n点击这里下载（约 528 MB，下好就能用）");
+
+          /* 点一下就开始拉权重。下载在服务端后台线程里跑，这里轮询进度，
+             并把 tip 钉住 —— 不然鼠标一移开、或者点下去触发 mousedown，
+             tip 立刻就没了，用户根本看不到进度。 */
+          wm.addEventListener("click", function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (wm.getAttribute("data-vgg-busy") === "1") return;
+            wm.setAttribute("data-vgg-busy", "1");
+            wm.textContent = "⏳";
+
+            function fmtSize(b) {
+              if (!b) return "0 MB";
+              if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GB";
+              return (b / 1048576).toFixed(1) + " MB";
+            }
+            function fmtEta(sec) {
+              if (!sec || sec <= 0) return "";
+              if (sec < 60) return Math.round(sec) + " 秒";
+              if (sec < 3600) return Math.round(sec / 60) + " 分钟";
+              return (sec / 3600).toFixed(1) + " 小时";
+            }
+            function setTip(txt) {
+              wm.setAttribute("data-tip", txt);
+              /* tip 正在显示时改属性不会自动重画，摘掉 pin 再钉一次强制刷新 */
+              if (window.__tipPin) window.__tipPin(wm);
+            }
+            function finish(ok, extra) {
+              wm.removeAttribute("data-vgg-busy");
+              if (ok) {
+                wm.textContent = "✓";
+                wm.style.cursor = "default";
+                setTip("VGG16 权重已就位，感知损失可以用了\n" + j.path);
+                row.classList.remove("warnrow");
+              } else {
+                wm.textContent = "⚠";
+                setTip("下载失败：" + (extra || "未知原因") + "\n" + j.path
+                       + "\n\n可以手动把文件放到这个位置");
+              }
+            }
+
+            setTip("正在准备下载…");
+            fetch("/api/vgg_weight/download", { method: "POST" })
+              .then(function (r) { return r.json(); })
+              .then(function (d) {
+                if (d && d.already) { finish(true); return; }
+                poll();
+              })
+              .catch(function () { finish(false, "请求没发出去"); });
+
+            function poll() {
+              fetch("/api/vgg_weight/progress")
+                .then(function (r) { return r.json(); })
+                .then(function (p) {
+                  if (p.error) { finish(false, p.error); return; }
+                  if (p.ok && !p.running) { finish(true); return; }
+                  var pct = (p.total > 0) ? Math.floor(p.done * 100 / p.total) : 0;
+                  var lines = ["正在下载 VGG16 权重 " + pct + "%",
+                               fmtSize(p.done) + " / " + fmtSize(p.total)];
+                  /* 这条 CDN 在国内实测只有 0.06~0.08 MB/s（限速），528 MB 要跑
+                     1.8~2.6 小时。不把速度和剩余时间摆出来，用户会以为卡死了。 */
+                  if (p.speed && p.speed > 1) {
+                    lines.push((p.speed / 1048576).toFixed(2) + " MB/s"
+                               + (p.eta > 0 ? (" · 还要 " + fmtEta(p.eta)) : ""));
+                  }
+                  if (p.resumed_from && p.resumed_from > 0) {
+                    lines.push("（从 " + fmtSize(p.resumed_from) + " 处续传）");
+                  }
+                  lines.push("", "下完会自动变成 ✓。中断了再点一次会接着下，不会从头开始。");
+                  setTip(lines.join("\n"));
+                  setTimeout(poll, 800);
+                })
+                .catch(function () { setTimeout(poll, 1500); });
+            }
+          });
+
           cc.insertBefore(wm, cc.firstChild);
         }
         try { if (window.__cfgVggMissing) window.__cfgVggMissing(j.path); } catch (e) {}
