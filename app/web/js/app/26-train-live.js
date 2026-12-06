@@ -218,6 +218,20 @@
       (total && r.total > total ? " <b style=\"color:var(--bad)\">放不下，请降低分辨率或批次</b>" : "") +
       (assumed ? " <span style=\"color:var(--ink-3)\">按 128px 估</span>" : "") +
       "<span class=\"vh\">估算值（±30%），训练页显示的才是实测占用</span>";
+    /* 把实际代进公式的参数挂到 title 上。估算偏差大的时候（比如明明选了 fp16
+       却按 fp32 估），第一件事就是确认这串数对不对 —— 以前只能猜。 */
+    try {
+      box.title = "估算输入：resolution=" + (o.resolution || "?")
+        + " ae=" + (o.ae_dims || "?")
+        + " e=" + (o.e_dims || "?")
+        + " d=" + (o.d_dims || "?")
+        + " dm=" + (o.d_mask_dims || "?")
+        + " bs=" + (o.batch_size || "?")
+        + " precision=" + (o.precision || "?" )
+        + " opt_m_bf16=" + (o.opt_m_bf16 ? "on" : "off")
+        + " archi=" + (o.archi || "?")
+        + " → " + r.total.toFixed(2) + " GB";
+    } catch (e) { /* title 设置失败不影响显示 */ }
   }
   window.paintVram = paintVram;
 
