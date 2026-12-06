@@ -511,16 +511,16 @@ def _train_worker(name: str, cpu_only: bool):
                   % (_dev["raw"], _dev["cuda_visible"]))
             _dev = dict(_dev, warn=((_dev.get("warn") + "；") if _dev.get("warn") else "") + _w)
 
-    # 梯度累计：4.1 界面会把 target_batch 拆成 batch_size / accum_steps，
-    # 但引擎目前**没有实现梯度累计**（Model_SAEHD 里只有一句注释说明它没有）。
-    # 与其让人以为等效 batch 生效，不如开局就说明白。
+    # 梯度累积：4.1 界面把 target_batch 拆成 batch_size / accum_steps 写进 dat，
+    # 引擎侧（Model_SAEHD.train_one_step）按 _accum_i 窗口累积，够 accum_steps 才 step。
+    # 这里只把「等效批次是多少」说清楚，方便对照显存和速度。
     try:
         _o = (__import__("pickle").loads(_model_dat(name).read_bytes()).get("options") or {}) if _model_dat(name) else {}
-        _acc = int(_o.get("accum_steps") or 0)
+        _acc = int(_o.get("accum_steps") or 1)
         if _acc > 1:
-            print("[trainer] 注意：accum_steps=%d（目标 batch %s）目前不会生效 —— "
-                  "引擎尚未实现梯度累计，实际按 batch_size=%s 训练。"
-                  % (_acc, _o.get("target_batch") or "?", _o.get("batch_size") or 1), flush=True)
+            _bs = int(_o.get("batch_size") or 1)
+            print("[trainer] 梯度累积已启用：batch_size=%d x accum_steps=%d = 等效批次 %d"
+                  % (_bs, _acc, _bs * _acc), flush=True)
     except Exception:
         pass
 

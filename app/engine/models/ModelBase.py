@@ -326,6 +326,12 @@ class ModelBase(object):
 
         self.choose_preview_history = False
         self.batch_size = self.load_or_def_option('batch_size', 1)
+        # 梯度累积：每 N 个 micro-batch 才更新一次权重（等效批次 = batch_size x N）
+        # 移植自我们自己的 4.0（DeepFaceLab-PyTorch/models/ModelBase.py:280-284）。
+        try:
+            self.accum_steps = max(1, int(self.options.get('accum_steps', 1) or 1))
+        except Exception:
+            self.accum_steps = 1
         #####
 
         io.input_skip_pending()
