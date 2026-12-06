@@ -6879,6 +6879,20 @@ html[lang="en"] .legal .legal-zh { display: none !important; }
 .cfgactions .vram.bad{border-color:rgba(220,80,80,.5);background:rgba(220,80,80,.1)}
 
 .cfgactions .vram .vh{display:none}
+/* 保存按钮的内联状态：转圈 / 打勾。以前用 toast，但它弹在右下角，正好压住
+   「恢复默认 / 保存 / 开始训练」这几个按钮本身，等于挡住用户刚点的东西。
+   内联反馈不给布局加负担，也不会遮控件。 */
+.mini .btnspin{
+  display:inline-block;vertical-align:-2px;margin-right:5px;
+  width:11px;height:11px;
+  border:2px solid currentColor;border-right-color:transparent;border-radius:50%;
+  animation:btnspin .7s linear infinite;
+}
+@keyframes btnspin{to{transform:rotate(360deg)}}
+.mini .btnok{display:inline-block;vertical-align:-1px;margin-right:5px;font-weight:700}
+@media (prefers-reduced-motion: reduce){
+  .mini .btnspin{animation:none;border-right-color:currentColor;opacity:.5}
+}
 /* 骨架态：模型参数还没读回来时不猜数字，显示一条流动的占位条。
    以前这种情况会按 fp32 + 默认 ae 算出一个虚高的值（14 GB），
    用户以为放不下，实际只有 4 GB —— 错误信息比没有信息更糟。 */
