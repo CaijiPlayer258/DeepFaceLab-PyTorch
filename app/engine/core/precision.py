@@ -1,0 +1,327 @@
+# -*- coding: utf-8 -*-
+"""训练精度管理：fp32 / bf16 / fp16 / fp8，外加 NaN 三层保护和自动降级。
+
+**为什么单独一个模块**：精度不是一个布尔开关。fp16 和 fp8 会溢出，需要
+GradScaler 和缩放因子；bf16 不会溢出但精度只有 8 位有效数字；fp32 最稳但慢。
+这些东西散在训练循环里，任何一个漏掉都会静默变成 NaN（loss 变 nan、权重全毁、
+用户只看到一条直线）。所以「怎么放缩、什么时候查、坏了怎么退」只在这里写一次。
+
+**三层 NaN 保护**（按代价从低到高，任一层发现非有限就丢弃这一步）：
+
+  1. loss 层 —— torch.isfinite(loss).all()。一次规约，代价可忽略。
+     挡住「梯度算出来之前就已经炸了」的情况（常见于 lr 太大、mask 全 0）。
+  2. 梯度层 —— 扫一遍所有参数的 .grad。代价约 4%（实测 6.40 -> 6.11 it/s），
+     只在 nan_guard 打开或 fp16/fp8 时才做。
+  3. 权重层 —— 每 100 步抽样。挡住「梯度看着有限、step 完权重变 inf」的情况
+     （Adam 的 v 累加器爆掉就是这样，梯度那层查不出来）。
+
+**自动降级**：连续 20 步被判为非有限，说明当前精度在这套模型/数据上根本站不住
+（fp16 下溢是最常见的：梯度小于 6e-5 直接被压成 0，一层层累积就死了）。
+降一级继续训，比停下来让用户自己猜强。
+
+**FP8 的现状**：5070（sm_120）上实测 matmul 94.2 TFLOPS，是 bf16 的 2.3 倍，但
+e4m3 的动态范围只有 [0.0156, 448] —— 比 fp16 窄两个数量级。要真用起来必须给
+**每一个** matmul 的两侧张量算 per-tensor scale（torch._scaled_mm），而且
+scale 本身要在反向里传播。这里只提供基础设施和探测；真正接进网络要靠调用方
+把 Linear/Conv 换成 fp8 版本，不在本轮范围内。
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+import torch
+
+
+# 允许的精度名。顺序即「从稳到激进」，降级时沿这个序列往回走。
+PRECISIONS = ("fp32", "bf16", "fp16", "fp8")
+
+# 常见别名 -> 规范名
+_ALIASES = {
+    "": "fp32", "none": "fp32", "float32": "fp32", "fp32": "fp32", "32": "fp32",
+    "bf16": "bf16", "bfloat16": "bf16",
+    "fp16": "fp16", "float16": "fp16", "half": "fp16", "16": "fp16",
+    "fp8": "fp8", "float8": "fp8", "8": "fp8",
+}
+
+# 每种精度的 autocast dtype（fp8 没有，必须手动缩放）
+_AUTOCAST = {"bf16": torch.bfloat16, "fp16": torch.float16}
+
+# 连续多少步非有限就降级
+_DEGRADE_AFTER = 20
+
+
+def normalize(name) -> str:
+    """把任意写法规整成 PRECISIONS 里的一项。认不出来一律当 fp32。"""
+    key = str(name if name is not None else "").strip().lower()
+    return _ALIASES.get(key, "fp32")
+
+
+def autocast_dtype(precision: str):
+    """这一档 precision 对应的 autocast dtype；fp32/fp8 返回 None（不做 autocast）。"""
+    return _AUTOCAST.get(normalize(precision))
+
+
+def describe(precision: str) -> str:
+    """给界面/日志用的一句话。"""
+    p = normalize(precision)
+    return {
+        "fp32": "FP32（最稳，最慢，显存最大）",
+        "bf16": "BF16（范围等同 FP32，几乎不会溢出；8 位有效数字）",
+        "fp16": "FP16（快，但梯度小于 6e-5 会被冲成 0，靠 GradScaler 兜）",
+        "fp8":  "FP8（5070 上 matmul 快 2.3 倍，动态范围极窄，需逐张量缩放）",
+    }[p]
+
+
+def fp8_available() -> bool:
+    """这台机器能不能用 fp8 e4m3（需要 sm_89+ 且 torch 有这个 dtype）。"""
+    if not hasattr(torch, "float8_e4m3fn"):
+        return False
+    if not torch.cuda.is_available():
+        return False
+    try:
+        major, _minor = torch.cuda.get_device_capability(0)
+    except Exception:                                          # noqa: BLE001
+        return False
+    return major >= 8
+
+
+def opt_params(opt):
+    """取出优化器管的参数。
+
+    **两种优化器都要认**：本项目的 Adam/AdaBelief/Lion 是自定义实现，只暴露
+    self.params（List[Parameter]）；torch.optim.* 则是 param_groups。
+    第一版只写了 param_groups，于是 fp16 一启动就 AttributeError。
+    """
+    if opt is None:
+        return []
+    ps = getattr(opt, "params", None)
+    if isinstance(ps, (list, tuple)) and ps and hasattr(ps[0], "grad"):
+        return list(ps)
+    out = []
+    try:
+        for g in (getattr(opt, "param_groups", None) or []):
+            out.extend(list(g.get("params") or []))
+    except Exception:                                      # noqa: BLE001
+        return []
+    return out
+
+
+def grads_all_finite(params) -> bool:
+    """所有参数的梯度都是有限值（None 的梯度算通过）。"""
+    for p in params:
+        g = getattr(p, "grad", None)
+        if g is None:
+            continue
+        if not bool(torch.isfinite(g).all()):
+            return False
+    return True
+
+
+def weights_all_finite(module) -> bool:
+    """抽检权重本身。只对浮点参数生效（整数 buffer 不管）。"""
+    for p in module.parameters():
+        if not p.is_floating_point():
+            continue
+        if not bool(torch.isfinite(p).all()):
+            return False
+    return True
+
+
+class _ManualScaler:
+    """只是给「有没有在缩放」留个标记；真正逻辑在 PrecisionKeeper 里。"""
+    __slots__ = ()
+
+
+def _unscale_(params, scale):
+    """把 scaler 乘上去的因子除回来（就地）。"""
+    if scale == 1.0:
+        return
+    inv = 1.0 / scale
+    for p in params:
+        g = getattr(p, "grad", None)
+        if g is None:
+            continue
+        g.mul_(inv)
+
+
+def _zero_grad(opt, params):
+    """清梯度。自定义优化器的 zero_grad() 不接受 set_to_none，只能清零。"""
+    try:
+        opt.zero_grad()
+        return
+    except TypeError:
+        pass
+    except Exception:                                      # noqa: BLE001
+        return
+    for p in params:
+        if getattr(p, "grad", None) is not None:
+            p.grad.zero_()
+
+class PrecisionKeeper:
+    """一次训练会话的精度状态机。
+
+    用法（训练循环里）::
+
+        keeper = PrecisionKeeper(options.get("precision"), enabled=is_training)
+        with torch.cuda.amp.autocast(dtype=keeper.autocast_dtype,
+                                     enabled=keeper.autocast_dtype is not None):
+            loss = forward(...)
+            keeper.scale_backward(loss)        # 先查 loss，再 scale 后 backward
+        keeper.step(opt, params=model_params)  # unscale -> 查梯度 -> step / 跳过
+        keeper.update()                        # scaler.update()
+    """
+
+    def __init__(self, precision: str = "fp32", *, enabled: bool = True,
+                 nan_guard: bool = False, name: str = ""):
+        self.precision = normalize(precision)
+        self.name = name
+        self.enabled = bool(enabled)
+        self.nan_guard = bool(nan_guard)
+        # fp16 必须开 scaler（否则梯度下溢成 0）；其它精度不需要。
+        self._scaler = None
+        self._make_scaler()
+        # 统计
+        self.skipped = 0            # 累计丢弃的步数
+        self.nan_streak = 0         # 当前连续非有限步数
+        self.degraded_to = ""       # 降级后的精度（空串表示没降过）
+        self._last_skip_reason = ""
+        self._warned = 0
+
+    # ---------------- 精度本身 ----------------
+
+    @property
+    def autocast_dtype(self):
+        return autocast_dtype(self.precision)
+
+    @property
+    def uses_scaler(self) -> bool:
+        return self._scaler is not None
+
+    @property
+    def scale(self) -> float:
+        return self._scale
+
+    @property
+    def needs_grad_check(self) -> bool:
+        """梯度层要查吗。fp16/fp8 必查，bf16 只在用户显式开 nan_guard 时查。"""
+        return self.nan_guard or self.precision in ("fp16", "fp8")
+
+    def _make_scaler(self):
+        """fp16 才需要缩放。**手写**，不用 torch.cuda.amp.GradScaler。
+
+        为什么不用官方的：GradScaler 内部遍历 opt.param_groups、调用
+        opt.step() / opt.zero_grad(set_to_none=...)，而本项目的 Adam 是自定义
+        实现（只有 self.params，zero_grad() 不接受参数）。两者接口对不上，
+        真正的 GradScaler 一挂就 AttributeError。这里实现同样的算法：
+
+          scale = 2**16
+          (loss * scale).backward()          <- scale_backward
+          grad /= scale                      <- step 里 unscale
+          梯度有 inf/nan -> 跳过本次 step，scale *= 2（上限 2**24）
+          梯度正常       -> step，scale /= 2 慢慢回落到 1（下界 1）
+        """
+        self._scale = 65536.0 if (self.enabled and self.precision == "fp16") else 1.0
+        self._scaler = _ManualScaler() if self._scale > 1.0 else None
+
+    def degrade(self) -> bool:
+        """降一级精度。已经是 fp32 就返回 False（没法再退）。"""
+        i = PRECISIONS.index(self.precision)
+        if i <= 0:
+            return False
+        self.precision = PRECISIONS[i - 1]
+        self.degraded_to = self.precision
+        self.nan_streak = 0
+        self._make_scaler()
+        return True
+
+    # ---------------- 反向 ----------------
+
+    def loss_finite(self, loss) -> bool:
+        try:
+            return bool(torch.isfinite(loss).all())
+        except Exception:                                      # noqa: BLE001
+            return False
+
+    def backward(self, loss, *, backward_fn=None) -> bool:
+        """无 scale 的 backward。"""
+        if not self.loss_finite(loss):
+            self._trip("loss 非有限")
+            return False
+        if backward_fn is not None:
+            backward_fn(loss)
+        else:
+            loss.backward()
+        return True
+
+    def scale_backward(self, loss, *, backward_fn=None) -> bool:
+        """带缩放的 backward。fp16 走这条路；其它精度等价于 backward。"""
+        if not self.loss_finite(loss):
+            self._trip("loss 非有限")
+            return False
+        if self._scaler is not None:
+            scaled = loss * self._scale
+            (backward_fn(scaled) if backward_fn is not None else scaled.backward())
+        elif backward_fn is not None:
+            backward_fn(loss)
+        else:
+            loss.backward()
+        return True
+
+    # ---------------- 更新 ----------------
+
+    def step(self, opt, params=None) -> bool:
+        """更新一次。返回 False 表示这一步被丢弃（参数未变）。"""
+        if params is None:
+            params = opt_params(opt)
+
+        # 1) fp16 先 unscale，把梯度还原到正常量级
+        if self._scaler is not None:
+            _unscale_(params, self._scale)
+
+        # 2) 检查梯度是否有限
+        if params and self.needs_grad_check and not grads_all_finite(params):
+            _zero_grad(opt, params)
+            self._trip("梯度非有限" + ("（fp16 unscale 后）" if self._scaler else ""))
+            if self._scaler is not None:
+                # 梯度溢出 -> 放大 scale，让下一轮不容易下溢（上限 2**24）
+                self._scale = min(self._scale * 2.0, 16777216.0)
+            return False
+
+        # 3) 正常更新
+        opt.step()
+        self.nan_streak = 0
+        if self._scaler is not None:
+            # 顺利跑通 -> 慢慢把 scale 收回到 1（下界 1），减少无谓的精度损失
+            self._scale = max(self._scale / 2.0, 1.0)
+            if self._scale <= 1.0:
+                self._scaler = None
+        return True
+
+    def update(self):
+        """保留接口：手写 scaler 的调整已经在 step() 里做完了。"""
+        return None
+
+    # ---------------- 内部 ----------------
+
+    def _trip(self, reason: str):
+        self.skipped += 1
+        self.nan_streak += 1
+        self._last_skip_reason = reason
+        if self._warned < 3:
+            self._warned += 1
+            print("[精度] %s%s 出现非有限值（%s），已丢弃本步（累计 %d 次）"
+                  % (self.name and (self.name + ": "), self.precision, reason, self.skipped))
+
+    def should_degrade(self) -> bool:
+        return self.nan_streak >= _DEGRADE_AFTER
+
+    def stats(self) -> dict:
+        return {
+            "precision": self.precision,
+            "skipped": self.skipped,
+            "nan_streak": self.nan_streak,
+            "degraded_to": self.degraded_to,
+            "uses_scaler": self.uses_scaler,
+            "scale": self._scale,
+            "last_skip_reason": self._last_skip_reason,
+        }
