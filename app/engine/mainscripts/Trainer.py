@@ -625,6 +625,29 @@ def trainerThread (s2c, c2s, e,
             if model.get_target_iter() != 0:
                 if is_reached_goal:
                     io.log_info('模型已训练到目标迭代次数，可以使用预览。')
+                    # ★ 启动时就已经达标（iter >= target_iter）。
+                    #   以前这里只打一行日志就往下走，而主力训练循环里的 break
+                    #   在 `if not is_reached_goal:` **块内部** —— 整块被跳过，
+                    #   break 永远执行不到，于是主循环空转、进程永不退出。
+                    #   一条命令跑两次就能复现：第一次正常训完退出，第二次启动
+                    #   直接卡死。
+                    io.log_info('[退出] 启动时已达标，直接收工')
+                    # ★ 必须先 e.set()。主线程 main() 卡在 e.wait() 等「模型加载完」，
+                    #   而这个 Event 只有在 send_preview() 里才会被 set —— 已达标的
+                    #   模型根本不进训练循环，永远走不到那里，主线程就永久阻塞。
+                    #   这是「第二次启动卡死」的真正原因（训练线程已经 return 了，
+                    #   日志也打完了，进程却还在）。
+                    try:
+                        e.set()
+                    except Exception:
+                        pass
+                    try:
+                        _lock_cleanup()
+                    except Exception:
+                        pass
+                    c2s.put({'op': 'close'})
+                    io.log_info('[退出] 已发出 close，线程返回')
+                    return
                 else:
                     io.log_info('开始训练。目标迭代次数：%d。按“回车（Enter）”停止训练并保存模型。' % ( model.get_target_iter()  ) )
             else:
@@ -862,7 +885,11 @@ def main(**kwargs):
     e = threading.Event()
     model_ready_event = threading.Event()
     kwargs['model_ready_event'] = model_ready_event
-    thread = threading.Thread(target=trainerThread, args=(s2c, c2s, e), kwargs=kwargs )
+    # daemon=True：主线程收工后不陪这个训练线程。
+    # 它是非 daemon 的时候，只要训练线程卡住（等输入、等锁、等 GPU），
+    # 进程就永远退不出 —— 用户只能去任务管理器杀。
+    thread = threading.Thread(target=trainerThread, args=(s2c, c2s, e),
+                              kwargs=kwargs, daemon=True)
     thread.start()
 
     # 不再等模型加载：控制口立刻起，加载期间也能响应 /request-quit（以前这里会卡住整个主循环）
