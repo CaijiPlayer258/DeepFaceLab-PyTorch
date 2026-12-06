@@ -2528,9 +2528,14 @@ class SAEHDModel(ModelBase):
         except Exception:
             pass
         self.src_dst_opt.zero_grad()
-        # ★ 精度状态机接管：先查 loss 是否有限，fp16 走 scaler，
+        # ★ 精度状态机接管：先查 loss 是否有限，fp16 走缩放，
         #   然后 unscale + 梯度检查 + step。见 core/precision.py。
         self._prec.name = 'G'
+        # 第三层保护：每 100 步抽检权重本身。梯度层查不出「step 完权重变 inf」
+        # 那种情况（Adam 的 v 累加器爆掉就是这样），只能看参数。
+        if (self.get_iter() % 100) == 0 and not precision.weights_all_finite(self):
+            io.log_info('[精度] 权重已出现非有限值（iter %d）。当前模型已损坏，'
+                        '建议从最近的备份恢复。' % self.get_iter())
         if self._prec.scale_backward(G_loss):
             _g_ok = self._prec.step(self.src_dst_opt, params=self._src_dst_params())
             self._prec.update()
