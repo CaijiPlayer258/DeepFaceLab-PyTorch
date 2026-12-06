@@ -2543,6 +2543,17 @@ class SAEHDModel(ModelBase):
             )
             gan_loss_val = float(D_gan_loss.detach().cpu())
 
+        # ---- 梯度累积：等效批次 = batch_size x accum_steps ----
+        # 移植自我们自己的 4.0（DeepFaceLab-PyTorch/models/Model_SAEHD/Model_pytorch.py:2064）。
+        # 每个 micro-batch 的 loss 除以 accum，梯度求和后才等价于一个大 batch；
+        # 只有窗口最后一步才 step()，其余只 backward 累积。
+        # 每步都读 options：训练中热改能立刻生效。
+        _acc = max(1, int(self.options.get('accum_steps',
+                                       getattr(self, 'accum_steps', 1)) or 1))
+        _ai = int(getattr(self, '_accum_i', 0))
+        _do_step = (_ai + 1) >= _acc
+        _first = _ai == 0
+
         # backward + optimizer steps
         # 平台期检测：把监测指标喂给优化器。用 src+dst 的和（与界面显示的两个 loss 同源），
         # 必须放在 step() 之前 —— step() 里判断"是否刚好积累够一个窗口"依赖这里已经入列。
@@ -2552,9 +2563,13 @@ class SAEHDModel(ModelBase):
                 float(src_loss_vec.mean().detach().cpu()) + float(dst_loss_vec.mean().detach().cpu()))
         except Exception:
             pass
-        self.src_dst_opt.zero_grad()
+        if _acc > 1:
+            G_loss = G_loss / _acc
+        if _first:
+            self.src_dst_opt.zero_grad()
         # ★ 精度状态机接管：先查 loss 是否有限，fp16 走缩放，
         #   然后 unscale + 梯度检查 + step。见 core/precision.py。
+        #   注意：scale_backward 每步都要调（梯度要累积），step 只在窗口末尾调。
         self._prec.name = 'G'
         # 第三层保护：每 100 步抽检权重本身。梯度层查不出「step 完权重变 inf」
         # 那种情况（Adam 的 v 累加器爆掉就是这样），只能看参数。
@@ -2562,27 +2577,39 @@ class SAEHDModel(ModelBase):
             io.log_info('[精度] 权重已出现非有限值（iter %d）。当前模型已损坏，'
                         '建议从最近的备份恢复。' % self.get_iter())
         if self._prec.scale_backward(G_loss):
-            _g_ok = self._prec.step(self.src_dst_opt, params=self._src_dst_params())
-            self._prec.update()
-            if not _g_ok:
-                self._maybe_degrade()
+            if _do_step:
+                _g_ok = self._prec.step(self.src_dst_opt, params=self._src_dst_params())
+                self._prec.update()
+                if not _g_ok:
+                    self._maybe_degrade()
 
         # Update discriminators
         if D_code_loss is not None:
-            self.D_code_opt.zero_grad()
+            if _acc > 1:
+                D_code_loss = D_code_loss / _acc
+            if _first:
+                self.D_code_opt.zero_grad()
             self._prec.name = 'D_code'
             if self._prec.scale_backward(D_code_loss):
-                if not self._prec.step(self.D_code_opt, params=self._d_code_params()):
-                    self._maybe_degrade()
-                self._prec.update()
+                if _do_step:
+                    if not self._prec.step(self.D_code_opt, params=self._d_code_params()):
+                        self._maybe_degrade()
+                    self._prec.update()
 
         if D_gan_loss is not None:
-            self.D_src_dst_opt.zero_grad()
+            if _acc > 1:
+                D_gan_loss = D_gan_loss / _acc
+            if _first:
+                self.D_src_dst_opt.zero_grad()
             self._prec.name = 'D_gan'
             if self._prec.scale_backward(D_gan_loss):
-                if not self._prec.step(self.D_src_dst_opt, params=self._d_src_dst_params()):
-                    self._maybe_degrade()
-                self._prec.update()
+                if _do_step:
+                    if not self._prec.step(self.D_src_dst_opt, params=self._d_src_dst_params()):
+                        self._maybe_degrade()
+                    self._prec.update()
+
+        # 窗口计数：step 之后归零，否则继续累
+        self._accum_i = 0 if _do_step else (_ai + 1)
 
         # save per-sample vectors for WebUI preview (before mean reduction)
         self._last_src_loss_per_sample = src_loss_vec.detach().cpu()
