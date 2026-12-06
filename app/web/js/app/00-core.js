@@ -465,6 +465,8 @@
   function go(key) {
     var id = PAGE_IDS[key];
     if (!id) return;
+    /* 切界面时把「钉住的 tooltip」收掉 —— 用户约定就是切页才消失。 */
+    try { if (window.__tipClearPins) window.__tipClearPins(); } catch (e) { /* 忽略 */ }
     /* 输出页：只在它可见时拉日志（不在这一页就不该一直轮询） */
     if (window.LCSOutput) {
       if (key === "output") window.LCSOutput.enter();
