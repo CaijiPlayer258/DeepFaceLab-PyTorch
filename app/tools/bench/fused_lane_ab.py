@@ -363,7 +363,7 @@ def main():
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         res = run_parity(a)
         Path(str(Path(a.out).with_suffix('.parity.json'))).write_text(
-            json.dumps(res, indent=2, ensure_ascii=False), encoding='utf-8')
+            json.dumps(res, indent=2, ensure_ascii=False), encoding='utf-8', errors="replace")
         return 0 if not res.get('bad') else 3
 
     arms = list(a.arms)
@@ -389,7 +389,7 @@ def main():
             else:
                 say('  失败：%s' % str(rec.get('error'))[:300])
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text(json.dumps(recs, indent=2, ensure_ascii=False), encoding='utf-8')
+    Path(a.out).write_text(json.dumps(recs, indent=2, ensure_ascii=False), encoding='utf-8', errors="replace")
 
     say('')
     say('%-6s %8s %8s %8s %8s %8s %8s %8s %10s'

@@ -26,7 +26,7 @@ def _version() -> str:
     except Exception:
         pass
     try:
-        pkg = json.loads((ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))
+        pkg = json.loads((ROOT / "desktop" / "package.json").read_text(encoding="utf-8", errors="replace"))
         return str(pkg.get("version", "4.1.0"))
     except Exception:
         return "4.1.0"
@@ -103,7 +103,7 @@ def _models() -> list:
 def _ports() -> dict:
     defaults = {"mask": 8000, "merge": 8001, "angle": 8002}
     try:
-        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8", errors="replace"))
         for k in list(defaults):
             if k in data:
                 defaults[k] = int(data[k])

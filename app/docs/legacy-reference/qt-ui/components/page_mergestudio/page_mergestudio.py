@@ -44,7 +44,7 @@ _WEBUI_JSON = Path(__file__).parent.parent.parent.parent / "workspace" / "webui_
 def _load_webui_settings():
     if _WEBUI_JSON.exists():
         try:
-            return json.loads(_WEBUI_JSON.read_text(encoding='utf-8'))
+            return json.loads(_WEBUI_JSON.read_text(encoding='utf-8', errors="replace"))
         except Exception:
             pass
     return {}
@@ -53,7 +53,7 @@ def _save_webui_setting(key, value):
     try:
         data = _load_webui_settings()
         data[key] = value
-        _WEBUI_JSON.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        _WEBUI_JSON.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8', errors="replace")
     except Exception as e:
         print(f"[WARN] 保存 WebUI 设置失败: {e}")
 
@@ -77,7 +77,7 @@ def _scan_all_models(model_dir):
         meta_path = dat_path.with_suffix('.meta_cache.json')
         if meta_path.exists():
             try:
-                return json.loads(meta_path.read_text(encoding='utf-8'))
+                return json.loads(meta_path.read_text(encoding='utf-8', errors="replace"))
             except Exception:
                 pass
         return {'iter': 0, 'resolution': '?', 'face_type': '?',

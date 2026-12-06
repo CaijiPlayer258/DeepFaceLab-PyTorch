@@ -242,7 +242,7 @@ def main():
         return r.items
 
     log_path = TMP / "merge_chip_accept.log"
-    log_fh = open(str(log_path), "w", encoding="utf-8")
+    log_fh = open(str(log_path), "w", encoding="utf-8", errors="replace")
     proc = browser = None
     try:
         proc, port, tail = MA._server_start(py, ROOT / "workspace", log_fh)

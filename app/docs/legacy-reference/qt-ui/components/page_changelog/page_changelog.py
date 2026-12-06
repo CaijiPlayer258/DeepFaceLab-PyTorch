@@ -19,7 +19,7 @@ class ChangelogPage(SiPage):
         _log_path = Path(__file__).parent.parent.parent.parent / "updata.txt"
         _lines = []
         if _log_path.exists():
-            with open(str(_log_path), 'r', encoding='utf-8') as f:
+            with open(str(_log_path), 'r', encoding='utf-8', errors="replace") as f:
                 for l in f:
                     l = l.strip()
                     if l:

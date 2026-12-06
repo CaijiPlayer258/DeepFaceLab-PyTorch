@@ -139,7 +139,7 @@ def install():
     try:
         p = _path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "w", encoding="utf-8"):
+        with open(p, "w", encoding="utf-8", errors="replace"):
             pass                    # 打开即截断，内容归零
     except Exception:
         pass

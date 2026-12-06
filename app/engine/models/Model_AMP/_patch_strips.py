@@ -1,7 +1,7 @@
 import sys
 
 f = r'C:\MySoftware\dfl-pytorch\DeepFaceLab-Torch-main\models\Model_AMP\Model_pytorch.py'
-with open(f, 'r', encoding='utf-8') as fp:
+with open(f, 'r', encoding='utf-8', errors="replace") as fp:
     content = fp.read()
 
 old = (
@@ -186,7 +186,7 @@ new = (
 
 if old in content:
     content = content.replace(old, new, 1)
-    with open(f, 'w', encoding='utf-8') as fp:
+    with open(f, 'w', encoding='utf-8', errors="replace") as fp:
         fp.write(content)
     print('AMP replacement OK')
 else:

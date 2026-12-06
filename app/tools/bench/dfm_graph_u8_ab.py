@@ -276,7 +276,7 @@ def main():
             else:
                 say('  失败：%s' % str(rec.get('error'))[:300])
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text(json.dumps(recs, indent=2, ensure_ascii=False), encoding='utf-8')
+    Path(a.out).write_text(json.dumps(recs, indent=2, ensure_ascii=False), encoding='utf-8', errors="replace")
 
     say('')
     say('%-6s %8s %8s %8s %8s %8s %8s %8s %10s'

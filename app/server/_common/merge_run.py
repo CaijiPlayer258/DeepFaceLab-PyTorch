@@ -344,7 +344,7 @@ def _merge_write_models(plan) -> str:
                           for m in plan]}
     fd, path = tempfile.mkstemp(prefix="dfl_merge_models_", suffix=".json")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace", newline="\n") as fh:
             json.dump(payload, fh, ensure_ascii=False, indent=2)
     except BaseException:
         try:

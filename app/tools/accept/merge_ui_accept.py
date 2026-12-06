@@ -552,7 +552,7 @@ def main():
         (BOX / ("probe-%s.json" % tag)).write_text(
             json.dumps({"train": pt, "settings": p0, "progress": p1,
                         "narrow": p2, "result": p3},
-                       ensure_ascii=False, indent=1), encoding="utf-8")
+                       ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
         return 0
     finally:
         b.close()

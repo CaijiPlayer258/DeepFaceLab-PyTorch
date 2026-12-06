@@ -122,7 +122,7 @@ def main() -> int:
         print("  face long side inside ROI canvas: median %.0f px" % float(np.median(sb)))
     if args.json:
         Path(args.json).write_text(json.dumps(rows, ensure_ascii=False, indent=1),
-                                   encoding="utf-8")
+                                   encoding="utf-8", errors="replace")
         print("  detail written to %s" % args.json)
     return 0
 

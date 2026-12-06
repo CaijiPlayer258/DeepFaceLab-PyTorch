@@ -61,7 +61,7 @@ def _read_src_fp(face_dir):
         p = Path(face_dir) / SRC_FP_NAME
         if not p.is_file():
             return None
-        return json.loads(p.read_text(encoding="utf-8"))
+        return json.loads(p.read_text(encoding="utf-8", errors="replace"))
     except Exception:                                   # noqa: BLE001
         return None
 
@@ -84,7 +84,7 @@ def _note_resume_src(face_dir, src, w, h, dur, done_n):
                      "换素材请换项目或清空 aligned/。" % (done_n, diff))
     try:
         (Path(face_dir) / SRC_FP_NAME).write_text(
-            json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+            json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
     except Exception:                                   # noqa: BLE001 —— 写不了指纹不能弄挂抽取
         pass
     return diff

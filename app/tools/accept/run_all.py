@@ -125,7 +125,7 @@ def run_one(item, timeout: int, verbose: bool):
         logdir = Path(tempfile.gettempdir()) / "accept_run"
         try:
             logdir.mkdir(parents=True, exist_ok=True)
-            (logdir / (item["name"] + ".log")).write_text(out, encoding="utf-8")
+            (logdir / (item["name"] + ".log")).write_text(out, encoding="utf-8", errors="replace")
         except Exception:
             pass
     return {"name": item["name"], "level": item["level"], "rc": rc,
@@ -210,7 +210,7 @@ def main(argv=None) -> int:
                 {"root": str(ROOT), "python": sys.executable,
                  "ok": len(ok), "total": len(results),
                  "elapsed_s": round(total, 1), "results": results},
-                ensure_ascii=False, indent=1), encoding="utf-8")
+                ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
             print("JSON：%s" % args.json)
         except Exception as e:
             print("写 JSON 失败：%s" % e)

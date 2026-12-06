@@ -323,7 +323,7 @@ def main(argv=None):
             res["plates"] = paths
             say("对照图：%s" % "; ".join(paths))
     (OUT / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2),
-                                    encoding="utf-8")
+                                    encoding="utf-8", errors="replace")
     say("\n报告：%s" % (OUT / "report.json"))
     fails = [s for s in report["sets"] if s["ok"] == 0]
     return 0 if not fails else 1

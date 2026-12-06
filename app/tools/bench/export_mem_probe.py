@@ -511,7 +511,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         Path(args.report).parent.mkdir(parents=True, exist_ok=True)
-        sys.stdout = _Tee(sys.stdout, open(str(args.report), "w", encoding="utf-8"))
+        sys.stdout = _Tee(sys.stdout, open(str(args.report), "w", encoding="utf-8", errors="replace"))
     except Exception:                                           # noqa: BLE001
         pass
     DFM = str(args.model)

@@ -56,7 +56,7 @@ def main():
               % (a.res, alpha, met["psnr"], met["ssim"], met["mae"]), flush=True)
         if alpha in (0.5,):
             cv2.imwrite(str(TMP / ("blend_%d_%.2f.png" % (a.res, alpha))), up)
-    (OUT / ("blend_%d.json" % a.res)).write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    (OUT / ("blend_%d.json" % a.res)).write_text(json.dumps(rows, indent=2), encoding="utf-8", errors="replace")
 
 
 if __name__ == "__main__":

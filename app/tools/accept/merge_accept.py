@@ -1023,7 +1023,7 @@ def main(argv=None):
     print("")
     _prereq_report(a)
 
-    fh = open(log_path, "w", encoding="utf-8")
+    fh = open(log_path, "w", encoding="utf-8", errors="replace")
     rounds = []
     t_all = time.time()
     try:

@@ -741,7 +741,7 @@ def main(argv=None):
                 stop_server(proc)
 
     Path(a.json).write_text(json.dumps({"meta": vars(a), "records": recs},
-                                       indent=2, ensure_ascii=False), encoding="utf-8")
+                                       indent=2, ensure_ascii=False), encoding="utf-8", errors="replace")
     got = [x for x in arms if any(r["arm"] == x for r in recs)]
     if recs:
         summarize(recs, got)

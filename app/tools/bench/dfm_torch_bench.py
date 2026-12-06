@@ -322,7 +322,7 @@ def main():
                                  do_ort=not a.no_ort, skip_ort_cpu=a.skip_ort_cpu,
                                  modes=tuple(x.strip() for x in a.modes.split(",") if x.strip())))
     out = Path(a.out) if a.out else HERE / "dfm_torch_bench.json"
-    out.write_text(json.dumps(all_res, indent=2, default=str), encoding="utf-8")
+    out.write_text(json.dumps(all_res, indent=2, default=str), encoding="utf-8", errors="replace")
     print("\n[ok]", out)
 
 

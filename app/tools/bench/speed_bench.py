@@ -113,7 +113,7 @@ def start_server():
     env = dict(os.environ, DFL_WORKSPACE=str(WS), PYTHONIOENCODING="utf-8",
                PYTHONUNBUFFERED="1")
     logp = LOG / "server.log"
-    fh = open(str(logp), "w", encoding="utf-8")
+    fh = open(str(logp), "w", encoding="utf-8", errors="replace")
     proc = subprocess.Popen([str(PY), "serve.py"], cwd=str(APP),
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace",
@@ -621,7 +621,7 @@ def main(argv=None):
             "windows": {"face": face_win, "noface": noface_win},
             "runs": all_rows, "table": table}
     Path(a.json).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.json).write_text(json.dumps(blob, ensure_ascii=False, indent=1), encoding="utf-8")
+    Path(a.json).write_text(json.dumps(blob, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
     say("")
     say("JSON：%s" % a.json)
     return 0

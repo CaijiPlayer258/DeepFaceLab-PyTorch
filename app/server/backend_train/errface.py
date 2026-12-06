@@ -127,7 +127,7 @@ def _manifest_entry() -> dict:
         try:
             if not c.is_file():
                 continue
-            data = json.loads(c.read_text(encoding="utf-8"))
+            data = json.loads(c.read_text(encoding="utf-8", errors="replace"))
         except Exception:
             continue
         for e in (data.get("files") or []):

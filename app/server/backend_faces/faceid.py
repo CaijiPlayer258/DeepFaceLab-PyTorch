@@ -792,7 +792,7 @@ def _writer(path):
         try:
             tmp = p.with_suffix(p.suffix + ".tmp")
             tmp.write_text(json.dumps({ "stage": stage, "done": int(done), "total": int(total),
-                                        "note": note }, ensure_ascii=False), encoding="utf-8")
+                                        "note": note }, ensure_ascii=False), encoding="utf-8", errors="replace")
             os.replace(str(tmp), str(p))
         except Exception:
             pass

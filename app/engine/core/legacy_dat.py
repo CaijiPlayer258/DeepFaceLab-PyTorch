@@ -182,7 +182,7 @@ def _parse_model_py(path):
 
     defaults, assigned = {}, set()
     try:
-        tree = ast.parse(p.read_text(encoding='utf-8'))
+        tree = ast.parse(p.read_text(encoding='utf-8', errors="replace"))
     except Exception:
         _DEFAULTS_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, defaults, assigned)
         return defaults, assigned

@@ -15,7 +15,7 @@ from pathlib import Path
 
 def main():
     # 所有输出同时写入日志文件（GUI 新窗口可能吞掉 stdout）
-    _log = open(Path(__file__).parent / "_last_run.log", "w", encoding="utf-8")
+    _log = open(Path(__file__).parent / "_last_run.log", "w", encoding="utf-8", errors="replace")
     def _log_print(*a, **kw):
         print(*a, file=_log, **kw)
         print(*a, **kw)

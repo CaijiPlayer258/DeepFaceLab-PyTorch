@@ -1796,7 +1796,7 @@ def main(argv=None):
            "workdir": str(work)}
     rep = work / "report.txt"
     try:
-        rep.write_text(chr(10).join(_LOG) + chr(10), encoding="utf-8")
+        rep.write_text(chr(10).join(_LOG) + chr(10), encoding="utf-8", errors="replace")
         out["report"] = str(rep)
         say("")
         say("报告：%s" % rep)
@@ -1804,7 +1804,7 @@ def main(argv=None):
         pass
     if args.json:
         Path(args.json).write_text(json.dumps(out, ensure_ascii=False, indent=1),
-                                    encoding="utf-8")
+                                    encoding="utf-8", errors="replace")
         say("json: %s" % args.json)
     bad = [c_ for c_ in checks if not c_[1]]
     return 2 if bad else 0

@@ -77,7 +77,7 @@ def main():
             mix = [(a * p + (1 - a) * l).astype(np.float32) for p, l in zip(d2_pin, d2_lan)]
             run("d2a=%g" % a, res, build(raw, res, "lanczos", 1e-4, mix))
 
-    (OUT / "results_knobs.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    (OUT / "results_knobs.json").write_text(json.dumps(rows, indent=2), encoding="utf-8", errors="replace")
 
 
 if __name__ == "__main__":

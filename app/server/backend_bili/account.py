@@ -40,7 +40,7 @@ def _auth_path() -> Path:
 
 def _auth_read() -> dict:
     try:
-        return json.loads(_auth_path().read_text(encoding="utf-8"))
+        return json.loads(_auth_path().read_text(encoding="utf-8", errors="replace"))
     except Exception:
         return {}
 
@@ -69,7 +69,7 @@ def auth_login(payload: dict):
         "since": int(__import__("time").time()),
         "onboarded": True,
     }
-    _auth_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    _auth_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8", errors="replace")
     return {"ok": True, **data}
 
 
@@ -78,7 +78,7 @@ def auth_skip():
     WORKSPACE.mkdir(parents=True, exist_ok=True)
     a = _auth_read()
     a["onboarded"] = True
-    _auth_path().write_text(json.dumps(a, ensure_ascii=False, indent=2), encoding="utf-8")
+    _auth_path().write_text(json.dumps(a, ensure_ascii=False, indent=2), encoding="utf-8", errors="replace")
     return {"ok": True}
 
 

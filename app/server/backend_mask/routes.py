@@ -51,7 +51,7 @@ def mask_project_open(body: dict):
     fp = WORKSPACE / "_mask_progress.json"
     if fp.is_file():
         try:
-            memo = json.loads(fp.read_text(encoding="utf-8"))
+            memo = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
             if memo.get("dir") and Path(memo["dir"]) == d:
                 resume = int(memo.get("index") or 0)
         except Exception:
@@ -138,7 +138,7 @@ def mask_progress_save(body: dict | None = None):
     try:
         (WORKSPACE / "_mask_progress.json").write_text(
             json.dumps({"index": idx, "dir": _mask_state.get("dir") or ""}, ensure_ascii=False),
-            encoding="utf-8")
+            encoding="utf-8", errors="replace")
     except Exception:
         pass
     return {"ok": True, "index": idx}
@@ -152,7 +152,7 @@ def mask_progress_load():
     fp = WORKSPACE / "_mask_progress.json"
     if fp.is_file():
         try:
-            data = json.loads(fp.read_text(encoding="utf-8"))
+            data = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
             idx = int(data.get("index") or idx)
             d = data.get("dir") or ""
         except Exception:

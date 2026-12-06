@@ -467,7 +467,7 @@ def api_devices():
         import subprocess as _sp
         r = _sp.run(["nvidia-smi", "--query-gpu=index,name,memory.total",
                      "--format=csv,noheader,nounits"],
-                    capture_output=True, text=True, encoding="utf-8", timeout=6,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6,
                     creationflags=getattr(_sp, "CREATE_NO_WINDOW", 0))
         for line in (r.stdout or "").strip().splitlines():
             parts = [x.strip() for x in line.split(",")]

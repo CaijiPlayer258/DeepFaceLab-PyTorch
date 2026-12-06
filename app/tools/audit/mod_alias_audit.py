@@ -61,7 +61,7 @@ def _scan(root: Path):
             continue
         files += 1
         try:
-            tree = ast.parse(p.read_text(encoding="utf-8"))
+            tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
         except SyntaxError as e:
             bad.append((str(p.relative_to(APP)), 0, "SYNTAX", str(e)))
             continue

@@ -525,7 +525,7 @@ def append_bad_frame(dir_path, filename, gate):
         p = Path(dir_path) / "_bad_frames.txt"
         with _BAD_FRAME_LOCK:
             new = not p.exists()
-            with open(p, "a", encoding="utf-8", newline="\n") as f:
+            with open(p, "a", encoding="utf-8", errors="replace", newline="\n") as f:
                 if new:
                     f.write(bad_frame_header())
                 f.write(bad_frame_line(filename, gate))

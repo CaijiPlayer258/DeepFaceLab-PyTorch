@@ -24,7 +24,7 @@ async def save_progress(data: dict):
     index = data.get("index", 0)
     try:
         p = _progress_path()
-        p.write_text(json.dumps({"index": index}), encoding="utf-8")
+        p.write_text(json.dumps({"index": index}), encoding="utf-8", errors="replace")
         return {"success": True}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -36,7 +36,7 @@ async def load_progress():
     try:
         p = _progress_path()
         if p.exists():
-            state = json.loads(p.read_text(encoding="utf-8"))
+            state = json.loads(p.read_text(encoding="utf-8", errors="replace"))
             return {"success": True, "index": state.get("index", 0)}
         return {"success": True, "index": 0}
     except Exception as e:

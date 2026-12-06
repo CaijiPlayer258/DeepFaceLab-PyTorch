@@ -569,7 +569,7 @@ def case_regression():
                        text=True, encoding="utf-8", errors="replace")
     out = (r.stdout or "") + (r.stderr or "")
     LOGDIR.mkdir(parents=True, exist_ok=True)
-    (LOGDIR / "stage6_accept.out").write_text(out, encoding="utf-8")
+    (LOGDIR / "stage6_accept.out").write_text(out, encoding="utf-8", errors="replace")
     m = re.search(r"汇总：PASS (\d+) · FAIL (\d+)", out)
     passed = int(m.group(1)) if m else 0
     failed = int(m.group(2)) if m else -1

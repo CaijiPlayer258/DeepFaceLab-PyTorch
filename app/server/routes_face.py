@@ -30,7 +30,7 @@ def face_get():
     给 404，让 r.ok 成为唯一判据。
     """
     try:
-        return {"ok": True, "points": json.loads(_face_path().read_text(encoding="utf-8"))}
+        return {"ok": True, "points": json.loads(_face_path().read_text(encoding="utf-8", errors="replace"))}
     except FileNotFoundError:
         raise HTTPException(status_code=404,
                             detail="这一帧没有关键点（还没保存过 face68.json）")
@@ -45,7 +45,7 @@ def face_save(payload: dict):
     if not isinstance(pts, list) or len(pts) != 68:
         raise HTTPException(status_code=400, detail="需要 68 个点")
     WORKSPACE.mkdir(parents=True, exist_ok=True)
-    _face_path().write_text(json.dumps(pts, ensure_ascii=False), encoding="utf-8")
+    _face_path().write_text(json.dumps(pts, ensure_ascii=False), encoding="utf-8", errors="replace")
     return {"ok": True}
 
 

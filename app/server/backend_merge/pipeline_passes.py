@@ -83,7 +83,7 @@ def run(cfg, log=print, progress=None, cancelled=None) -> dict:
             if idle >= 45 and (time.time() - dumped) >= 30:
                 dumped = time.time()
                 try:
-                    with open(str(_stack_path), 'a', encoding='utf-8') as fh:
+                    with open(str(_stack_path), 'a', encoding='utf-8', errors="replace") as fh:
                         fh.write('\n==== %s · 空闲 %.0fs ====\n' % (time.strftime('%H:%M:%S'), idle))
                         faulthandler.dump_traceback(file=fh)
                     log('[watchdog] %.0fs 没进度，线程栈已写入 %s' % (idle, _stack_path.name))

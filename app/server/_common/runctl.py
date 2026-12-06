@@ -337,6 +337,10 @@ def _train_worker(name: str, cpu_only: bool):
     # 不设这个，4.0 按系统代码页（GBK）往管道里写，我们按 UTF-8 解出来全是乱码：
     # 「正在创建备份」匹配不到、日志尾巴也没法看。
     env["PYTHONIOENCODING"] = "utf-8"
+    # PYTHONUTF8 才是根治：PYTHONIOENCODING 只管 stdio 的编码，子进程里 open()
+    # 的默认编码仍然跟着 locale（Windows 中文系统 = GBK）。两个都设，
+    # 输出和文件读写的默认编码都统一到 UTF-8。
+    env["PYTHONUTF8"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
 
     # ── 设备选择：options["device"] → CUDA_VISIBLE_DEVICES / --force-gpu-idxs ──

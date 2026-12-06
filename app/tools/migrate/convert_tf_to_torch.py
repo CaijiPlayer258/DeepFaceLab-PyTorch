@@ -86,7 +86,7 @@ def main(argv=None):
     except Exception:
         import traceback as _tb
         try:
-            _errlog.write_text(_tb.format_exc(), encoding="utf-8")
+            _errlog.write_text(_tb.format_exc(), encoding="utf-8", errors="replace")
         except Exception:
             pass
         raise

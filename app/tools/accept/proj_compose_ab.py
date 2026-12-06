@@ -119,7 +119,7 @@ def run_export(mode, dfm, nframes, tag):
     sn["_wall"] = round(time.time() - t0, 2)
     sn["_dir"] = str(box / "merged")
     (box / "status.json").write_text(json.dumps(sn, ensure_ascii=False, indent=1),
-                                     encoding="utf-8")
+                                     encoding="utf-8", errors="replace")
     return sn
 
 
@@ -473,7 +473,7 @@ def case_pixel(nframes):
     (OUT / "pixel.json").write_text(json.dumps(
         {k: {"cmp": v["cmp"], "aligned_fps": v["aligned"].get("frame_fps"),
              "facelib_fps": v["facelib"].get("frame_fps")} for k, v in out.items()},
-        ensure_ascii=False, indent=1), encoding="utf-8")
+        ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
     return out
 
 
@@ -513,7 +513,7 @@ def case_fps(nframes, reps):
     check(all_ok, "aligned 原生不比 facelib 慢（≥ 97%）", "")
     (OUT / "fps.json").parent.mkdir(parents=True, exist_ok=True)
     (OUT / "fps.json").write_text(json.dumps(table, ensure_ascii=False, indent=1),
-                                  encoding="utf-8")
+                                  encoding="utf-8", errors="replace")
     return table
 
 
@@ -540,7 +540,7 @@ def main():
         if not r["ok"]:
             print("  FAIL  %s  —  %s" % (r["label"], r["detail"]))
     (BOX / "result.json").write_text(json.dumps({"results": RESULTS}, ensure_ascii=False,
-                                                indent=1), encoding="utf-8")
+                                                indent=1), encoding="utf-8", errors="replace")
     print("报告 →", BOX / "result.json")
     return 0 if ok == len(RESULTS) else 1
 

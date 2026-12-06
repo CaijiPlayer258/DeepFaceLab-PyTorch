@@ -46,7 +46,7 @@ def _write_opt_cache(dat: Path, iter_: int, options: dict) -> None:
         }
         cp = _opt_cache_path(dat)
         tmp = Path(str(cp) + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, default=str), encoding="utf-8")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, default=str), encoding="utf-8", errors="replace")
         tmp.replace(cp)
     except Exception:
         pass
@@ -62,7 +62,7 @@ def _read_options_cached(dat: Path):
         st = dat.stat()
         cp = _opt_cache_path(dat)
         if cp.exists():
-            j = json.loads(cp.read_text(encoding="utf-8"))
+            j = json.loads(cp.read_text(encoding="utf-8", errors="replace"))
             if (j.get("ver") == _OPT_CACHE_VER
                     and j.get("mtime") == round(st.st_mtime, 3)
                     and j.get("size") == st.st_size):
@@ -75,14 +75,14 @@ def _read_options_cached(dat: Path):
     try:
         mc = dat.with_suffix(".meta_cache.json")
         if mc.exists() and mc.stat().st_mtime >= dat.stat().st_mtime:
-            jm = json.loads(mc.read_text(encoding="utf-8"))
+            jm = json.loads(mc.read_text(encoding="utf-8", errors="replace"))
             if jm.get("options"):
                 stm = dat.stat()
                 info_m = {"iter": jm.get("iter", 0), "options": jm["options"]}
                 _opt_cache_path(dat).write_text(json.dumps({
                     "ver": _OPT_CACHE_VER, "mtime": round(stm.st_mtime, 3), "size": stm.st_size,
                     "iter": info_m["iter"], "options": info_m["options"],
-                }, ensure_ascii=False, default=str), encoding="utf-8")
+                }, ensure_ascii=False, default=str), encoding="utf-8", errors="replace")
                 return info_m
     except Exception:
         pass
@@ -94,7 +94,7 @@ def _read_options_cached(dat: Path):
         _opt_cache_path(dat).write_text(json.dumps({
             "ver": _OPT_CACHE_VER, "mtime": round(st.st_mtime, 3), "size": st.st_size,
             "iter": info.get("iter", 0), "options": info.get("options") or {},
-        }, ensure_ascii=False, default=str), encoding="utf-8")
+        }, ensure_ascii=False, default=str), encoding="utf-8", errors="replace")
     except Exception:
         pass
     return info
@@ -765,7 +765,7 @@ def model_stats(name: str):
         if Path(exe).is_file():
             out = _sp.run([exe, "--query-gpu=index,name,memory.total,memory.free,utilization.gpu",
                            "--format=csv,noheader,nounits"],
-                          capture_output=True, text=True, encoding="utf-8", timeout=8,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8,
                           creationflags=_NO_WINDOW).stdout
             rows = [x.strip() for x in out.strip().splitlines() if x.strip()]
             if rows:

@@ -119,7 +119,7 @@ def _load_manifest(base: Path):
     for cand in _manifest_candidates(base):
         try:
             if cand.is_file():
-                return cand, json.loads(cand.read_text(encoding="utf-8"))
+                return cand, json.loads(cand.read_text(encoding="utf-8", errors="replace"))
         except Exception as ex:
             raise HTTPException(500, "清单读取失败 %s：%s" % (cand, ex))
     return None, None

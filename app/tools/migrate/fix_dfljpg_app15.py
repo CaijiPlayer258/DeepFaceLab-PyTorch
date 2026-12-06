@@ -413,7 +413,7 @@ def main() -> int:
     if args.report:
         rp = Path(args.report)
         rp.parent.mkdir(parents=True, exist_ok=True)
-        rp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+        rp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
         print("报告：%s" % rp)
     return 0 if counts.get("error", 0) == 0 else 1
 

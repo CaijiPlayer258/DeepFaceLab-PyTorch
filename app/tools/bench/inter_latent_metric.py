@@ -81,7 +81,7 @@ def main():
                         (np.linalg.norm(back) * np.linalg.norm(z_old) + 1e-12))
             rows.append(dict(res=res, method=meth, latent_mae=diff, latent_cos=cos))
             print("%-4d %-9s latentMAE=%.4f cos=%.4f" % (res, meth, diff, cos), flush=True)
-    (OUT / "latent_metrics.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    (OUT / "latent_metrics.json").write_text(json.dumps(rows, indent=2), encoding="utf-8", errors="replace")
 
 
 if __name__ == "__main__":

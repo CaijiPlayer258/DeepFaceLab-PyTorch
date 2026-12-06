@@ -96,7 +96,7 @@ def _write_params_cache(dat_path, model):
                             if not str(k).startswith('_') and k != 'loss_history'},
             }
             _tmpj = Path(str(_side) + '.tmp')
-            _tmpj.write_text(_json.dumps(_json_payload, ensure_ascii=False, default=str), encoding='utf-8')
+            _tmpj.write_text(_json.dumps(_json_payload, ensure_ascii=False, default=str), encoding='utf-8', errors="replace")
             os.replace(str(_tmpj), str(_side))
         except Exception:
             pass
@@ -951,7 +951,7 @@ class ModelBase(object):
                 'updated': int(time.time()),
             }
             tmp_js = js_path.with_name(js_path.name + '.tmp')
-            tmp_js.write_text(_json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+            tmp_js.write_text(_json.dumps(payload, ensure_ascii=False), encoding='utf-8', errors="replace")
             os.replace(str(tmp_js), str(js_path))
         except Exception as e:
             # 以前这里是裸 pass：预览快照写失败**完全无声**，界面就一直是「还没有预览图」，
@@ -1100,7 +1100,7 @@ class ModelBase(object):
         # encoding 必须显式给：Path.write_text 的默认值是这个进程的 locale（Windows 上
         # 是 cp936），摘要里只要有 cp936 编不出的字符就直接抛 UnicodeEncodeError，
         # 整个 save()（权重 + dat）跟着一起失败；而且同一份摘要换台机器读出来是乱码。
-        Path(self.get_summary_path()).write_text(self.get_summary_text(), encoding='utf-8')
+        Path(self.get_summary_path()).write_text(self.get_summary_text(), encoding='utf-8', errors="replace")
 
         # Save .dat first — preserves current settings even if archiving fails
         if self._ensure_loss_history_complete():
@@ -1137,7 +1137,7 @@ class ModelBase(object):
             }
             _meta_path = self.model_data_path.with_suffix('.meta_cache.json')
             import json
-            _meta_path.write_text(json.dumps(_meta, ensure_ascii=False, default=str), encoding='utf-8')
+            _meta_path.write_text(json.dumps(_meta, ensure_ascii=False, default=str), encoding='utf-8', errors="replace")
         except Exception:
             pass
 
@@ -1360,7 +1360,7 @@ class ModelBase(object):
             need_header = (not path.exists()) or path.stat().st_size == 0
             # newline="" 让 csv 模块自己决定行尾（Windows 上就是 \r\n），否则会多出空行；
             # encoding 固定 utf-8，避免不同 locale 下的编码漂移（内容本身全是 ASCII）。
-            with open(str(path), 'a', newline='', encoding='utf-8') as f:
+            with open(str(path), 'a', newline='', encoding='utf-8', errors="replace") as f:
                 writer = csv.writer(f)
                 if need_header:
                     writer.writerow(['iter', 'loss_src', 'loss_dst', 'lr', 'ms'])

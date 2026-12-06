@@ -118,7 +118,7 @@ def main():
             if name in ("bicubic", "pinv@0.01", "ls@0.1"):
                 cv2.imwrite(str(TMP / ("%d_%s.png" % (res, name.replace("@", "_")))), up)
 
-    (OUT / "results_adv.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    (OUT / "results_adv.json").write_text(json.dumps(rows, indent=2), encoding="utf-8", errors="replace")
     print("DONE", flush=True)
 
 
