@@ -413,8 +413,33 @@ def _train_worker(name: str, cpu_only: bool):
         except Exception:                                      # noqa: BLE001
             pass
         return p
-    src_dir = _sink_aligned(src_dir)
-    dst_dir = _sink_aligned(dst_dir)
+    # ★ 相对路径必须按「项目根」解析，不能按引擎的 cwd。
+    #
+    #   实测踩到的坑：dst 填 `workspace\data_dst\aligned`（相对路径），
+    #   引擎的 cwd 是 app\engine，于是 Path(...).resolve() 变成
+    #   app\engine\workspace\data_dst\aligned —— 那个目录存在但是空的
+    #   （某次误建留下的），扫描到 0 个文件，initialized=False，
+    #   报「生成器未就绪 / 请检查 dst 人脸集路径」。而 src 填的是绝对路径就没事。
+    #
+    #   以 WORKSPACE 的父目录（= 仓库根）为基准解析，注意 WORKSPACE 是
+    #   <root>\workspace，所以 root = WORKSPACE.parent。
+    def _abs_from_root(p):
+        if not p:
+            return p
+        try:
+            from pathlib import Path as _P
+            q = _P(p)
+            if q.is_absolute():
+                return str(q)
+            root = WORKSPACE.parent
+            return str((root / q).resolve())
+        except Exception:                                      # noqa: BLE001
+            return p
+    src_dir = _sink_aligned(_abs_from_root(src_dir))
+    dst_dir = _sink_aligned(_abs_from_root(dst_dir))
+    # _sink_aligned 返回的是 str；再确认一次相对路径没被它变回去
+    src_dir = _abs_from_root(src_dir)
+    dst_dir = _abs_from_root(dst_dir)
 
     # 预训练集：以前这里**从来不给引擎传** --pretraining-data-dir，
     # 所以参数页里填的「预训练集」形同虚设（引擎只会退回到 dst）。
