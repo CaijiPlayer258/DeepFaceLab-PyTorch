@@ -9,6 +9,8 @@ import warnings
 
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
+import os
+
 import numpy as np
 import torch
 
@@ -75,6 +77,22 @@ class nn:
             torch.backends.cudnn.deterministic = False
         except Exception:
             pass
+
+        # ★ matmul 的 TF32 默认是**关**的（PyTorch 1.12+ 的默认），而 cudnn 的
+        #   TF32 默认是开的 —— 这两件事不一致，导致卷积走了 TF32、矩阵乘没走。
+        #   SAEHD/LIAE 的 inter 里有 nn.Dense（DeepFakeArchi.py:156-157 的
+        #   dense1/dense2，ae_ch=512 那种大矩阵），它们走的是 matmul 而不是 conv，
+        #   所以一直跑在全精度 fp32 上。
+        #   本机实测：4096x4096 matmul，allow_tf32=True 7.56ms / False 13.86ms，
+        #   差 1.83 倍。TF32 用 10 位尾数（fp32 是 23 位），对训练收敛的影响
+        #   远小于它带来的收益（NVIDIA 官方推荐训练开 TF32）。
+        #   想关的话设环境变量 DFL_NO_MATMUL_TF32=1。
+        if torch.cuda.is_available() and not os.environ.get("DFL_NO_MATMUL_TF32"):
+            try:
+                torch.backends.cuda.matmul.allow_tf32 = True
+                torch.set_float32_matmul_precision("high")
+            except Exception:
+                pass
 
         if floatx == "float32":
             nn.set_floatx(torch.float32)
