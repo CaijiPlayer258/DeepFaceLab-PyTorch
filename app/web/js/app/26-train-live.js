@@ -460,15 +460,30 @@
         /* 引擎的常驻提示（[notice]，例如预训练结束重置了 inter）：
            复用模块加载横幅那套 .alert.loadbanner（这里挂 info 蓝色变体），
            状态型 —— 训练还在跑就一直挂着，点 × 只在本次挂载内收起。 */
+        /* ★ 卡住（d.stalled）也要升成 Alert。
+           以前只在图表下方那行小字里说「加载模型…已等 27s · 请检查 dst 人脸集路径」，
+           字号和颜色跟普通状态没区别，用户看不见 —— 而这条恰恰是需要人去改配置的。
+           现在走同一个 Alert 容器：有 notice 优先显示 notice，没有且卡住了就显示
+           卡住的原因。两者都是「需要用户知道」的事，不该埋在状态条里。 */
         var nEl = document.getElementById("trainNotice");
         if (nEl) {
-          var nTxt = d && d.notice ? String(d.notice) : "";
+          var nTxt = "";
+          var nCls = "info";
+          if (d && d.notice) {
+            nTxt = String(d.notice);
+          } else if (d && d.stalled) {
+            nTxt = String(d.stall_hint || "引擎卡在初始化，一条迭代都没出来");
+            nCls = "warn";
+          }
           if (!nTxt) {
             nEl.classList.add("hide");
             nEl.hidden = true;
-          } else if (!window.__trainNoticeDismissed) {
+          } else if (!window.__trainNoticeDismissed || nCls === "warn") {
             var nBody = document.getElementById("trainNoticeBody");
             if (nBody) nBody.textContent = nTxt;
+            /* 卡住是「错误级」，不能像 notice 那样允许点 × 永久收起 ——
+               否则用户随手关掉就再也不提示了。 */
+            nEl.className = "alert loadbanner " + nCls;
             nEl.classList.remove("hide");
             nEl.hidden = false;
           }

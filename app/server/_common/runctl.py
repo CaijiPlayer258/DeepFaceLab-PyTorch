@@ -394,6 +394,28 @@ def _train_worker(name: str, cpu_only: bool):
     if not dst_dir:
         dst_dir = str(WORKSPACE / "data_dst" / "aligned") if (WORKSPACE / "data_dst" / "aligned").is_dir() else str(WORKSPACE / "data_dst")
 
+    # ★ 兜底：路径非空但指向 data_src / data_dst 这种**父目录**时，自动下沉到 aligned。
+    #   老模型的 dat 里存的就是 `workspace\data_dst\`（前端默认值曾经这么写），
+    #   引擎要的是对齐脸，指到父目录就一张都找不到，表现是「加载模型…已等 27s ·
+    #   请检查 dst 人脸集路径」。只改前端默认值救不了已存在的模型，所以这里补一道。
+    def _sink_aligned(p):
+        try:
+            from pathlib import Path as _P
+            q = _P(p)
+            if not q.is_dir():
+                return p
+            # 已经在 aligned 里（或本身就叫 aligned）就别再套一层
+            if q.name.lower() == "aligned":
+                return p
+            sub = q / "aligned"
+            if sub.is_dir():
+                return str(sub)
+        except Exception:                                      # noqa: BLE001
+            pass
+        return p
+    src_dir = _sink_aligned(src_dir)
+    dst_dir = _sink_aligned(dst_dir)
+
     # 预训练集：以前这里**从来不给引擎传** --pretraining-data-dir，
     # 所以参数页里填的「预训练集」形同虚设（引擎只会退回到 dst）。
     # 现在：dat 里 pretrain=True 且路径非空 → 传下去；空着 → 不传，

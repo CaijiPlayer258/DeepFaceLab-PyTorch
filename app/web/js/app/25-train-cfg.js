@@ -5,8 +5,11 @@
       ["e_dims", "e_dims"], ["ae_dims", "ae_dims"], ["d_dims", "d_dims"], ["d_mask_dims", "d_mask_dims"]
     ]},
     { t: "数据集参数", rows: [
-      { k: "src", l: "src 人脸集", t: "path", v: "workspace\\data_src\\" },
-      { k: "dst", l: "dst 人脸集", t: "path", v: "workspace\\data_dst\\" },
+      /* 默认值必须指到 aligned 子目录：引擎要的是对齐脸（DFLJPG），不是原始帧。
+         以前写的是父目录，而后端只在「路径为空」时才补 aligned —— 非空就直接用，
+         于是新建模型默认就是坏的，报「请检查 dst 人脸集路径」。 */
+      { k: "src", l: "src 人脸集", t: "path", v: "workspace\\data_src\\aligned" },
+      { k: "dst", l: "dst 人脸集", t: "path", v: "workspace\\data_dst\\aligned" },
       { k: "face_type", l: "人脸类型", t: "sel", ro: true, o: ["whole_face", "full_face", "half_face", "midfull_face", "head"], v: "whole_face",
         d: "新建模型时按这一项确定，建完就固定在模型里" }
     ]},

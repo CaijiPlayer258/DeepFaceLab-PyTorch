@@ -405,17 +405,30 @@ def train_status():
         # 以前界面就停在「加载模型…已等 17m43s」，用户以为在加载，其实是死了。
         stalled = False
         stall_hint = None
-        if j["running"] and not j.get("iter_seen") and elapsed >= 120:
-            stalled = True
+        if j["running"] and not j.get("iter_seen"):
             tail = "\n".join((j.get("log") or [])[-25:])
-            if "out of memory" in tail.lower() or "cublas_status_alloc_failed" in tail.lower():
-                stall_hint = "卡在加载：显存不足（见下面的 CUDA 提示）"
+            _low = tail.lower()
+            # ★ 分两档判定：
+            #   · **可以立刻确定**的问题（找不到对齐脸 / 没有训练数据 / 显存不足 /
+            #     引擎抛异常）—— 引擎日志里已经写明了，不用再等 2 分钟。
+            #     以前一律等 120 秒，于是用户盯着「加载模型…已等 27s」，
+            #     而日志里早就写着「请检查 dst 人脸集路径」，只是没升上来。
+            #   · **说不出理由的卡住** —— 才等满 120 秒。
+            _known = None
+            if "请检查 dst" in tail or "请检查 src" in tail:
+                _known = "找不到对齐脸：" + tail.split("请检查")[-1].strip().split("\n")[0][:70]
+            elif "no training data" in _low or "训练数据是空的" in tail:
+                _known = "训练数据是空的：src / dst 里没有当前分辨率的对齐脸"
+            elif "out of memory" in _low or "cublas_status_alloc_failed" in _low:
+                _known = "显存不足（见下面的 CUDA 提示）"
             elif "Traceback" in tail or "Error:" in tail:
-                stall_hint = "卡在加载：引擎抛了异常但没有退出（日志里有 Traceback）"
-            elif "No training data" in tail:
-                stall_hint = "卡在加载：训练数据是空的"
-            else:
-                stall_hint = "卡在加载：2 分钟没有一条迭代，引擎多半死在初始化（看日志尾巴）"
+                _known = "引擎抛了异常但没有退出（日志里有 Traceback）"
+            if _known:
+                stalled = True
+                stall_hint = _known
+            elif elapsed >= 120:
+                stalled = True
+                stall_hint = "2 分钟没有一条迭代，引擎多半死在初始化（看日志尾巴）"
         return {"running": j["running"], "name": j["name"],
                 "iter": it, "ok": j["ok"],
                 "stalled": stalled, "stall_hint": stall_hint,
