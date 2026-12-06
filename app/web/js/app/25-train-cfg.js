@@ -22,9 +22,15 @@
         d: "fp32 最稳最慢 · bf16 几乎不溢出 · fp16 快但有下溢要靠缩放 · fp8 更快但需逐张量缩放" },
       { k: "nan_guard", l: "NaN 保护", t: "sw", v: 0,
         d: "每步扫一遍梯度，命中非有限就丢弃该步。约 4% 开销；fp16/fp8 自动开启" },
-      { k: "gradient_checkpointing", l: "梯度检查点", t: "sw", v: 0, d: "省显存，略慢" },
+      { k: "opt_m_bf16", l: "优化器一阶矩 BF16", t: "sw", v: 0,
+        d: "Adam 的 m 用 BF16 存，省约 1/4 优化器显存（3.8 亿参数省 0.76 GB）。" +
+          "v 始终 FP32 —— 实测 v 降到 fp16 会因下溢直接跑飞。速度无变化，只在显存吃紧时有用。" },
+      { k: "gradient_checkpointing", l: "梯度检查点", t: "sw", v: 0, d: "省显存，略慢（实测慢 2.4 倍，慎用）" },
       { k: "clipgrad", l: "梯度裁剪", t: "sw", v: 1, d: "防止梯度爆炸" },
-      { k: "models_opt_on_gpu", l: "优化器放显存", t: "sw", v: 1, d: "关掉可省显存" },
+      { k: "models_opt_on_gpu", l: "优化器放显存", t: "sw", v: 1,
+        d: "关掉可省显存，但每步要来回搬 m/v（实测慢 24%）" },
+      { k: "channels_last", l: "NHWC 访存", t: "sw", v: 0,
+        d: "卷积用 channels_last 布局。单层快 1.5 倍，但整模型端到端测不出差别，默认关" },
       { k: "use_fast_generator", l: "快速生成器", t: "sw", v: 0 },
       { k: "write_preview_history", l: "写入预览历史", t: "sw", v: 0, d: "预览图存到 _history" },
       { k: "pretrain", l: "预训练", t: "sw", v: 0, d: "只练通用特征" },
@@ -34,8 +40,6 @@
       { k: "max_backups", l: "最大备份数", t: "num", v: "3" },
       /* 下面三项引擎一直在读、也一直写在 dat 里，但参数页以前没有对应控件 ——
          用户只能直接改 dat 才能动它们，改前的摘要也不显示，等于隐形参数。 */
-      { k: "nan_guard", l: "NaN 梯度保护", t: "sw", v: 0,
-        d: "每步扫一遍梯度，出现 NaN 就跳过这一步（约慢 4%）" },
       { k: "write_train_log", l: "训练日志 CSV", t: "sw", v: 0,
         d: "在模型目录写 <模型名>_train_log.csv" },
       { k: "eager_mode", l: "即时模式(XLA)", t: "sw", v: 0,
