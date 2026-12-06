@@ -91,6 +91,7 @@ except ImportError:
     _XLA_AVAILABLE = False
 
 from core.interact import interact as io
+from core import precision
 from core.leras import nn
 from core.leras import module_loader
 from core.leras.archis.archi_parse import parse_archi_string, build_archi_classes, archi_is_lite
@@ -667,6 +668,16 @@ class SAEHDModel(ModelBase):
                 help_message='在支持 BF16 的 GPU（Ampere+）上可节省显存并加速训练。权重仍为 FP32。',
             )
 
+        # ★ 精度档位：fp32 / bf16 / fp16 / fp8（见 core/precision.py）。
+        #   隐藏选项（不弹交互），老模型没有这个键就从 use_bf16 迁移过来：
+        #     use_bf16=True  -> bf16
+        #     use_bf16=False -> fp32
+        #   这样 4.1 之前建的模型行为完全不变。
+        _saved_prec = self.options.get('precision', None)
+        if _saved_prec is None:
+            _saved_prec = 'bf16' if bool(self.options.get('use_bf16', True)) else 'fp32'
+        self.options['precision'] = precision.normalize(_saved_prec)
+
         # --- eager_mode (XLA compilation, 隐藏选项仅限开发者手动启用) ---
         self.options['eager_mode'] = self.load_or_def_option('eager_mode', False)
 
@@ -826,7 +837,18 @@ class SAEHDModel(ModelBase):
         self.mouth_scale = float(self.options.get('mouth_scale', 1.0) or 1.0)
         self.masked_training = bool(self.options['masked_training'])
         self.blur_out_mask = bool(self.options['blur_out_mask'])
-        self.use_bf16 = bool(self.load_or_def_option('use_bf16', True))  # None（旧模型未存）时回退 True，避免误用 FP32
+        # 精度：一个字符串管四种档位。use_bf16 保留成派生属性，
+        # 因为 archi 构建和几处历史代码还在读它。
+        self.precision = precision.normalize(self.options.get('precision', None)
+                                            or ('bf16' if bool(self.load_or_def_option('use_bf16', True))
+                                                else 'fp32'))
+        self.use_bf16 = (self.precision == 'bf16')
+        self.use_fp16 = (self.precision == 'fp16')
+        self.use_fp8 = (self.precision == 'fp8')
+        # 精度状态机：scaler / NaN 计数 / 自动降级都在这里面
+        self._prec = precision.PrecisionKeeper(
+            self.precision, enabled=bool(self.is_training),
+            nan_guard=bool(self.options.get('nan_guard', False)), name='SAEHD')
 
         # 统一走 parse_archi_string：它支持第三段 DFLite 修饰符（df-udt-l / -l5 / -l3 / -lx ...），
         # 两段式旧写法（df-ud）行为不变。
@@ -2269,6 +2291,55 @@ class SAEHDModel(ModelBase):
                     continue
             return True
 
+    # ---------------- 精度辅助 ----------------
+
+    @staticmethod
+    def _opt_params(opt):
+        """优化器管的参数列表。精度检查只扫这一批，不去扫整个模块。"""
+        out = []
+        try:
+            for g in (opt.param_groups or []):
+                out.extend(list(g.get("params") or []))
+        except Exception:                                      # noqa: BLE001
+            return []
+        return out
+
+    def _src_dst_params(self):
+        return self._opt_params(self.src_dst_opt)
+
+    def _d_code_params(self):
+        return self._opt_params(getattr(self, "D_code_opt", None))
+
+    def _d_src_dst_params(self):
+        return self._opt_params(getattr(self, "D_src_dst_opt", None))
+
+    def _maybe_degrade(self):
+        """连续非有限步数超阈值就降一级精度，并说清为什么。
+
+        只在训练期生效：导出/推理时降级没有意义，也不该改状态。
+        """
+        prec = getattr(self, "_prec", None)
+        if prec is None or not prec.should_degrade():
+            return
+        old = prec.precision
+        if not prec.degrade():
+            io.log_info("[精度] %s 下连续 %d 步出现非有限值，已经是最低档 FP32；"
+                        "建议降低 lr 或开启 lr_warmup_steps。" % (old, prec.nan_streak or 0))
+            return
+        # 降级后同步派生属性，archi/日志里读到的才是新值
+        self.precision = prec.precision
+        self.use_bf16 = (prec.precision == "bf16")
+        self.use_fp16 = (prec.precision == "fp16")
+        self.use_fp8 = (prec.precision == "fp8")
+        msg = ("[精度] %s 下连续 %d 步出现非有限值 -> 自动降级到 %s。\n"
+               "       常见原因：lr 太大、数据里有全黑/全白的脸、fp16 梯度下溢。"
+               "降级后训练会继续，不用手动重启。" % (old, prec.nan_streak, prec.precision))
+        io.log_info(msg)
+
+    def precision_stats(self):
+        """给 WebUI / 日志用。"""
+        prec = getattr(self, "_prec", None)
+        return prec.stats() if prec is not None else {"precision": getattr(self, "precision", "?")}
     def _opt_step_with_nan_guard(self, opt, name):
         """step() 之前验一遍梯度：非有限就整步作废。返回 True 表示这一步被跳过。
 
@@ -2345,7 +2416,8 @@ class SAEHDModel(ModelBase):
         _need_swap = (not _src_only) and (_face_style_on or _bg_style_on or (self._id_power() > 0.0 and _ID_LOSS_SWAP))
         _need_swap_ng = (not _src_only) and _face_style_on
 
-        with torch.cuda.amp.autocast(dtype=torch.bfloat16, enabled=self.use_bf16):
+        with torch.cuda.amp.autocast(dtype=self._prec.autocast_dtype,
+                            enabled=self._prec.autocast_dtype is not None):
             if _src_only:
                 fw = self._forward_df_src_only(warped_src)
             else:
@@ -2456,19 +2528,31 @@ class SAEHDModel(ModelBase):
         except Exception:
             pass
         self.src_dst_opt.zero_grad()
-        G_loss.backward()
-        self._opt_step_with_nan_guard(self.src_dst_opt, 'src_dst_opt')
+        # ★ 精度状态机接管：先查 loss 是否有限，fp16 走 scaler，
+        #   然后 unscale + 梯度检查 + step。见 core/precision.py。
+        self._prec.name = 'G'
+        if self._prec.scale_backward(G_loss):
+            _g_ok = self._prec.step(self.src_dst_opt, params=self._src_dst_params())
+            self._prec.update()
+            if not _g_ok:
+                self._maybe_degrade()
 
         # Update discriminators
         if D_code_loss is not None:
             self.D_code_opt.zero_grad()
-            D_code_loss.backward()
-            self._opt_step_with_nan_guard(self.D_code_opt, 'D_code_opt')
+            self._prec.name = 'D_code'
+            if self._prec.scale_backward(D_code_loss):
+                if not self._prec.step(self.D_code_opt, params=self._d_code_params()):
+                    self._maybe_degrade()
+                self._prec.update()
 
         if D_gan_loss is not None:
             self.D_src_dst_opt.zero_grad()
-            D_gan_loss.backward()
-            self._opt_step_with_nan_guard(self.D_src_dst_opt, 'D_src_dst_opt')
+            self._prec.name = 'D_gan'
+            if self._prec.scale_backward(D_gan_loss):
+                if not self._prec.step(self.D_src_dst_opt, params=self._d_src_dst_params()):
+                    self._maybe_degrade()
+                self._prec.update()
 
         # save per-sample vectors for WebUI preview (before mean reduction)
         self._last_src_loss_per_sample = src_loss_vec.detach().cpu()
@@ -2662,7 +2746,8 @@ class SAEHDModel(ModelBase):
                 else:
                     fw = self._forward_liae(in_src, in_dst, True, False)
             else:
-                with torch.cuda.amp.autocast(dtype=torch.bfloat16, enabled=self.use_bf16):
+                with torch.cuda.amp.autocast(dtype=self._prec.autocast_dtype,
+                            enabled=self._prec.autocast_dtype is not None):
                     if 'df' in self.archi_type:
                         fw = self._forward_df(in_src, in_dst, True, False)
                     else:
