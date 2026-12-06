@@ -739,6 +739,16 @@
           <div class="alft" id="runAlertAct"></div>
         </div>
 
+        <!-- 引擎常驻提示（[notice]）和「卡在加载」都走这一条。
+             位置在 runbar 之上：这是需要用户去改配置的错误，必须摆在他第一眼看得到的地方，
+             以前放在图表卡片内部（chartbox 下面），被 loss 曲线和状态条夹在中间，
+             用户根本找不到。 -->
+        <div class="alert info loadbanner hide" id="trainNotice" hidden aria-live="polite">
+          <div class="alhd"><svg class="ic lbico" aria-hidden="true"><use href="#i-info"/></svg><b id="trainNoticeTitle">训练提示</b>
+            <button class="alx" id="trainNoticeX" type="button" title="收起">×</button></div>
+          <div class="albd" id="trainNoticeBody"></div>
+        </div>
+
         <div class="runbar">
           <span><b id="runIter">0</b> / <span id="runTarget">不限</span> iter</span>
           <span class="dot">·</span><span id="runSpeed">1.82 it/s</span>
@@ -754,13 +764,6 @@
               <i class="dot"></i>
               <b id="runStatText">连接中…</b>
               <span id="runStatSub"></span>
-            </div>
-            <!-- 引擎常驻提示（[notice]）：复用模块加载横幅那一套 .alert.loadbanner，
-                 只换成 info 色调。状态型提示 —— 训练还在跑就一直挂着，可以点 × 收起。 -->
-            <div class="alert info loadbanner hide" id="trainNotice" hidden aria-live="polite">
-              <div class="alhd"><svg class="ic lbico" aria-hidden="true"><use href="#i-info"/></svg><b id="trainNoticeTitle">训练提示</b>
-                <button class="alx" id="trainNoticeX" type="button" title="收起">×</button></div>
-              <div class="albd" id="trainNoticeBody"></div>
             </div>
             <div class="chartfoot">
               <span><i class="sw-src"></i>src <b id="runLossSrc">—</b></span>

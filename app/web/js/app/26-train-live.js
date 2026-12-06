@@ -471,7 +471,9 @@
           if (d.stalled) {
             act = "卡在加载";
             cls = "warn";
-            sub = d.stall_hint || "引擎没有吐出任何迭代，多半死在初始化";
+            /* 具体原因已经在上方 Alert 里说了，这里不再复述 —— 截图上一模一样两行字，
+               用户第一反应是「重复了」而不是「出问题了」。状态条只留一句指路。 */
+            sub = "原因见上方提示";
           } else {
             act = "加载模型…";
             sub = [d.elapsed_s ? ("已等 " + _hms(d.elapsed_s)) : "", hint].filter(Boolean).join(" · ");
@@ -502,6 +504,9 @@
           } else if (!window.__trainNoticeDismissed || nCls === "warn") {
             var nBody = document.getElementById("trainNoticeBody");
             if (nBody) nBody.textContent = nTxt;
+            /* 标题跟着场景变：卡住时是「卡在加载」，不是泛泛的「训练提示」 */
+            var nTtl = document.getElementById("trainNoticeTitle");
+            if (nTtl) nTtl.textContent = (nCls === "warn") ? "卡在加载" : "训练提示";
             /* 卡住是「错误级」，不能像 notice 那样允许点 × 永久收起 ——
                否则用户随手关掉就再也不提示了。 */
             nEl.className = "alert loadbanner " + nCls;
