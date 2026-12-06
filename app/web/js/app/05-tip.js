@@ -70,6 +70,10 @@
   function show(el) {
     var text = el.getAttribute("data-tip") || "";
     if (!text) return;
+    /* 已经有元素被钉住时，只有同样带 pin 的元素能顶替它。
+       否则鼠标从「钉住的 ⚠」滑到旁边任何带 data-tip 的控件，
+       钉住的那段说明就被顶掉了 —— 而它的下载进度还在后台跑着。 */
+    if (cur && cur !== el && isPinned(cur) && !isPinned(el)) return;
     var t = ensure();
     if (t.textContent !== text) {
       t.textContent = text;
@@ -170,9 +174,12 @@
     if (cur && follow) place();
   }, { passive: true });
 
-  document.addEventListener("mousedown", hide, true);
-  window.addEventListener("scroll", hide, true);
-  window.addEventListener("resize", hide);
+  /* ★ 必须包一层。直接把 hide 当处理器绑上去的话，事件对象会落到第一个形参
+     force 上（对象是 truthy），于是每次点击/滚动都走了 force=true 那条路，
+     把「钉住的提示」一并收掉 —— 这正是「点了就消失」的第二层原因。 */
+  document.addEventListener("mousedown", function () { hide(); }, true);
+  window.addEventListener("scroll", function () { hide(); }, true);
+  window.addEventListener("resize", function () { hide(); });
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot);
