@@ -120,15 +120,36 @@
     var decM = 2 * (123.9 * Math.pow(Math.max(dD, 16) / 128, 2)
                     + 8.63 * Math.pow(Math.max(dmD, 8) / 32, 1.5));
     var paramsM = interM + encM + decM;
-    // 每个参数占的字节：权重 4 + 梯度 4 + 优化器状态（AdaBelief/Adam 8，Lion 4）
+    /* 每个参数占的字节 = 权重 + 梯度 + 优化器状态。**三者都跟精度有关**，
+       原来的公式写死 4+4+optB，完全没读 precision —— 于是 fp16/fp8 也按 fp32 估，
+       512 的模型在 fp16 下估出 14 GB「放不下」，实际只有 7 GB 出头。
+
+       dtype 推断：新配置有 precision 字符串；老模型只有 use_bf16 布尔，迁移过来。 */
+    var prec = String(o.precision || "").toLowerCase();
+    if (!prec) prec = o.use_bf16 ? "bf16" : "fp32";
+    // 权重：fp32=4 / bf16,fp16=2 / fp8=1
+    var wBytes = (prec === "fp8") ? 1 : ((prec === "bf16" || prec === "fp16") ? 2 : 4);
+    // 梯度与权重同 dtype（autocast 下反向也是半精度累积，最终落到权重的 dtype 上）
+    var gBytes = wBytes;
+    // 优化器状态：Lion 只有 m；Adam/AdaBelief 有 m+v，其中 v 恒 fp32，m 可 bf16
     var opt = String(o.optimizer || "adabelief").toLowerCase();
-    var optB = (opt === "lion") ? 4 : 8;
-    var perParam = 4 + 4 + optB;
+    var optB;
+    if (opt === "lion") {
+      optB = 4;                                  // 只有 m
+    } else if (o.opt_m_bf16) {
+      optB = 2 + 4;                              // m=bf16, v=fp32
+    } else {
+      optB = 4 + 4;                              // m=fp32, v=fp32
+    }
+    var perParam = wBytes + gBytes + optB;
     // 单解码器支路：dst 解码器不参与前向/反向，梯度与状态只算 src 那半边
     var singleDec = !!(o.pretrain && o.pretrain_single_decoder);
     var fixedGb = paramsM * perParam / 1024 * (singleDec ? 0.72 : 1.0);
+    // 激活值同样受精度影响：autocast 半精度下每个元素占 2 字节而非 4。
+    // 1.0 是 fp32 的标定基准；半精度按 0.55 缩（不是 0.5，因为还有 fp32 的累加缓冲）。
+    var actScale = (wBytes === 4) ? 1.0 : (wBytes === 2 ? 0.55 : 0.45);
     var actGb = 1.0 * Math.pow(R / 512, 2) * Math.max(B, 1)
-                    * Math.sqrt(Math.max(ae, 32) / 512) * (ckpt ? 1.0 : 2.2);
+                    * Math.sqrt(Math.max(ae, 32) / 512) * (ckpt ? 1.0 : 2.2) * actScale;
     var sysGb = 0.9;
     return { total: fixedGb + actGb + sysGb, act: actGb, stat: fixedGb + sysGb };
   }
