@@ -40,7 +40,7 @@ def merge(video, passes, out_path=None, cfg=None, frames=None, log=print,
 
     video = Path(str(video))
     pool = _pool_dir(video)
-    metas = [json.loads(Path(str(p)).read_text(encoding="utf-8")) for p in passes]
+    metas = [json.loads(Path(str(p)).read_text(encoding="utf-8", errors="replace")) for p in passes]
     names = []
     for m in metas:
         for c in (m.get("chunks") or []):

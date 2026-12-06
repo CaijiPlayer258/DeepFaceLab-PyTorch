@@ -322,7 +322,7 @@ def sweep(args):
                   % (i + 1, len(cells), c, (p.stdout or "")[-800:], (p.stderr or "")[-800:]))
             continue
         row = json.loads(line)
-        with open(out, "a", encoding="utf-8") as fh:
+        with open(out, "a", encoding="utf-8", errors="replace") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         print("[sweep] %d/%d %-4s %-5s %-5s b%d%s run %6.2f ms  每张 %5.2f  %5.0f MB"
               % (i + 1, len(cells), c["model"], c["backend"], c["dtype"], c["batch"],

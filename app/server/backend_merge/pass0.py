@@ -166,7 +166,7 @@ def scan(video, detector="tinymog", thresh=0.5, plan_payload=None, models=None,
     d = Path(str(out_dir)) if out_dir else _pool_dir(video)
     d.mkdir(parents=True, exist_ok=True)
     p = d / "index.json"
-    p.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    p.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8", errors="replace")
     log("[pass0] 完成：检测 %d 张 · 待换脸 %d 张 · %.1fs · %s"
         % (out["detected"], out["swap_faces"], out["elapsed_s"], p))
     return out

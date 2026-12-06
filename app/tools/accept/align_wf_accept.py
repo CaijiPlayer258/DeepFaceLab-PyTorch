@@ -413,7 +413,7 @@ def main(argv=None):
                        "cwd": os.getcwd()},
                "results": [{"ok": ok, "name": n, "detail": d} for ok, n, d in RESULTS]}
     (BOX / "result.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2),
-                                    encoding="utf-8")
+                                    encoding="utf-8", errors="replace")
     print("\n汇总：PASS %d · FAIL %d · 用时 %.1fs"
           % (len(RESULTS) - len(fails), len(fails), time.time() - T0))
     print("结果：%s" % (BOX / "result.json"))

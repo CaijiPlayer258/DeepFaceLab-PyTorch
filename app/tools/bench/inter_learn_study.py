@@ -147,7 +147,7 @@ def main():
     print("BICUBIC ", met_b, flush=True)
     cv2.imwrite(str(TMP / ("learned_%d.png" % a.res)), up)
     cv2.imwrite(str(TMP / ("bicubic_ref_%d.png" % a.res)), up_b)
-    (OUT / ("learn_%d.json" % a.res)).write_text(json.dumps(res, indent=2), encoding="utf-8")
+    (OUT / ("learn_%d.json" % a.res)).write_text(json.dumps(res, indent=2), encoding="utf-8", errors="replace")
 
 
 if __name__ == "__main__":

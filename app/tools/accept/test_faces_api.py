@@ -52,7 +52,7 @@ def check(cond, name, detail=""):
 
 
 def read_json(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return json.loads(Path(path).read_text(encoding="utf-8", errors="replace"))
 
 
 def free_port():
@@ -402,7 +402,7 @@ thread.join(10)
 report = {"pass": len(PASS), "fail": len(FAIL), "failures": FAIL,
           "project": str(PROJ), "pass_names": PASS}
 (BASE / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2),
-                                  encoding="utf-8")
+                                  encoding="utf-8", errors="replace")
 print("\nRESULT pass=%d fail=%d" % (len(PASS), len(FAIL)), flush=True)
 if FAIL:
     print("FAILURES:", json.dumps(FAIL, ensure_ascii=False), flush=True)

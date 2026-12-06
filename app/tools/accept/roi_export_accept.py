@@ -539,7 +539,7 @@ def main():
         try:
             (LOGDIR / "summary.json").write_text(
                 json.dumps({k: {kk: vv for kk, vv in v.items()} for k, v in rows.items()},
-                           ensure_ascii=False, indent=1), encoding="utf-8")
+                           ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
             say("明细：%s" % (LOGDIR / "summary.json"))
         except Exception:                                   # noqa: BLE001
             pass

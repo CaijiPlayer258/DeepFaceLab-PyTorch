@@ -17,7 +17,7 @@ def _get_machine_key() -> bytes:
     """Derive a machine-specific encryption key from hardware UUID."""
     try:
         r = subprocess.run('wmic csproduct get uuid', shell=True, timeout=5,
-                           capture_output=True, text=True, encoding="utf-8")
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r.returncode == 0:
             raw = r.stdout.strip().split('\n')[-1].strip()
             if raw:
@@ -53,13 +53,13 @@ def _decrypt(ciphertext: str) -> str:
 def save_cookie(cookie_str: str):
     """Save Bilibili login cookie (encrypted with machine key)."""
     _USER_DIR.mkdir(parents=True, exist_ok=True)
-    COOKIE_PATH.write_text(_encrypt(cookie_str.strip()), encoding='utf-8')
+    COOKIE_PATH.write_text(_encrypt(cookie_str.strip()), encoding='utf-8', errors="replace")
 
 
 def load_cookie() -> str:
     """Load saved cookie, try decryption first, fallback to plaintext."""
     if COOKIE_PATH.exists():
-        raw = COOKIE_PATH.read_text(encoding='utf-8').strip()
+        raw = COOKIE_PATH.read_text(encoding='utf-8', errors="replace").strip()
         return _decrypt(raw)
     return ''
 
@@ -73,14 +73,14 @@ def is_logged_in() -> bool:
 def save_user_info(info: dict):
     """Save user info (uid, name, avatar_url, etc.) as JSON."""
     _USER_DIR.mkdir(parents=True, exist_ok=True)
-    INFO_PATH.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding='utf-8')
+    INFO_PATH.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding='utf-8', errors="replace")
 
 
 def load_user_info() -> dict:
     """Load saved user info, or empty dict."""
     if INFO_PATH.exists():
         try:
-            return json.loads(INFO_PATH.read_text(encoding='utf-8'))
+            return json.loads(INFO_PATH.read_text(encoding='utf-8', errors="replace"))
         except Exception:
             pass
     return {}

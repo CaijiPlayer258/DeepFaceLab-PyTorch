@@ -45,7 +45,7 @@ def run(video, index_path, model_name, dfm_path, chunk_frames=16,
         except Exception:                                     # noqa: BLE001
             pass
     _stage("load")
-    idx = json.loads(Path(str(index_path)).read_text(encoding="utf-8"))
+    idx = json.loads(Path(str(index_path)).read_text(encoding="utf-8", errors="replace"))
     mine = [f for f in (idx.get("faces") or []) if str(f.get("model") or "") == str(model_name)]
     if limit:
         mine = mine[:int(limit)]
@@ -236,7 +236,7 @@ def run(video, index_path, model_name, dfm_path, chunk_frames=16,
             "faces": int(done), "chunks": list(chunks),
             "elapsed_s": round(time.time() - t0, 1)}
     p = d / ("pass_%s.json" % model_name)
-    p.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    p.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8", errors="replace")
     log("[pass:%s] %d 张脸 · %d 个 chunk · %d px · %.1fs · %s"
         % (model_name, done, len(chunks), size, meta["elapsed_s"], p))
     meta["path"] = str(p)

@@ -83,5 +83,5 @@ print("warn:")
 for ln in (s.get("warnings") or []):
     print("   ", ln)
 print("wall %.1fs  merged files %d" % (time.time()-t0, len(list((BOX/'merged').glob('*')))))
-(BOX / "status.json").write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
+(BOX / "status.json").write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
 print("status ->", BOX / "status.json")

@@ -352,5 +352,5 @@ def write_manifest(trash: str | Path, payload: dict) -> str:
     while p.exists():
         p = d / ("_occlusion_move_%s_%d.json" % (time.strftime("%Y%m%d-%H%M%S"), k))
         k += 1
-    p.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    p.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
     return str(p)

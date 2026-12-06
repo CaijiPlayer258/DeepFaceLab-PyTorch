@@ -825,7 +825,7 @@ class MetadataAnalyzer(FacesetBaseProcessor):
         print(report)
         
         if output_file:
-            with open(output_file, 'w', encoding='utf-8') as f:
+            with open(output_file, 'w', encoding='utf-8', errors="replace") as f:
                 f.write(report)
             print(S('ANALYZER_REPORT_SAVED', output_file))
     

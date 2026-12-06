@@ -291,7 +291,7 @@ def main():
                                if k not in ("gpu", "cpu_series")},
                               ensure_ascii=False)[:600])
     Path(a.out).write_text(json.dumps(results, indent=2, ensure_ascii=False),
-                           encoding="utf-8")
+                           encoding="utf-8", errors="replace")
     say("\n[ok]", a.out)
 
 

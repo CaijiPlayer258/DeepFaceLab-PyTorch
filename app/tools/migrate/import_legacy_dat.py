@@ -45,7 +45,7 @@ from core.legacy_dat import (            # noqa: E402
     model_py_for, report_counts, write_dat,
 )
 
-# 被后端/管道调用时统一 UTF-8（后端 Popen 用的是 encoding='utf-8'）；
+# 被后端/管道调用时统一 UTF-8（后端 Popen 用的是 encoding='utf-8', errors="replace"）；
 # 交互式控制台保持原样，免得在 GBK 窗口里反过来花屏。
 try:
     if not sys.stdout.isatty():

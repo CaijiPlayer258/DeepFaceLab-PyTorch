@@ -51,7 +51,7 @@ def candidates():
     txt = ROOT / "engine.txt"
     if txt.exists():
         try:
-            line = txt.read_text(encoding="utf-8").strip().splitlines()[0].strip()
+            line = txt.read_text(encoding="utf-8", errors="replace").strip().splitlines()[0].strip()
             if line:
                 out.append(Path(line))
         except Exception:

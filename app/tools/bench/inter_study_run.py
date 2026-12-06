@@ -154,7 +154,7 @@ def main():
                   % (res, meth, row["psnr"], row["ssim"], row["mae"]), flush=True)
             if meth in ("bilinear", "bicubic"):
                 tiles.append(("%s %d" % (meth, res), (up * 255).astype(np.uint8)))
-    (OUT / "results.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    (OUT / "results.json").write_text(json.dumps(rows, indent=2), encoding="utf-8", errors="replace")
 
     h = w = RES0 // 2
     tiles = [(lab, cv2.resize(im, (w, h))) for lab, im in tiles]

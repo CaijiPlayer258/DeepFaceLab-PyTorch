@@ -1659,7 +1659,7 @@ class TrainingConfigChildPage(SiChildPage):
                                 _json.dumps({'iter': _fc_data.get('iter', 1),
                                              'options': _fc_data.get('options', {})},
                                             ensure_ascii=False, default=str),
-                                encoding='utf-8')
+                                encoding='utf-8', errors="replace")
                         except Exception as _me:
                             print(f"[WARN] 刷新 meta_cache 失败（界面可能显示旧值）: {_me}")
                         print(f"[CONFIG] 已写入 {_fc_dat_path.name}"
@@ -1933,7 +1933,7 @@ class TrainingConfigChildPage(SiChildPage):
                                     _meta['options'][_k] = str(_v)
                         _meta_path = _dat_path.with_suffix('.meta_cache.json')
                         import json
-                        _meta_path.write_text(json.dumps(_meta, ensure_ascii=False), encoding='utf-8')
+                        _meta_path.write_text(json.dumps(_meta, ensure_ascii=False), encoding='utf-8', errors="replace")
                         # 写入成功后立即刷新训练器页面的模型列表
                         if self._trainer_page and hasattr(self._trainer_page, '_rebuild_model_list'):
                             from PyQt5.QtCore import QTimer

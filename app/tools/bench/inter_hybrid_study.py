@@ -72,7 +72,7 @@ def main():
                   flush=True)
             if name == "hybrid_blend":
                 cv2.imwrite(str(TMP / ("%d_%s.png" % (res, name))), up_img)
-    (OUT / "results_hybrid.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    (OUT / "results_hybrid.json").write_text(json.dumps(rows, indent=2), encoding="utf-8", errors="replace")
 
 
 if __name__ == "__main__":

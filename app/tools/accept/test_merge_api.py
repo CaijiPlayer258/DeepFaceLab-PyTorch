@@ -309,7 +309,7 @@ def _build_fixtures():
     # /api/merge/videos 的素材：一个正常文件 + 一个合成产物（后者应被过滤掉）+ 一个非视频
     (ASSETS / "clip_a.mp4").write_bytes(b"\x00" * 2048)
     (ASSETS / "clip_a_merged.mp4").write_bytes(b"\x00" * 4096)
-    (ASSETS / "notes.txt").write_text("not a video", encoding="utf-8")
+    (ASSETS / "notes.txt").write_text("not a video", encoding="utf-8", errors="replace")
 
     # 假的 .dfm：只用来把 /api/merge/export 的校验往后推一层（永远不会被执行）
     (WORK_DIR / "model").mkdir(parents=True, exist_ok=True)

@@ -47,7 +47,7 @@ def _read_model_meta(dat_path):
     meta_path = dat_path.with_suffix('.meta_cache.json')
     if meta_path.exists():
         try:
-            meta = json.loads(meta_path.read_text(encoding='utf-8'))
+            meta = json.loads(meta_path.read_text(encoding='utf-8', errors="replace"))
             opts = meta.get('options')
             if not isinstance(opts, dict):
                 opts = {}
@@ -281,7 +281,7 @@ class TrainerPage(SiPage):
         if p.exists():
             try:
                 import json
-                return json.loads(p.read_text(encoding='utf-8'))
+                return json.loads(p.read_text(encoding='utf-8', errors="replace"))
             except Exception:
                 pass
         return {}
@@ -292,7 +292,7 @@ class TrainerPage(SiPage):
         try:
             data = self._load_webui_settings()
             data[key] = value
-            p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+            p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8', errors="replace")
             # 同步到实例变量
             if key == 'port':
                 self._webui_port = value
@@ -1550,7 +1550,7 @@ class TrainerPage(SiPage):
         try:
             import json as _json
             dat_path.with_suffix('.meta_cache.json').write_text(
-                _json.dumps({'iter': 1, 'options': opts}, ensure_ascii=False), encoding='utf-8')
+                _json.dumps({'iter': 1, 'options': opts}, ensure_ascii=False), encoding='utf-8', errors="replace")
         except Exception as _e:
             print(f"[WARN] 写 meta_cache 失败: {_e}")
         tmp = dat_path.with_suffix('.dat.write_tmp')

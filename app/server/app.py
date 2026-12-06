@@ -236,7 +236,7 @@ def index():
     再配上 no-store，改完刷新就能生效。
     """
     import re as _re
-    html = (WEB / "index.html").read_text(encoding="utf-8")
+    html = (WEB / "index.html").read_text(encoding="utf-8", errors="replace")
 
     # 预览模式（serve.py --preview）：在任何脚本之前把标志打进去。
     # 放到前端脚本里判断已经太晚了 —— 协议门在 41-*.js 里同步执行，
@@ -282,7 +282,7 @@ _APP_JS_DIR = WEB / "js" / "app"
 @app.get("/static/js/app.js", include_in_schema=False)
 def _app_js_bundle():
     parts = sorted(_APP_JS_DIR.glob("*.js"))
-    body = "\n".join(p.read_text(encoding="utf-8") for p in parts)
+    body = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in parts)
     return Response(body, media_type="application/javascript",
                     headers={"Cache-Control": "no-store"})
 
@@ -336,7 +336,7 @@ async def save_settings(payload: dict):
                 cur[k] = int(payload[k])
             except Exception:
                 pass
-    SETTINGS_FILE.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+    SETTINGS_FILE.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8", errors="replace")
     return cur
 
 # 提取器：进度轮询 /api/extract/status（实现见 backend_extract/routes.py）
@@ -386,7 +386,7 @@ def _remote_boot():
     try:
         if not SETTINGS_FILE.is_file():
             return
-        cfg = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        cfg = json.loads(SETTINGS_FILE.read_text(encoding="utf-8", errors="replace"))
         if cfg.get("remote_enabled"):
             _remote_start(int(cfg.get("remote_port") or 8002))
     except Exception:
@@ -428,10 +428,10 @@ def remote_set(body: dict):
     try:
         cfg = {}
         if SETTINGS_FILE.is_file():
-            cfg = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            cfg = json.loads(SETTINGS_FILE.read_text(encoding="utf-8", errors="replace"))
         cfg["remote_enabled"] = enabled
         cfg["remote_port"] = port
-        SETTINGS_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        SETTINGS_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8", errors="replace")
     except Exception:
         pass
 

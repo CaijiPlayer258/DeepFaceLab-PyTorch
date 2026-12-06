@@ -95,7 +95,7 @@ class Saveable():
             if not p.is_file():
                 return None
             try:
-                d = json.loads(p.read_text(encoding='utf-8'))
+                d = json.loads(p.read_text(encoding='utf-8', errors=replace))
             except Exception:                                # noqa: BLE001
                 return None
         saved = d.get('keys') or []

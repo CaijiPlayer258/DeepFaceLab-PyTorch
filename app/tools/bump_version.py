@@ -251,7 +251,7 @@ def main() -> int:
     print("version :", v)
     print("human   :", info["human"])
     if not args.dry_run:
-        VERSION_FILE.write_text(v + "\n", encoding="utf-8")
+        VERSION_FILE.write_text(v + "\n", encoding="utf-8", errors="replace")
         print("written :", VERSION_FILE)
     return 0
 

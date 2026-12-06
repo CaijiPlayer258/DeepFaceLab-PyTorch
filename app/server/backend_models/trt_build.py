@@ -278,7 +278,7 @@ def main():
                     "calib_cache": os.path.abspath(str(args.calib_cache or (str(args.out) + ".calib.cache"))),
                     "engine_mb": round(mb, 1),
                     "built_at": time.strftime("%Y-%m-%d %H:%M:%S")}
-            with open(out + ".calib.json", "w", encoding="utf-8") as f:
+            with open(out + ".calib.json", "w", encoding="utf-8", errors="replace") as f:
                 json.dump(meta, f, ensure_ascii=False, indent=1)
         except Exception:
             pass

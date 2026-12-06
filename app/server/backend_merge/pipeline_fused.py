@@ -2393,7 +2393,7 @@ def _fused_run(cfg: dict) -> dict:
                 _stk = ""
                 try:
                     _stk = str(Path(str(cfg.get("out") or "fused")) ) + ".stacks.txt"
-                    with open(_stk, "w", encoding="utf-8") as _sf:
+                    with open(_stk, "w", encoding="utf-8", errors="replace") as _sf:
                         _fh.dump_traceback(file=_sf, all_threads=True)
                 except Exception as _e2:                       # noqa: BLE001
                     _stk = "（写栈失败：%s）" % str(_e2)[:80]

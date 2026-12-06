@@ -67,7 +67,7 @@ def main():
                   % (res, name, met["psnr"], met["ssim"], met["mae"], st["ncc"], st["hf_ratio"]),
                   flush=True)
             cv2.imwrite(str(TMP / ("%d_%s.png" % (res, name))), img)
-    (OUT / "results_extreme.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    (OUT / "results_extreme.json").write_text(json.dumps(rows, indent=2), encoding="utf-8", errors="replace")
     print("DONE", flush=True)
 
 

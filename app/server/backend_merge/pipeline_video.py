@@ -208,7 +208,7 @@ _VID_LOG_FH = {"fh": None, "path": ""}
 def _vid_open_log(path: Path) -> str:
     """开一份逐帧日志（写不进去就算了，不影响导出）。"""
     try:
-        fh = open(str(path), "w", encoding="utf-8")
+        fh = open(str(path), "w", encoding="utf-8", errors="replace")
     except OSError:
         return ""
     with _VID_LOG_LOCK:

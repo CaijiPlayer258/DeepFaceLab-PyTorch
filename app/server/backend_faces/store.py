@@ -468,7 +468,7 @@ def load_index(project: Path) -> dict:
     if not path.is_file():
         return empty_index()
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     except Exception:
         bak = faces_dir(project) / BACKUP_NAME
         try:

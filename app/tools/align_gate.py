@@ -141,7 +141,7 @@ def scan_dir(d: Path, write_list=True, quiet=False):
             AL.bad_frame_line(h["name"], h) for h in hits)
         if not hits:
             body += "# （本目录没有检出退化帧）\n"
-        (d / "_bad_frames.txt").write_text(body, encoding="utf-8")
+        (d / "_bad_frames.txt").write_text(body, encoding="utf-8", errors="replace")
     dt = time.time() - t0
     if not quiet:
         _say("%-46s 张=%-6d 退化=%-4d (%.2f%%) 无点=%-5d %.1fs"
@@ -239,7 +239,7 @@ def main(argv=None):
     if a.json:
         Path(a.json).write_text(json.dumps({"gate": [gs, gi], "mode": gm,
                                             "results": res}, ensure_ascii=False, indent=1),
-                                encoding="utf-8")
+                                encoding="utf-8", errors="replace")
         _say("[gate] -> %s" % a.json)
     return rc
 

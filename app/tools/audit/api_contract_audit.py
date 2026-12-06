@@ -869,7 +869,7 @@ def main() -> int:
             "backend": {"paths": n_paths, "operations": len(back_ops)},
             "frontend": sorted("%s %s" % (m, p) for m, p in front_ops),
             "A": res["A"], "B": res["B"], "C": res["C"], "D": unresolved,
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        }, ensure_ascii=False, indent=2), encoding="utf-8", errors="replace")
         print("已写：%s" % args.json)
 
     if unresolved:

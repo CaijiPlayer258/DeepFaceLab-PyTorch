@@ -46,7 +46,7 @@ def run_stage(model_dir: Path, model_name: str, src: Path, dst: Path, iters: int
            "--no-preview", "--silent-start", "--force-model-name", model_name]
     print(" ".join(cmd), flush=True)
     log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open("w", encoding="utf-8") as fh:
+    with log.open("w", encoding="utf-8", errors="replace") as fh:
         proc = subprocess.Popen(cmd, cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
         import re
         for line in proc.stdout:

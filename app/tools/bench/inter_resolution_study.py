@@ -148,7 +148,7 @@ def main():
         print("wronggrid 失败：", e, flush=True)
 
     (OUT / "results.json").write_text(json.dumps({"rows": rows, "wronggrid": wrong}, indent=2),
-                                     encoding="utf-8")
+                                     encoding="utf-8", errors="replace")
 
     # 拼接对比图（每格标注）
     h = w = RES0 // 2

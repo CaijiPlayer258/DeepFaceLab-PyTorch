@@ -146,7 +146,7 @@ def make_clip():
                             "testsrc=size=320x240:rate=24:duration=0.5",
                             "-pix_fmt", "yuv420p", str(part_b)], check=True)
             listf.write_text("file '%s'\nfile '%s'\n"
-                             % (part_a.as_posix(), part_b.as_posix()), encoding="utf-8")
+                             % (part_a.as_posix(), part_b.as_posix()), encoding="utf-8", errors="replace")
             subprocess.run([ff, "-y", "-hide_banner", "-loglevel", "error",
                             "-f", "concat", "-safe", "0", "-i", str(listf),
                             "-r", "24", "-pix_fmt", "yuv420p", str(dst)], check=True)
@@ -574,9 +574,9 @@ def main(argv=None):
             if miss:
                 raise SystemExit("--shots-only 缺文件（先跑一次完整验收）：%s"
                                  % "、".join(miss))
-            final = json.loads((BOX / "status-final.json").read_text(encoding="utf-8"))
-            _live = json.loads((BOX / "status-live.json").read_text(encoding="utf-8"))
-            th = json.loads((BOX / "threads.json").read_text(encoding="utf-8"))
+            final = json.loads((BOX / "status-final.json").read_text(encoding="utf-8", errors="replace"))
+            _live = json.loads((BOX / "status-live.json").read_text(encoding="utf-8", errors="replace"))
+            th = json.loads((BOX / "threads.json").read_text(encoding="utf-8", errors="replace"))
             samples = [{"at": 0.0, "running": True, "stages": _live.get("stages") or {}},
                        {"at": 0.1, "running": False, "stages": final.get("stages") or {}}]
             say("--shots-only：复用 %s 里的 status（不跑导出）" % BOX.name)
@@ -606,10 +606,10 @@ def main(argv=None):
             say("采样 %d 拍 · 终态 running=%s ok=%s"
                 % (len(samples), final.get("running"), final.get("ok")))
             (BOX / "status-final.json").write_text(
-                json.dumps(final, ensure_ascii=False, indent=1), encoding="utf-8")
+                json.dumps(final, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
             if samples:
                 (BOX / "status-samples.json").write_text(
-                    json.dumps(samples, ensure_ascii=False, indent=1), encoding="utf-8")
+                    json.dumps(samples, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
 
         check(bool(samples), "A1 status 里出现了 stages（有数据才画得出来）",
               "%d 拍" % len(samples))
@@ -710,7 +710,7 @@ def main(argv=None):
                             "phase": "running", "pct": 45, "video": str(clip),
                             "vid": {"frame_fps": 11.3, "total": 72, "done": 32}})
         (BOX / "status-live.json").write_text(
-            json.dumps(live_status, ensure_ascii=False, indent=1), encoding="utf-8")
+            json.dumps(live_status, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
 
         # 无脸旁路要验两件事：>0 时画线、==0 时不画。中段那拍可能才 0~2 帧，
         # 所以「>0」优先用整单终态的真实计数（那是全片的真值）；两个都是 0 才退回 fixture。
@@ -724,7 +724,7 @@ def main(argv=None):
 
         eff = last_eff()
         if args.shots_only:
-            eff = json.loads((BOX / "eff.json").read_text(encoding="utf-8")) or None
+            eff = json.loads((BOX / "eff.json").read_text(encoding="utf-8", errors="replace")) or None
         check(bool(eff) and all(k in (eff or {}) for k in FIELDS),
               "A14 拿到 [eff] 回显（%d 个字段齐全）" % len(FIELDS),
               "keys=%d · 缺 %s" % (len((eff or {}).keys()),
@@ -732,9 +732,9 @@ def main(argv=None):
         if not args.shots_only:
             # 给 --shots-only 留现场：以后改样式重拍截图，不用再跑一遍导出
             (BOX / "eff.json").write_text(json.dumps(eff or {}, ensure_ascii=False),
-                                          encoding="utf-8")
+                                          encoding="utf-8", errors="replace")
             (BOX / "threads.json").write_text(json.dumps(th or {}, ensure_ascii=False),
-                                              encoding="utf-8")
+                                              encoding="utf-8", errors="replace")
         hints = [{"code": "eff-inferred", "field": "detector", "level": "warn",
                   "text": "detector 由 quality 推出来（界面没给）"}]
 

@@ -75,7 +75,7 @@ STATUS_TEXT = {
 def _machine_key() -> bytes:
     try:
         r = subprocess.run("wmic csproduct get uuid", shell=True, timeout=4,
-                           capture_output=True, text=True, encoding="utf-8")
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r.returncode == 0:
             raw = r.stdout.strip().split("\n")[-1].strip()
             if raw:
@@ -111,13 +111,13 @@ class CookieStore:
             return
         self.dir.mkdir(parents=True, exist_ok=True)
         enc = base64.b64encode(_xor(cookie.strip().encode("utf-8"))).decode()
-        self.cookie_path.write_text(enc, encoding="utf-8")
+        self.cookie_path.write_text(enc, encoding="utf-8", errors="replace")
 
     def load(self) -> str:
         if _core_store is not None:
             return _core_store.load_cookie()
         try:
-            raw = self.cookie_path.read_text(encoding="utf-8").strip()
+            raw = self.cookie_path.read_text(encoding="utf-8", errors="replace").strip()
             return _xor(base64.b64decode(raw)).decode("utf-8", "ignore")
         except Exception:
             return ""
@@ -137,11 +137,11 @@ class CookieStore:
 
     def save_info(self, info: dict):
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8", errors="replace")
 
     def load_info(self) -> dict:
         try:
-            return json.loads(self.info_path.read_text(encoding="utf-8"))
+            return json.loads(self.info_path.read_text(encoding="utf-8", errors="replace"))
         except Exception:
             return {}
 

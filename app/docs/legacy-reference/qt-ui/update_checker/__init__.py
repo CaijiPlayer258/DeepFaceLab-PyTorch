@@ -148,7 +148,7 @@ def _install_git_winget() -> bool:
 def _parse_versions(text: str):
     """解析 version.txt 格式，返回 [(ver, [notes...]), ...]
 
-    version.txt 是 UTF-8 **带 BOM** 的：read_text(encoding='utf-8') 会把 BOM
+    version.txt 是 UTF-8 **带 BOM** 的：read_text(encoding='utf-8', errors="replace") 会把 BOM
     留在首行变成 '\ufeff4.0.8'，_ver_to_tuple 解析失败退化成 (0,)，版本比较
     随之完全失效（本地 4.0.8.1 对着远程 4.0.8 会被误判成「有新版本」）。
     统一在这里剥掉 BOM，所有调用点都不用再操心编码。
@@ -239,7 +239,7 @@ def _get_remote_version() -> str:
 def _get_local_version() -> str:
     """读取本地 version.txt 版本号（首行）"""
     try:
-        sections = _parse_versions(VERSION_FILE.read_text(encoding='utf-8'))
+        sections = _parse_versions(VERSION_FILE.read_text(encoding='utf-8', errors="replace"))
         if sections:
             return sections[0][0]
         return ""

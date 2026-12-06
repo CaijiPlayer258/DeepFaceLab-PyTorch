@@ -242,14 +242,14 @@ def main() -> int:
     if not Path(EDGE).is_file():
         print("找不到无头 Edge：%s —— 浏览器那一半跑不了（后端仍可单独验证）" % EDGE)
         return 1
-    backup = index.read_text(encoding="utf-8")
+    backup = index.read_text(encoding="utf-8", errors="replace")
     if "__probe" in backup:
         print("index.html 里已经有探针，先手动清掉再跑")
         return 1
     if backup.count("</body>") != 1:
         print("index.html 里 </body> 不止一处，探针位置不确定")
         return 1
-    index.write_text(backup.replace("</body>", PROBE), encoding="utf-8")
+    index.write_text(backup.replace("</body>", PROBE), encoding="utf-8", errors="replace")
 
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
@@ -277,7 +277,7 @@ def main() -> int:
         dom = ('<pre id="__report">%s</pre>'
                % text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
     finally:
-        index.write_text(backup, encoding="utf-8")
+        index.write_text(backup, encoding="utf-8", errors="replace")
         proc.terminate()
         time.sleep(0.6)
 
@@ -300,7 +300,7 @@ def main() -> int:
     # 控制台在中文 Windows 上会乱码，另外写一份 UTF-8 的全量清单
     try:
         dump = Path(tempfile.gettempdir()) / "dfl_i18n_audit.txt"
-        dump.write_text("\n".join(rows), encoding="utf-8")
+        dump.write_text("\n".join(rows), encoding="utf-8", errors="replace")
         print("清单已写到 " + str(dump))
     except OSError:
         pass

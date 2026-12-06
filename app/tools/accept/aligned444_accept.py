@@ -194,7 +194,7 @@ sys.path.insert(0, str(REPO / "app" / "engine"))
 import numpy as np
 from DFLIMG import DFLJPG
 
-paths = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+paths = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace"))
 out = []
 for p in paths:
     rec = {"path": p, "load": False, "has_data": False, "shape": None,
@@ -219,9 +219,9 @@ print("@@RESULT@@" + json.dumps(out, ensure_ascii=False))
 def engine_read(paths):
     """→ [{path, load, has_data, shape, landmarks, err}]；引擎 python 跑子进程。"""
     helper = BOX / "_engine_check.py"
-    helper.write_text(ENGINE_HELPER, encoding="utf-8")
+    helper.write_text(ENGINE_HELPER, encoding="utf-8", errors="replace")
     lst = BOX / "_engine_paths.json"
-    lst.write_text(json.dumps([str(p) for p in paths], ensure_ascii=False), encoding="utf-8")
+    lst.write_text(json.dumps([str(p) for p in paths], ensure_ascii=False), encoding="utf-8", errors="replace")
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
     r = subprocess.run([str(ENGINE_PY), str(helper), str(REPO), str(lst)],
@@ -356,7 +356,7 @@ def case_a_legacy():
     shutil.rmtree(str(d), ignore_errors=True)
     d.mkdir(parents=True, exist_ok=True)
     helper = BOX / "_legacy_probe.py"
-    helper.write_text(LEGACY_PROBE, encoding="utf-8")
+    helper.write_text(LEGACY_PROBE, encoding="utf-8", errors="replace")
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
     r = subprocess.run([str(PY), str(helper), str(APP), str(d)],

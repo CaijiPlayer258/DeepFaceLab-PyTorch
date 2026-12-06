@@ -323,12 +323,12 @@ def step_groups():
           "dfms=%s" % names if not ok else str(d.get("project") or LIB))
     idx_path = LIB / "_faces" / "index.json"
     if idx_path.is_file():
-        raw = json.loads(idx_path.read_text(encoding="utf-8"))
+        raw = json.loads(idx_path.read_text(encoding="utf-8", errors="replace"))
         rename = {GROUP_A["dfm"]: GROUP_A["name"], GROUP_B["dfm"]: GROUP_B["name"]}
         for g in raw.get("groups") or []:
             if g.get("dfm") in rename:
                 g["name"] = rename[g["dfm"]]
-        idx_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        idx_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8", errors="replace")
     d = fetch_library()
     groups = d.get("groups") or []
     by_name = {g["name"]: g for g in groups}

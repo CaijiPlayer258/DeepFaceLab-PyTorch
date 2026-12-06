@@ -56,7 +56,7 @@ def main():
                   % (lam, tag, met["psnr"], met["ssim"], met["mae"], st["ncc"]), flush=True)
             if tag == "blend":
                 cv2.imwrite(str(TMP / ("%d_lam%g_blend.png" % (RES, lam))), img)
-    (OUT / "results_lambda288.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    (OUT / "results_lambda288.json").write_text(json.dumps(rows, indent=2), encoding="utf-8", errors="replace")
 
 
 if __name__ == "__main__":

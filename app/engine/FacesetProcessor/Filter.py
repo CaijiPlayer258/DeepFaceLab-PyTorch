@@ -1481,7 +1481,7 @@ class FaceIDFilter(FacesetBaseProcessor):
         # batch 文件 + 超时保护（10 分钟内必须完成全部移动）
         import subprocess as _sp
         _bat = output_path / '_merge_temp.bat'
-        with open(_bat, 'w', encoding='utf-8') as _f:
+        with open(_bat, 'w', encoding='utf-8', errors="replace") as _f:
             for _src in all_files:
                 _f.write(f'move /y "{_src}" "{output_path / _src.name}"\n')
         print(f"  批处理文件已生成，正在执行（{len(all_files)} 个文件）...")

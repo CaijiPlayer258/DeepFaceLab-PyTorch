@@ -155,7 +155,7 @@ def _read_params_cache(dat_path: Path):
 def _read_preview_json(dat_path: Path):
     """读 4.0 训练时写的 <model>_preview.json（loss 尾巴 + iter）。"""
     try:
-        return json.loads(Path(str(dat_path)[: -len("_data.dat")] + "_preview.json").read_text(encoding="utf-8"))
+        return json.loads(Path(str(dat_path)[: -len("_data.dat")] + "_preview.json").read_text(encoding="utf-8", errors="replace"))
     except Exception:
         return None
 
@@ -284,7 +284,7 @@ def _model_entry(dat_path: Path) -> dict:
 
     cached = None
     try:
-        cached = json.loads(cache_json.read_text(encoding="utf-8"))
+        cached = json.loads(cache_json.read_text(encoding="utf-8", errors="replace"))
     except Exception:
         cached = None
     if (cached and cached.get("ver") == _ENTRY_VER
@@ -340,7 +340,7 @@ def _model_entry(dat_path: Path) -> dict:
         payload = dict(entry)
         payload["mtime"] = mtime
         payload["ver"] = _ENTRY_VER
-        cache_json.write_text(json.dumps(payload), encoding="utf-8")
+        cache_json.write_text(json.dumps(payload), encoding="utf-8", errors="replace")
     except Exception:
         pass
 
@@ -349,7 +349,7 @@ def _model_entry(dat_path: Path) -> dict:
 def _training_pid():
     lock = MODEL_DIR / ".train.lock"
     try:
-        return int(lock.read_text(encoding="utf-8").strip())
+        return int(lock.read_text(encoding="utf-8", errors="replace").strip())
     except Exception:
         return 0
 # ============================================================
@@ -365,7 +365,7 @@ def _gpu_list():
     try:
         out = _sp.run([exe, "--query-gpu=index,name,memory.total,memory.free",
                        "--format=csv,noheader,nounits"],
-                      capture_output=True, text=True, encoding="utf-8", timeout=8,
+                      capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8,
                       creationflags=_NO_WINDOW).stdout
     except Exception:
         return []

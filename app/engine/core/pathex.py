@@ -31,7 +31,7 @@ def batch_move_files(move_list, work_dir=None):
         work_dir = Path(work_dir)
     bat = work_dir / '_move_temp.bat'
     try:
-        with open(bat, 'w', encoding='utf-8') as f:
+        with open(bat, 'w', encoding='utf-8', errors="replace") as f:
             for src, dst in move_list:
                 f.write(f'move /y "{src}" "{dst}"\n')
         r = subprocess.run([str(bat)], stdout=subprocess.DEVNULL,

@@ -56,7 +56,7 @@ def main():
                          mae=float(met["mae"]), ncc=float(st["ncc"])))
         print("%-4d blend(d1=pinv,d2=lanczos) psnr=%5.2f ssim=%.4f mae=%5.2f ncc=%.4f"
               % (res, met["psnr"], met["ssim"], met["mae"], st["ncc"]), flush=True)
-    (OUT / "results_blend_final.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    (OUT / "results_blend_final.json").write_text(json.dumps(rows, indent=2), encoding="utf-8", errors="replace")
 
 
 if __name__ == "__main__":

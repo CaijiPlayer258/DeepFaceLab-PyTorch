@@ -35,7 +35,7 @@ _WEBUI_JSON = Path(__file__).parent.parent.parent.parent / "workspace" / "webui_
 def _load_webui_settings():
     if _WEBUI_JSON.exists():
         try:
-            return json.loads(_WEBUI_JSON.read_text(encoding='utf-8'))
+            return json.loads(_WEBUI_JSON.read_text(encoding='utf-8', errors="replace"))
         except Exception:
             pass
     return {}
@@ -44,7 +44,7 @@ def _save_webui_setting(key, value):
     try:
         data = _load_webui_settings()
         data[key] = value
-        _WEBUI_JSON.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        _WEBUI_JSON.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8', errors="replace")
     except Exception as e:
         print(f"[WARN] 保存设置失败: {e}")
 

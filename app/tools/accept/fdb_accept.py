@@ -109,7 +109,7 @@ def log(line):
     line = str(line)
     print(line)
     try:
-        with LOG_PATH.open("a", encoding="utf-8") as fh:
+        with LOG_PATH.open("a", encoding="utf-8", errors="replace") as fh:
             fh.write(line + "\n")
     except OSError:
         pass
@@ -145,7 +145,7 @@ def ensure_ws():
     # 登录/引导门：不写这一份，页面会被扫码登录浮层盖住（截图全是二维码）
     (WS / "auth.json").write_text(json.dumps({"uid": 100001, "name": "验收账号", "avatar": "",
                                               "since": int(time.time()), "onboarded": True},
-                                             ensure_ascii=False), encoding="utf-8")
+                                             ensure_ascii=False), encoding="utf-8", errors="replace")
     dst = WS / "legacy" / "_faces"
     dst.mkdir(parents=True, exist_ok=True)
     n = 0
@@ -156,10 +156,10 @@ def ensure_ws():
     # 组名在仓库里的那份是历史遗留的乱码，验收截图要能看清，只在临时副本里改
     idx_path = dst / "index.json"
     if idx_path.is_file():
-        raw = json.loads(idx_path.read_text(encoding="utf-8"))
+        raw = json.loads(idx_path.read_text(encoding="utf-8", errors="replace"))
         for g in raw.get("groups") or []:
             g["name"] = "模型 " + str(g.get("id") or "g1")
-        idx_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        idx_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8", errors="replace")
     return n
 
 
@@ -475,7 +475,7 @@ PREP_STATUS = r"""(async function(){
 
 def legacy_expect(legacy):
     """旧库去重后应该剩几张 / 应该有几张进回收站（按后端口径算一遍）。"""
-    raw = json.loads((legacy / "_faces" / "index.json").read_text(encoding="utf-8"))
+    raw = json.loads((legacy / "_faces" / "index.json").read_text(encoding="utf-8", errors="replace"))
     buckets = {}
     for f in raw.get("faces") or []:
         if f.get("trashed"):
@@ -876,11 +876,11 @@ def phase_after(b, port, video):
     # ---------- 9 旧库自动去重 ----------
     legacy = WS / "legacy"
     log("[旧库] 打开前 marker=%s · __T=%s"
-        % (json.loads((legacy / "_faces" / "index.json").read_text(encoding="utf-8")).get("dedupe_version"),
+        % (json.loads((legacy / "_faces" / "index.json").read_text(encoding="utf-8", errors="replace")).get("dedupe_version"),
            len(b.js("(function(){return JSON.stringify(window.__T||[])})()") or [])))
     ok, a6, dt = open_db(b, legacy)
     log("[旧库] 打开后 marker=%s · __T=%s"
-        % (json.loads((legacy / "_faces" / "index.json").read_text(encoding="utf-8")).get("dedupe_version"),
+        % (json.loads((legacy / "_faces" / "index.json").read_text(encoding="utf-8", errors="replace")).get("dedupe_version"),
            b.js("(function(){return JSON.stringify(window.__T||[])})()")))
     if not ok:
         log("FAIL 打开旧库 · 数据没渲染出来")

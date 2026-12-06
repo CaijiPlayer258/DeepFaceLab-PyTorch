@@ -71,7 +71,7 @@ def main():
                   flush=True)
             if name in ("lanczos", "pinv_lanczos", "blend_lanczos", "pinv_area"):
                 cv2.imwrite(str(TMP / ("%d_%s.png" % (res, name))), up)
-    (OUT / "results_ratio.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    (OUT / "results_ratio.json").write_text(json.dumps(rows, indent=2), encoding="utf-8", errors="replace")
     print("DONE", flush=True)
 
 

@@ -376,7 +376,7 @@ def main():
                   % (t, v["skipped"], v["skipped_pct"], v["fn"], v["fn_rate_pct"]))
     if args.json:
         Path(args.json).write_text(json.dumps(table, ensure_ascii=False, indent=2),
-                                   encoding="utf-8")
+                                   encoding="utf-8", errors="replace")
         print("写 %s" % args.json)
     return 0
 

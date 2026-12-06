@@ -209,7 +209,7 @@ def faceid_progress():
     if not cands:
         return {"ok": False}
     try:
-        with open(cands[0], "r", encoding="utf-8") as f:
+        with open(cands[0], "r", encoding="utf-8", errors="replace") as f:
             d = json.load(f)
         # 超过 5 分钟没更新就当过期，别让 UI 一直读旧值
         if time.time() - os.path.getmtime(cands[0]) > 3600:
@@ -244,7 +244,7 @@ def _ds_progress_writer(stage, total):
             tmp = path.with_suffix(".tmp")
             tmp.write_text(_j.dumps({"stage": stage_name or stage, "done": int(done),
                                      "total": int(total_n or total)}, ensure_ascii=False),
-                           encoding="utf-8")
+                           encoding="utf-8", errors="replace")
             _o.replace(str(tmp), str(path))
         except Exception:
             pass
@@ -418,7 +418,7 @@ def _faceid_one_shot(root, eps, min_samples, merge_sim, prog) -> dict:
         cmd += ["--progress", str(prog)]
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
-    proc = _sp.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=3600,
+    proc = _sp.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3600,
                    cwd=str(Path(__file__).resolve().parents[2]), env=env,
                    creationflags=_NO_WINDOW)
     if proc.returncode != 0:

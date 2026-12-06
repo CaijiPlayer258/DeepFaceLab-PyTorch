@@ -763,7 +763,7 @@ def main():
     out["checks"] = RESULTS
     out["ok"] = not bad
     Path(a.json).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.json).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    Path(a.json).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
     head("结论")
     say("  %d 项检查：%d 通过 / %d 失败" % (len(RESULTS), len(RESULTS) - len(bad), len(bad)))
     for r in bad:

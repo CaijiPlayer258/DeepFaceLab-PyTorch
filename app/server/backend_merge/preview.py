@@ -118,7 +118,7 @@ _WORKER_FILE = Path(__file__).with_name("preview_worker.py")
 
 def _worker_src() -> str:
     """worker 源码文本（读真文件；读不到就明确报错，别退回一个空脚本去起进程）。"""
-    return _WORKER_FILE.read_text(encoding="utf-8")
+    return _WORKER_FILE.read_text(encoding="utf-8", errors="replace")
 
 
 

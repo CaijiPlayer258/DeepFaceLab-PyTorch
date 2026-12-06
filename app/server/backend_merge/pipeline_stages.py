@@ -220,7 +220,7 @@ def _stage_meta_load(cache) -> dict:
     p = _stage_meta_path(cache)
     try:
         if p.is_file():
-            with open(str(p), "r", encoding="utf-8") as fh:
+            with open(str(p), "r", encoding="utf-8", errors="replace") as fh:
                 d = json.load(fh)
             if isinstance(d, dict):
                 return d
@@ -237,7 +237,7 @@ def _stage_meta_save(cache, meta: dict):
     meta["updated_at"] = time.time()
     tmp = Path(str(p) + ".tmp")
     try:
-        with open(str(tmp), "w", encoding="utf-8") as fh:
+        with open(str(tmp), "w", encoding="utf-8", errors="replace") as fh:
             json.dump(meta, fh, ensure_ascii=False, indent=1)
         os.replace(str(tmp), str(p))
     except (OSError, TypeError, ValueError):

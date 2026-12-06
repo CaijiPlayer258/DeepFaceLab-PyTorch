@@ -101,7 +101,7 @@ class OptimizerBase(Saveable):
             self._layout_path(filename).write_text(
                 json.dumps({"tag": self.layout_tag,
                             "n": len(self.get_weights())}, ensure_ascii=False),
-                encoding="utf-8")
+                encoding="utf-8", errors="replace")
         except Exception:
             pass
 
@@ -112,7 +112,7 @@ class OptimizerBase(Saveable):
             if not p.is_file():
                 return True
             import json
-            d = json.loads(p.read_text(encoding="utf-8"))
+            d = json.loads(p.read_text(encoding="utf-8", errors="replace"))
         except Exception:
             return True
         if d.get("tag") is None or self.layout_tag is None:

@@ -187,5 +187,5 @@ def dir(rel: str = "") -> Path:
 def manifest() -> dict:
     mf = root() / "manifest.json"
     if mf.is_file():
-        return json.loads(mf.read_text(encoding="utf-8"))
+        return json.loads(mf.read_text(encoding="utf-8", errors="replace"))
     return {"version": 1, "files": []}

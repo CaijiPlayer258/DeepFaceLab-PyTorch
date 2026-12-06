@@ -81,7 +81,7 @@ def log(line):
     line = str(line)
     print(line)
     try:
-        with LOG_PATH.open("a", encoding="utf-8") as fh:
+        with LOG_PATH.open("a", encoding="utf-8", errors="replace") as fh:
             fh.write(line + "\n")
     except OSError:
         pass
@@ -159,7 +159,7 @@ def ensure_ws():
     # 登录/引导门：不写这一份，页面会被扫码浮层盖住
     (WS / "auth.json").write_text(json.dumps(
         {"uid": 100001, "name": "验收账号", "avatar": "", "since": int(time.time()),
-         "onboarded": True}, ensure_ascii=False), encoding="utf-8")
+         "onboarded": True}, ensure_ascii=False), encoding="utf-8", errors="replace")
     # 模型目录用 junction 指到仓库（只读使用；2GB 权重不复制）
     dst = WS / "model"
     if not dst.exists():
