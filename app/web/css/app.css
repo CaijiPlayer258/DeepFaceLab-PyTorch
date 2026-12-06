@@ -6879,6 +6879,22 @@ html[lang="en"] .legal .legal-zh { display: none !important; }
 .cfgactions .vram.bad{border-color:rgba(220,80,80,.5);background:rgba(220,80,80,.1)}
 
 .cfgactions .vram .vh{display:none}
+/* 骨架态：模型参数还没读回来时不猜数字，显示一条流动的占位条。
+   以前这种情况会按 fp32 + 默认 ae 算出一个虚高的值（14 GB），
+   用户以为放不下，实际只有 4 GB —— 错误信息比没有信息更糟。 */
+.cfgactions .vram.skel{border-style:dashed;border-color:var(--line)}
+.cfgactions .vram .skelbar{
+  display:inline-block;width:168px;height:11px;border-radius:4px;
+  vertical-align:middle;margin-right:8px;
+  background:linear-gradient(90deg,
+    rgba(140,150,170,.10) 25%, rgba(140,150,170,.26) 37%, rgba(140,150,170,.10) 63%);
+  background-size:400% 100%;
+  animation:vramshimmer 1.3s ease infinite;
+}
+@keyframes vramshimmer{0%{background-position:100% 0}100%{background-position:0 0}}
+@media (prefers-reduced-motion: reduce){
+  .cfgactions .vram .skelbar{animation:none;background:rgba(140,150,170,.18)}
+}
 
 #welcome .legal{
   position:absolute; inset:0; display:none; align-items:center; justify-content:center;
