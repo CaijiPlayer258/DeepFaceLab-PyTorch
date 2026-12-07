@@ -792,16 +792,31 @@ def trainerThread (s2c, c2s, e,
 
                         if shared_state['after_save']:
                             shared_state['after_save'] = False
-                            
-                            mean_loss = np.mean ( loss_history[save_iter:iter], axis=0)
 
-                            for loss_value in mean_loss:
-                                loss_string += "[%.4f]" % (loss_value)
+                            # ★ 不能用 loss_history[save_iter:iter]：
+                            #   save_iter / iter 是**迭代数**（可到几百万），而 loss_history
+                            #   是列表。loss_history 有 5 万条上限（见 ModelBase 的
+                            #   _LOSS_HISTORY_CAP），跑到几十万步之后长度早就跟不上迭代数，
+                            #   这个切片必然是空的 —— np.mean([]) 返回标量 nan，
+                            #   `for loss_value in nan` 抛 TypeError，训练在**每次备份之后**
+                            #   立刻异常退出并保存。实测 405.8 万步时必崩。
+                            #   改成按「最后 N 条」取，N 就是这次保存间隔的步数。
+                            _win = max(1, iter - save_iter)
+                            _rows = loss_history[-_win:] if loss_history else []
+                            if _rows:
+                                _mean = np.mean(_rows, axis=0)
+                                # 单列 loss 时 np.mean 会退化成标量，迭代会抛 TypeError
+                                try:
+                                    _vals = list(_mean)
+                                except TypeError:
+                                    _vals = [float(_mean)]
+                                for loss_value in _vals:
+                                    loss_string += "[%.4f]" % (loss_value)
 
                             io.log_info (loss_string)
 
                             save_iter = iter
-                        else:
+                        elif loss_history:
                             for loss_value in loss_history[-1]:
                                 loss_string += "[%.4f]" % (loss_value)
 
@@ -809,6 +824,9 @@ def trainerThread (s2c, c2s, e,
                                 io.log_info ('\r' + loss_string, end='')
                             else:
                                 io.log_info (loss_string, end='\r')
+                        else:
+                            # loss_history 空（刚裁完 / 刚加载完还没记第一条）：只打时间戳那部分
+                            io.log_info (loss_string, end='\r')
 
                         if model.get_iter() == 1:
                             model_save()
