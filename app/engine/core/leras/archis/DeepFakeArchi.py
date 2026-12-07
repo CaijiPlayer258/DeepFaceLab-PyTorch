@@ -127,6 +127,8 @@ class DeepFakeArchi(ArchiBase):
                     else:
                         x = self.down1(x)
                     x = nn.flatten(x)
+                    if __import__("os").environ.get("DFL_DEBUG_NAN") == "2":
+                        _f = torch.isfinite(x)
                     if 'u' in opts:
                         # pixel_norm: x / sqrt(mean(x^2) + epsilon)
                         # epsilon 与原版原版 DFL 一致（1e-6）
