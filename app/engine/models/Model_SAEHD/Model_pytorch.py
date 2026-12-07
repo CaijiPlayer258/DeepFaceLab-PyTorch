@@ -876,10 +876,10 @@ class SAEHDModel(ModelBase):
                 _ae = int(self.options.get("ae_dims", 0) or 0)
                 if _res >= 384 or _ae >= 320:
                     io.log_info(
-                        "[精度] 提醒：resolution=%d、ae_dims=%d 这个量级用 fp16 很容易溢出"
-                        "（encoder 激活值会突破 fp16 上限 65504）。\n"
-                        "       如果前几步 loss 出现 nan，会自动降级到 bf16 继续训练；"
-                        "想一步到位就把训练精度改成 bf16 —— 实测只慢 6%%。"
+                        "[精度] fp16 · resolution=%d、ae_dims=%d\n"
+                        "       encoder 尾段 / decoder 尾部 / mask 分支已自动走 fp32 安全区，"
+                        "激活值另有 ±60000 裁剪保护。\n"
+                        "       前几步若仍出现 nan，会在 3 步内自动降级到 bf16 继续训练。"
                         % (_res, _ae))
             except Exception:                                  # noqa: BLE001
                 pass
