@@ -565,6 +565,32 @@ def _train_worker(name: str, cpu_only: bool):
     # 和速度全是假的。这里按行首的 [#数字] 精确匹配。
     ITER_RE = re.compile(r"^\[[\d:]+\]\[#(\d+)\]\[(\d+)ms\]\[lr:([0-9.eE+-]+)\]"
                          r"\[([0-9.]+)\]\[([0-9.]+)\]")
+    # ★ 训练日志落盘。
+    #   `_train_job["log"]` 只在内存里留 300 行，进程一退全没 —— 用户报「练一会自己停了」
+    #   时唯一的线索就丢在这里。固定写到 workspace/.cache/_train_last.log，
+    #   每次启动把上一份挪成 _train_prev.log，方便对照两次运行。
+    #   buffering=1 是行缓冲：每行立刻落盘，进程被强杀也留得下最后一句。
+    _train_logf = None
+    try:
+        from .paths import WORKSPACE as _WS
+        _logdir = _WS / ".cache"
+        _logdir.mkdir(parents=True, exist_ok=True)
+        _logpath = _logdir / "_train_last.log"
+        try:
+            if _logpath.is_file():
+                _prev = _logdir / "_train_prev.log"
+                if _prev.is_file():
+                    _prev.unlink()
+                _logpath.replace(_prev)
+        except Exception:                                  # noqa: BLE001
+            pass
+        _train_logf = open(_logpath, "w", encoding="utf-8",
+                           errors="replace", buffering=1)
+        with _train_job_lock:
+            _train_job["logfile"] = str(_logpath)
+    except Exception:                                      # noqa: BLE001
+        _train_logf = None
+
     try:
         proc = subprocess.Popen(cmd, cwd=str(_DFL_ROOT), env=env, creationflags=_NO_WINDOW,
                                 stdin=subprocess.DEVNULL,
@@ -580,6 +606,11 @@ def _train_worker(name: str, cpu_only: bool):
             # 模块加载失败的结构化事件（引擎 core/leras/load_events.py 打的 JSON 行）。
             # 它同时是"状态"，所以要进 _train_job，由 /api/train/status 的 warnings[]
             # 交给界面 —— 刷新页面后横幅还能重新出现，靠的就是这里存住了。
+            if _train_logf is not None:
+                try:
+                    _train_logf.write(line + "\n")
+                except Exception:                          # noqa: BLE001
+                    pass
             _lev = _load_events.parse_line(line)
             m = ITER_RE.match(line)
             with _train_job_lock:
@@ -640,6 +671,12 @@ def _train_worker(name: str, cpu_only: bool):
                     if len(hist) > 400:
                         del hist[:-400]
         proc.wait()
+        if _train_logf is not None:
+            try:
+                _train_logf.close()
+            except Exception:                              # noqa: BLE001
+                pass
+            _train_logf = None
         ok = proc.returncode == 0
         with _train_job_lock:
             manual = bool(_train_job.get("stopping"))
