@@ -56,7 +56,13 @@ _ALIASES = {
 _AUTOCAST = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp8": torch.bfloat16}
 
 # 连续多少步非有限就降级
-_DEGRADE_AFTER = 20
+# 连续多少步出现非有限值就降一级精度。
+#
+# 原来是 20 —— 意味着 fp16 溢出后要白跑 20 步才降级。实测 DF-UDT416 的 encoder
+# 激活值逐层放大约 10 倍（down1 max=2.7 -> down2 173 -> down3 1100 -> down4 12250
+# -> down5 65500 撞上 fp16 上限 65504），每步都溢出，20 步纯属浪费。
+# 3 步足够区分「偶发一次」和「稳定溢出」。
+_DEGRADE_AFTER = 3
 
 
 def normalize(name) -> str:
@@ -241,6 +247,15 @@ def _zero_grad(opt, params):
         if getattr(p, "grad", None) is not None:
             p.grad.zero_()
 
+# ---- fp16 动态缩放参数（对齐 PyTorch GradScaler 的默认值）----
+_INIT_SCALE = 65536.0        # 2**16
+_GROWTH_FACTOR = 2.0
+_BACKOFF_FACTOR = 0.5
+_GROWTH_INTERVAL = 2000      # 连续成功 2000 步才翻倍
+_MAX_SCALE = 16777216.0      # 2**24
+_MIN_SCALE = 1.0
+
+
 class PrecisionKeeper:
     """一次训练会话的精度状态机。
 
@@ -270,6 +285,7 @@ class PrecisionKeeper:
         self.degraded_to = ""       # 降级后的精度（空串表示没降过）
         self._last_skip_reason = ""
         self._warned = 0
+        self._growth_tracker = 0      # 连续成功的步数，攒够才放大 scale
 
     # ---------------- 精度本身 ----------------
 
@@ -354,7 +370,18 @@ class PrecisionKeeper:
     # ---------------- 更新 ----------------
 
     def step(self, opt, params=None) -> bool:
-        """更新一次。返回 False 表示这一步被丢弃（参数未变）。"""
+        """更新一次。返回 False 表示这一步被丢弃（参数未变）。
+
+        scale 的方向必须是「溢出就减半、连续成功才翻倍」（PyTorch GradScaler 的
+        backoff / growth 语义）。这里以前写成了反的：
+
+            溢出  ->  scale = min(scale * 2, 2**24)   越溢出越放大
+            成功  ->  scale = max(scale / 2, 1)       一路缩到 1 然后关掉 scaler
+
+        后果是正反馈：溢出让 scale 变大 -> 更容易溢出 -> 每步都溢出；
+        而偶尔成功又把它压到 1、_scaler 置 None，之后 fp16 完全失去缩放保护，
+        梯度下溢成 0。实测 DF-UDT416 开 fp16 几乎每迭代都 nan。
+        """
         if params is None:
             params = opt_params(opt)
 
@@ -367,18 +394,22 @@ class PrecisionKeeper:
             _zero_grad(opt, params)
             self._trip("梯度非有限" + ("（fp16 unscale 后）" if self._scaler else ""))
             if self._scaler is not None:
-                # 梯度溢出 -> 放大 scale，让下一轮不容易下溢（上限 2**24）
-                self._scale = min(self._scale * 2.0, 16777216.0)
+                # 溢出 -> 退避：scale 减半（下界 1），重置增长计数
+                self._scale = max(self._scale * _BACKOFF_FACTOR, _MIN_SCALE)
+                self._growth_tracker = 0
             return False
 
         # 3) 正常更新
         opt.step()
         self.nan_streak = 0
         if self._scaler is not None:
-            # 顺利跑通 -> 慢慢把 scale 收回到 1（下界 1），减少无谓的精度损失
-            self._scale = max(self._scale / 2.0, 1.0)
-            if self._scale <= 1.0:
-                self._scaler = None
+            # 成功 -> 攒够 _GROWTH_INTERVAL 次再翻倍（上限 2**24）。
+            # 不因 scale 降到 1 就关掉 scaler：fp16 的梯度本来就经常落在
+            # fp16 最小正规数以下，没有缩放就是 0。
+            self._growth_tracker += 1
+            if self._growth_tracker >= _GROWTH_INTERVAL:
+                self._scale = min(self._scale * _GROWTH_FACTOR, _MAX_SCALE)
+                self._growth_tracker = 0
         return True
 
     def update(self):
