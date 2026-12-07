@@ -108,6 +108,15 @@ def _write_params_cache(dat_path, model):
         pass          # 缓存写不上不影响正确性，下次照样回退到解析 data.dat
 
 
+# 备份"三件套"的默认值，必须和界面一致：
+#   前端 25-train-cfg.js   max_backups    默认 3
+#   前端 32-mask-page.js   backup_interval 默认 1000
+# 以前引擎侧写的是 24 / 500，和界面差 8 倍 —— 老模型（dat 里没这几个键）会按 24 份
+# 轮转，实测 r416 下吃满 51 GB 磁盘。
+_DEFAULT_MAX_BACKUPS = 3
+_DEFAULT_BACKUP_INTERVAL = 1000
+
+
 class ModelBase(object):
     @staticmethod
     def _disp_len(s):
@@ -363,6 +372,20 @@ class ModelBase(object):
         except Exception:                                  # noqa: BLE001
             pass
 
+        # ★ 把「备份三件套」补进 options。
+        #
+        #   4.0 的老 dat 里没有这三个键（4.1 早期版本 create 时也没写），于是：
+        #     - 引擎按内联默认值跑（max_backups=24），和界面上显示的默认 3 不一致 ——
+        #       用户填了 3、也点了保存，但那一行在界面上是「dat 里没有」的缺省状态，
+        #       很容易被当成「已经生效」；实际上一路按 24 转，磁盘被 24 份备份吃掉 50 GB。
+        #     - 前端回填时会标成 missing，不会记基线。
+        #   在这里补齐，dat 一保存就带上，界面回填也正常。
+        for _k, _dv in (('max_backups', _DEFAULT_MAX_BACKUPS),
+                        ('backup_interval', _DEFAULT_BACKUP_INTERVAL),
+                        ('crash_threshold', 4.0)):
+            if _k not in self.options:
+                self.options[_k] = _dv
+
         self.crash_threshold = self.options.get('crash_threshold', 0.0)
         self._crash_detected = False
         self.write_preview_history = self.options.get('write_preview_history', False)
@@ -532,11 +555,11 @@ class ModelBase(object):
             return False
         return self.is_training and self.iter != 0 and io.input_in_time("请在 2 秒内按回车以覆盖模型设置。", 5 if io.is_colab() else 2)
 
-    def ask_backup_interval(self, default_value=500):
+    def ask_backup_interval(self, default_value=1000):
         default_backup_interval = self.load_or_def_option('backup_interval', default_value)
         self.options['backup_interval'] = io.input_int("备份间隔（迭代次数）", default_backup_interval, add_info="0=关闭", help_message="每 N 次迭代自动保存并备份模型。0 表示禁用。")
 
-    def ask_max_backups(self, default_value=24):
+    def ask_max_backups(self, default_value=3):
         default_max_backups = self.load_or_def_option('max_backups', default_value)
         self.options['max_backups'] = io.input_int("最大备份数量", default_max_backups, add_info="1..99", help_message="保留最近 N 份备份，超出则删除最旧的。")
 
@@ -1226,7 +1249,7 @@ class ModelBase(object):
         # 到 24 才开始滚动。和 backup_interval 不同（Trainer 那边读的是 options，
         # 那个是生效的），这一项从 4.0 起就是死的。
         try:
-            n = int(self.options.get('max_backups') or 24)
+            n = int(self.options.get('max_backups') or _DEFAULT_MAX_BACKUPS)
         except (TypeError, ValueError):
             n = 24
         n = max(1, min(99, n))      # 界面给的范围是 1..99，别让脏值把循环搞炸
