@@ -237,6 +237,26 @@ def load_or_reset(module, filename, optimizers=(), model_prefix=None,
     reset_n = _reset_module_weights(module)
     opt_names = reset_optimizers(optimizers)
 
+    # ★ 「文件不存在」不是故障，是首次训练的正常状态。
+    #
+    #   典型场景：GAN 判别器（D_src / GAN.pth）只在 gan_power != 0 时才创建，
+    #   用户把一个一直 gan_power=0 的模型改成 0.01，第一次训练必然没有 GAN.pth。
+    #   以前这里照样发一条 [WARN]「D_src 未能加载（文件不存在），已重置该模块与优化器
+    #   状态」，界面上弹红色横幅 —— 看起来像存档坏了，实际什么都没坏。
+    #
+    #   这里只打一行信息，不进横幅。真正的丢失（用户手动删了文件）在 weights 层面
+    #   无法与首次训练区分，但 reset 之后从随机初始化继续本来就是可接受的恢复方式。
+    if res.reason == _lev.REASON_MISSING:
+        try:
+            print("%s：还没有存档，从随机初始化开始（正常）" % label, flush=True)
+        except Exception:                                  # noqa: BLE001
+            pass
+        try:
+            module.load_event = None
+        except Exception:                                  # noqa: BLE001
+            pass
+        return False, None
+
     exp, fnd, total, truncated = _trim_shapes(res)
     res.expected_shapes, res.found_shapes = exp, fnd
     event = _lev.make_event(
@@ -297,6 +317,15 @@ def _load_optimizer(opt, filename, iter_=0, emit=True, stream=None, forced_reaso
     except Exception as _e:                                  # noqa: BLE001
         print("[!] %s: 覆盖旧状态失败（%s: %s）—— 下次启动仍会重复这条"
               % (optimizer_label(opt), type(_e).__name__, str(_e)[:120]), flush=True)
+    # 同理：优化器状态文件不存在 = 这个优化器第一次建（比如刚打开 GAN 时的 GAN_opt），
+    # 不是故障。以前和「文件损坏」一样发 WARN，用户会以为存档毁了。
+    if res.reason == _lev.REASON_MISSING:
+        try:
+            print("%s：还没有存档，从零状态开始（正常）" % optimizer_label(opt), flush=True)
+        except Exception:                                  # noqa: BLE001
+            pass
+        return False, None
+
     exp, fnd, total, truncated = _trim_shapes(res)
     res.expected_shapes, res.found_shapes = exp, fnd
     event = _lev.make_event(
