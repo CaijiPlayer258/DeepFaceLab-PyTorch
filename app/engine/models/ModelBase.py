@@ -1051,9 +1051,22 @@ class ModelBase(object):
         with self._loss_lock:
             return not self._loss_partial
 
+    # loss_history 的保留上限。前端曲线只画最近 2500 条（见 model_info._spark），
+    # 存档里留 5 万条就是 20 倍余量了。
+    #
+    # 为什么要有上限：DF-UDT416 跑了 405 万次迭代，loss_history 里就有 405 万条，
+    # data.dat 长到 106 MB。每次 save() 都要 pickle 这 106 MB（实测 1.1 s），
+    # 每次 _ensure_loss_history_complete 还要反序列化一遍（1.0 s）。
+    # 而多出来的 400 万条历史**永远没人看**。
+    _LOSS_HISTORY_CAP = 50000
+
     def _append_loss(self, row):
         with self._loss_lock:
             self.loss_history.append(row)
+            _cap = self._LOSS_HISTORY_CAP
+            if len(self.loss_history) > _cap * 2:
+                # 一次裁到上限，不要每个迭代都裁（append + del 大列表切片是有成本的）
+                self.loss_history = self.loss_history[-_cap:]
 
     def save(self):
         if self._crash_detected:
