@@ -131,9 +131,19 @@ class DeepFakeArchi(ArchiBase):
                         _f = torch.isfinite(x)
                     if 'u' in opts:
                         # pixel_norm: x / sqrt(mean(x^2) + epsilon)
-                        # epsilon 与原版原版 DFL 一致（1e-6）
+                        # epsilon 与原版 DFL 一致（1e-6）
+                        #
+                        # ★ 必须在 fp32 下算。fp16 的 x**2 在 |x| >= 256 时直接变成 inf，
+                        #   然后 x / sqrt(inf) = 0 —— 不报错、不 nan，整个特征向量被静默
+                        #   抹成 0，比 nan 更难发现。实测 down5 的激活值能到 6.5e4。
+                        #   只转这一个张量，开销是几十 MB 的内存和一次 cast。
                         epsilon = 1e-6
-                        x = x / torch.sqrt(torch.mean(x**2, dim=-1, keepdim=True) + epsilon)
+                        _xn = x.float()
+                        _xn = _xn / torch.sqrt(torch.mean(_xn ** 2, dim=-1, keepdim=True) + epsilon)
+                        if x.dtype != torch.float32:
+                            x = _xn.to(x.dtype)
+                        else:
+                            x = _xn
 
                     if use_fp16:
                         x = x.to(torch.float32)
