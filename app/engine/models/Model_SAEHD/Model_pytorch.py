@@ -1966,8 +1966,44 @@ class SAEHDModel(ModelBase):
 
     # --- core forward helpers ---
     def _forward_df(self, warped_src, warped_dst, need_swap=True, need_swap_ng=True):
-        src_code = self.inter(self.encoder(warped_src))
-        dst_code = self.inter(self.encoder(warped_dst))
+        _dbg = os.environ.get("DFL_DEBUG_NAN")
+        def _chk(tag, t):
+            if not _dbg or not torch.is_tensor(t) or not t.is_floating_point():
+                return t
+            _f = torch.isfinite(t)
+            io.log_info("[NAN] %-16s dtype=%-14s finite=%-5s max=%10.4g nan=%d"
+                        % (tag, str(t.dtype), bool(_f.all()),
+                           float(t[_f].abs().max()) if _f.any() else float("inf"),
+                           int((~_f).sum())))
+            return t
+
+        _chk("warped_src", warped_src)
+        if os.environ.get("DFL_DEBUG_NAN") == "2":
+            _hs = []
+            def _mkh(nm):
+                def _h(mod, ip, op):
+                    o = op[0] if isinstance(op, (tuple, list)) else op
+                    if torch.is_tensor(o) and o.is_floating_point() and not torch.isfinite(o).all():
+                        _f = torch.isfinite(o)
+                        io.log_info("[NAN2] %-22s %-12s finite=False max=%.4g nan=%d"
+                                    % (nm, str(o.dtype),
+                                       float(o[_f].abs().max()) if _f.any() else float("inf"),
+                                       int((~_f).sum())))
+                return _h
+            for _lay in self.encoder.get_layers():
+                _nm = getattr(_lay, "name", type(_lay).__name__)
+                for _sub in _lay.modules():
+                    _hs.append(_sub.register_forward_hook(_mkh(_nm)))
+            _e = self.encoder(warped_src)
+            for _h in _hs:
+                _h.remove()
+            _e = _chk("encoder(src)", _e)
+        else:
+            _e = _chk("encoder(src)", self.encoder(warped_src))
+        src_code = _chk("inter(enc)", self.inter(_e))
+        _chk("warped_dst", warped_dst)
+        _e2 = _chk("encoder(dst)", self.encoder(warped_dst))
+        dst_code = _chk("inter(enc2)", self.inter(_e2))
 
         pred_src_src, pred_src_srcm = self.decoder_src(src_code)
         pred_dst_dst, pred_dst_dstm = self.decoder_dst(dst_code)
@@ -2007,8 +2043,24 @@ class SAEHDModel(ModelBase):
         }
 
     def _forward_liae(self, warped_src, warped_dst, need_swap=True, need_swap_ng=True):
+        _dbg = os.environ.get("DFL_DEBUG_NAN")
+        if _dbg:
+            for _n, _t in (("warped_src", warped_src), ("warped_dst", warped_dst)):
+                if torch.is_tensor(_t) and _t.is_floating_point() and not torch.isfinite(_t).all():
+                    io.log_info("[NAN] 输入 %s 就含非有限值 (max=%.3g)" % (_n, float(_t[torch.isfinite(_t)].abs().max()) if torch.isfinite(_t).any() else float("inf")))
+
         src_code = self.encoder(warped_src)
+        if _dbg:
+            _f = torch.isfinite(src_code)
+            io.log_info("[NAN] encoder 输出: dtype=%s finite=%s max=%.4g"
+                        % (src_code.dtype, bool(_f.all()),
+                           float(src_code[_f].abs().max()) if _f.any() else float("inf")))
         src_inter_ab = self.inter_AB(src_code)
+        if _dbg:
+            _f = torch.isfinite(src_inter_ab)
+            io.log_info("[NAN] inter_AB 输出: dtype=%s finite=%s max=%.4g"
+                        % (src_inter_ab.dtype, bool(_f.all()),
+                           float(src_inter_ab[_f].abs().max()) if _f.any() else float("inf")))
         src_code_cat = torch.cat([src_inter_ab, src_inter_ab], dim=1)
 
         dst_code = self.encoder(warped_dst)
@@ -2354,9 +2406,10 @@ class SAEHDModel(ModelBase):
         if prec is None or not prec.should_degrade():
             return
         old = prec.precision
+        _streak = int(prec.nan_streak or 0)      # degrade() 会把它清零，先记下来
         if not prec.degrade():
             io.log_info("[精度] %s 下连续 %d 步出现非有限值，已经是最低档 FP32；"
-                        "建议降低 lr 或开启 lr_warmup_steps。" % (old, prec.nan_streak or 0))
+                        "建议降低 lr 或开启 lr_warmup_steps。" % (old, _streak or 0))
             return
         # 降级后同步派生属性，archi/日志里读到的才是新值
         self.precision = prec.precision
@@ -2365,7 +2418,7 @@ class SAEHDModel(ModelBase):
         self.use_fp8 = (prec.precision == "fp8")
         msg = ("[精度] %s 下连续 %d 步出现非有限值 -> 自动降级到 %s。\n"
                "       常见原因：lr 太大、数据里有全黑/全白的脸、fp16 梯度下溢。"
-               "降级后训练会继续，不用手动重启。" % (old, prec.nan_streak, prec.precision))
+               "降级后训练会继续，不用手动重启。" % (old, _streak, prec.precision))
         io.log_info(msg)
 
     def precision_stats(self):
@@ -2466,8 +2519,32 @@ class SAEHDModel(ModelBase):
                 else:
                     fw = fw_fn(warped_src, warped_dst, _need_swap, _need_swap_ng)
 
-        if self.use_bf16:
-            fw = {k: (v.float() if isinstance(v, torch.Tensor) else v) for k, v in fw.items()}
+        # ★ 损失计算一律在 fp32 下做。
+        #
+        #   原来只有 bf16 才转 float32，fp16 时 fw 保持 half 直接进 _recon_losses。
+        #   而 loss 里有平方、除法、DSSIM 的结构相似度、遮罩归一化 —— 这些在 fp16
+        #   的 3 位十进制精度下很容易失真成 nan/inf。
+        #   实测 DF-UDT416 开 fp16 时前 20 步全是 `loss 非有限`，第 21 步触发降级
+        #   到 bf16 才恢复；而 bf16 之所以没这问题，恰恰是因为它在这行被转成了 fp32。
+        #
+        #   转 fp32 的代价只在 loss 那几十个张量上（几 MB），相对整个 forward 可忽略。
+        #   梯度仍然回传到 fp16 的 pred 上，autocast 的反向不受影响。
+        fw = {k: (v.float() if isinstance(v, torch.Tensor) and v.is_floating_point() and v.dtype != torch.float32
+                  else v) for k, v in fw.items()}
+
+        # 诊断开关：DFL_DEBUG_NAN=1 时逐项报告 forward 输出里的非有限值。
+        # 默认关闭，零开销。
+        if os.environ.get("DFL_DEBUG_NAN"):
+            _bad = []
+            for _k, _v in fw.items():
+                if isinstance(_v, torch.Tensor) and _v.is_floating_point():
+                    if not torch.isfinite(_v).all():
+                        _fin = torch.isfinite(_v)
+                        _bad.append("%s nan=%d max=%.3g" % (
+                            _k, int((~_fin).sum()),
+                            float(_v[_fin].abs().max()) if _fin.any() else float("inf")))
+            if _bad:
+                io.log_info("[NAN] iter %d: %s" % (self.get_iter(), " | ".join(_bad[:6])))
 
         # 输出饱和检测：pred 一旦退化成常数（整块全白/全黑），梯度就没了，继续训也回不来。
         # 只报警、不动权重（安全）；每 200 迭代看一次，代价是一次 std()。
