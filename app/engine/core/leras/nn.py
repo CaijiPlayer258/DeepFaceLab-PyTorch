@@ -100,6 +100,16 @@ class nn:
                 torch.set_float32_matmul_precision("high")
             except Exception:
                 pass
+            # ★ fp16 的 matmul 默认用**半精度累加**（allow_fp16_reduced_precision_reduction
+            #   默认 True）。K 维一长，累加过程本身就开始丢精度 —— 这是 fp16 训练里
+            #   一个隐蔽的误差来源：不报错、不 nan，只是结果慢慢跑偏。
+            #   关掉它，让累加走 fp32，代价很小（Tensor Core 的 fp32 累加是硬件支持的）。
+            #   这是 PyTorch/NVIDIA 混合精度文档里明确推荐的设置。
+            try:
+                torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
+                torch.backends.cudnn.allow_fp16_reduced_precision_reduction = False
+            except Exception:
+                pass
 
         if floatx == "float32":
             nn.set_floatx(torch.float32)
