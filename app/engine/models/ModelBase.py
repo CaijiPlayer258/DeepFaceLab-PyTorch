@@ -341,6 +341,28 @@ class ModelBase(object):
             # save as default options only for first run model initialize
             self.default_options_path.write_bytes(pickle.dumps(self.options))
 
+        # ★ 清掉 options 里值为 None 的键。
+        #
+        #   前端热更新会把空值当 null 推过来（`/update-settings`），而那边是无条件
+        #   `model.options[k] = v`，于是 None 就存进模型了。之后任何数值用法都会炸：
+        #
+        #       ct = options.get('crash_threshold', 0.0)   # 返回 None，不是 0.0
+        #       if ct > 0.0:                                # TypeError
+        #
+        #   而这一行在 train_one_iter 里**每步**执行，被外层 except 当成「训练异常」
+        #   → 保存进度 → 退出。用户看到的就是「练一会自己停了」，界面上没有任何错误。
+        #   实测 DF-UDT416 的 dat 里 crash_threshold 就是 None。
+        #
+        #   删掉键比改成默认值更稳：`.get(k, default)` 自然会拿到 default，
+        #   而 default 在 ModelBase 和 Trainers 各处都是内联字面量。
+        #   `default_options` 合并进来的那份不会被清（这里只清 None）。
+        try:
+            for _k in [k for k, v in self.options.items() if v is None]:
+                del self.options[_k]
+                io.log_info("[配置] 丢弃空值参数 %s（按默认值处理）" % _k)
+        except Exception:                                  # noqa: BLE001
+            pass
+
         self.crash_threshold = self.options.get('crash_threshold', 0.0)
         self._crash_detected = False
         self.write_preview_history = self.options.get('write_preview_history', False)
@@ -1401,7 +1423,12 @@ class ModelBase(object):
         self._append_loss([float(loss[1]) for loss in losses])
 
         # crash detection: check last 100 iterations for loss spikes
-        ct = self.options.get('crash_threshold', 0.0)
+        # 双保险：即使某条路径漏了清理，这里也不能让 None 参与比较 ——
+        # 这一步在 train_one_iter 里每步都跑，抛异常 = 训练直接停。
+        try:
+            ct = float(self.options.get('crash_threshold', 0.0))
+        except (TypeError, ValueError):
+            ct = 0.0
         # GAN 一开，对抗项会把重建 loss 顶高一截：实测 256/df-ud 上前 30 个迭代 dst 就
         # 摸到 4.3，而默认阈值正是 4.0 —— 于是每轮都判「崩溃」、save() 全部被挡，
         # 训练跑到目标也拿不到权重。GAN 打开时把阈值放宽一倍。
