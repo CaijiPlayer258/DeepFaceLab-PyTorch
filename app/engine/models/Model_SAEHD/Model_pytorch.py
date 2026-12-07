@@ -2320,14 +2320,21 @@ class SAEHDModel(ModelBase):
 
     @staticmethod
     def _opt_params(opt):
-        """优化器管的参数列表。精度检查只扫这一批，不去扫整个模块。"""
-        out = []
-        try:
-            for g in (opt.param_groups or []):
-                out.extend(list(g.get("params") or []))
-        except Exception:                                      # noqa: BLE001
-            return []
-        return out
+        """优化器管的参数列表。直接复用 precision.opt_params —— 不维护第二份副本。
+
+        这里曾经自己写了一份「只认 param_groups」的版本，而本项目的 Adam 是自定义
+        实现、只有 self.params。结果是：
+
+          _opt_params(opt) -> []  （AttributeError 被 except 吞掉）
+          _unscale_([], scale)     什么都不做  -> 梯度保持 scale 倍（fp16 下 65536x）
+          grads_all_finite([])     返回 True   -> 溢出检查完全跳过
+          opt.step()               用放大 65536 倍的梯度更新
+        -> 权重直接爆成 inf/nan。fp32 时 _scale=1 看不出问题，一开 fp16 必炸。
+
+        precision.opt_params 早就把两种接口都处理了（见那边的注释），
+        以后只留一份，别再复制。
+        """
+        return precision.opt_params(opt)
 
     def _src_dst_params(self):
         return self._opt_params(self.src_dst_opt)
@@ -2573,9 +2580,23 @@ class SAEHDModel(ModelBase):
         self._prec.name = 'G'
         # 第三层保护：每 100 步抽检权重本身。梯度层查不出「step 完权重变 inf」
         # 那种情况（Adam 的 v 累加器爆掉就是这样），只能看参数。
-        if (self.get_iter() % 100) == 0 and not precision.weights_all_finite(self):
-            io.log_info('[精度] 权重已出现非有限值（iter %d）。当前模型已损坏，'
-                        '建议从最近的备份恢复。' % self.get_iter())
+        #
+        # ★ 权重坏了必须停，不能只打日志。以前这里只 log_info，于是权重变 nan 之后
+        #   训练还能继续跑几万步 —— 每步前向输出 nan、loss 记成 nan，梯度检查在
+        #   _prec.step 里被拦住（权重不会再变），但 GPU 一直在空转。
+        #   实测 DF-UDT416 就这样空转了 16000 步。
+        #   连续 2 次（= 200 步）确认才抛，避免单次偶发误判打断训练。
+        if (self.get_iter() % 100) == 0:
+            if not precision.weights_all_finite(self):
+                self._bad_weight_hits = int(getattr(self, '_bad_weight_hits', 0)) + 1
+                io.log_info('[精度] 权重已出现非有限值（iter %d，连续 %d 次）。'
+                            % (self.get_iter(), self._bad_weight_hits))
+                if self._bad_weight_hits >= 2:
+                    raise RuntimeError(
+                        '权重已损坏（iter %d 连续 %d 次检出非有限值）。训练停止，'
+                        '请从最近的备份恢复。' % (self.get_iter(), self._bad_weight_hits))
+            else:
+                self._bad_weight_hits = 0
         if self._prec.scale_backward(G_loss):
             if _do_step:
                 _g_ok = self._prec.step(self.src_dst_opt, params=self._src_dst_params())
