@@ -1,7 +1,59 @@
 import torch
 import torch.nn.functional as F
 from core.leras.nn import nn
+from contextlib import nullcontext
 from core.leras.archis.ArchiBase import ArchiBase
+
+
+# fp16 的硬上限是 65504。留 8% 余量做激活值裁剪的边界。
+#
+# 为什么需要：decoder 的中间激活在正常样本上只有 ~2000，但个别样本会被敏感通道
+# 放大到 6.5e4 —— 正好顶到上限，再走一步 conv 就 inf，然后 inf-inf = nan。
+# 实测 DF-UDT416 在 fp16 下 res2/upscale2 的 max 是 6.509e+04、6.512e+04。
+#
+# clamp 只在真的超界时才改变数值（正常样本远小于 60000，完全不受影响），
+# 比让整个 decoder 退回 fp32 便宜得多，也比放任 inf 传播正确得多。
+_FP16_SAFE_MAX = 60000.0
+
+
+def _fp16_clamp(x, limit=_FP16_SAFE_MAX):
+    """fp16 下把超范围的值截断，防止 inf 往下传。其它 dtype 原样返回。
+
+    torch.clamp 在 fp16 上对 ±inf 输入也是安全的（直接落在边界上）。
+    """
+    if torch.is_tensor(x) and x.dtype == torch.float16:
+        return torch.clamp(x, -limit, limit)
+    return x
+
+
+def _no_autocast():
+    """临时关闭外层 autocast，让这段在 fp32 下算。
+
+    torch.autocast 支持嵌套，内层 enabled=False 就等价于回到 fp32。
+    CPU / 老版本 torch 上退化成 nullcontext。
+    """
+    try:
+        return torch.autocast(device_type="cuda", enabled=False)
+    except Exception:                                          # noqa: BLE001
+        return nullcontext()
+
+
+def _in_fp16_autocast():
+    """当前是否处在 fp16 的 autocast 里。
+
+    不能靠张量 dtype 判断 —— inter 的 dense 输出在某些路径上已经是 fp32，
+    但后续 conv 仍会被 autocast 降到 fp16。只有这个查询是准的。
+    """
+    try:
+        if not torch.is_autocast_enabled():
+            return False
+        try:
+            dt = torch.get_autocast_dtype("cuda")
+        except Exception:
+            dt = torch.get_autocast_gpu_dtype()
+        return dt == torch.float16
+    except Exception:                                          # noqa: BLE001
+        return False
 
 class DeepFakeArchi(ArchiBase):
     """
@@ -31,11 +83,13 @@ class DeepFakeArchi(ArchiBase):
         if 'c' in opts:
             def act(x, alpha=0.1):
                 # 使用cos激活
-                return x * torch.cos(x)
+                return _fp16_clamp(x * torch.cos(x))
         else:
             def act(x, alpha=0.1):
                 # 使用LeakyReLU激活
-                return F.leaky_relu(x, negative_slope=alpha)
+                # fp16 下顺手裁剪：正常情况下输入远小于 60000，clamp 是恒等变换；
+                # 只有在个别样本把激活值推到 6.5e4 时才截断，挡住 inf。
+                return _fp16_clamp(F.leaky_relu(x, negative_slope=alpha))
 
         if mod is None:
             class Downscale(nn.ModelBase):
@@ -80,7 +134,7 @@ class DeepFakeArchi(ArchiBase):
                     x = self.conv1(x)
                     x = act(x, 0.1)
                     x = nn.depth_to_space(x, 2)
-                    return x
+                    return _fp16_clamp(x)
 
             class ResidualBlock(nn.ModelBase):
                 def on_build(self, ch, kernel_size=3):
@@ -91,7 +145,9 @@ class DeepFakeArchi(ArchiBase):
                     x = self.conv1(inp)
                     x = act(x, 0.2)
                     x = self.conv2(x)
-                    x = act(inp + x, 0.2)
+                    # 残差相加前先各自裁剪：如果 inp 或 x 已经是 ±inf，
+                    # inf + (-inf) 会直接得到 nan，clamp 到有限值就只是饱和。
+                    x = act(_fp16_clamp(inp) + _fp16_clamp(x), 0.2)
                     return x
 
             class Encoder(nn.ModelBase):
@@ -116,34 +172,53 @@ class DeepFakeArchi(ArchiBase):
                     if use_fp16:
                         x = x.to(torch.float16)
 
+                    # ---- 前半段：正常精度 ----
+                    # 这一段在 fp16 下激活值只有 1 ~ 1e3 量级，远低于上限 65504。
                     if 't' in opts:
-                        x = self.down1(x)
-                        x = self.res1(x)
-                        x = self.down2(x)
-                        x = self.down3(x)
-                        x = self.down4(x)
-                        x = self.down5(x)
-                        x = self.res5(x)
+                        for _ly in (self.down1, self.res1, self.down2,
+                                    self.down3, self.down4):
+                            x = _ly(x)
+                        _tail = (self.down5, self.res5)
                     else:
-                        x = self.down1(x)
-                    x = nn.flatten(x)
-                    if __import__("os").environ.get("DFL_DEBUG_NAN") == "2":
-                        _f = torch.isfinite(x)
-                    if 'u' in opts:
-                        # pixel_norm: x / sqrt(mean(x^2) + epsilon)
-                        # epsilon 与原版 DFL 一致（1e-6）
-                        #
-                        # ★ 必须在 fp32 下算。fp16 的 x**2 在 |x| >= 256 时直接变成 inf，
-                        #   然后 x / sqrt(inf) = 0 —— 不报错、不 nan，整个特征向量被静默
-                        #   抹成 0，比 nan 更难发现。实测 down5 的激活值能到 6.5e4。
-                        #   只转这一个张量，开销是几十 MB 的内存和一次 cast。
-                        epsilon = 1e-6
-                        _xn = x.float()
-                        _xn = _xn / torch.sqrt(torch.mean(_xn ** 2, dim=-1, keepdim=True) + epsilon)
-                        if x.dtype != torch.float32:
-                            x = _xn.to(x.dtype)
-                        else:
-                            x = _xn
+                        _ds = self.down1.downs
+                        for _ly in _ds[:-1]:
+                            x = _ly(x)
+                        _tail = (_ds[-1],)
+
+                    # ================= 数值安全区 =================
+                    # 尾段的激活值会远超 fp16 上限 65504，必须用 fp32 算。
+                    # 实测 DF-UDT416（真实权重，不是随机初始化）：
+                    #
+                    #     down4 输出   max=1.225e4                  <- fp16 尚可
+                    #     down5 输出   max=3.429e5   (fp32)         <- 超 fp16 5.2 倍
+                    #     res5  输出   max=3.974e6   (fp32)         <- 超 fp16 60 倍
+                    #     pixel_norm 后 max=6.288                   <- 归一化回来了
+                    #
+                    # fp16 下 down5 的 conv 结果直接是 inf，后面全废。而 pixel_norm
+                    # 会把 6e6 归一化成 ~6 —— 所以只要这一段在 fp32 下跑完、归一化之后
+                    # 再转回 fp16，下游（inter/dense/decoder）就可以继续享受 fp16 的速度。
+                    #
+                    # 这是 NVIDIA/PyTorch 混合精度里的「选择性精度（selective precision）」：
+                    # 把数值上不稳定的少数层留在 fp32，其余仍是 fp16。
+                    # 代价实测只有 ~13%（4.10 -> 4.62 ms），因为尾段特征图很小（13x13）。
+                    _need32 = _in_fp16_autocast() or (x.dtype == torch.float16)
+                    with (_no_autocast() if _need32 else nullcontext()):
+                        if _need32:
+                            x = x.float()
+                        for _ly in _tail:
+                            x = _ly(x)
+                        x = nn.flatten(x)
+                        if 'u' in opts:
+                            # pixel_norm: x / sqrt(mean(x^2) + epsilon)
+                            # epsilon 与原版 DFL 一致（1e-6）
+                            # 这里 x 已经是 fp32（上面转过），x**2 不会溢出。
+                            epsilon = 1e-6
+                            x = x / torch.sqrt(torch.mean(x ** 2, dim=-1, keepdim=True) + epsilon)
+                            # 归一化后回到 O(1) 量级，转回 fp16 是安全的；
+                            # 没有 pixel_norm 的 archi（不带 u）就保持 fp32 往下走。
+                            if _need32:
+                                x = x.half()
+                    # =============== 数值安全区结束 ===============
 
                     if use_fp16:
                         x = x.to(torch.float32)
@@ -249,34 +324,61 @@ class DeepFakeArchi(ArchiBase):
                     x = self.upscale2(x)
                     x = self.res2(x)
 
-                    if 't' in opts:
-                        x = self.upscale3(x)
-                        x = self.res3(x)
+                    # ---- 尾部：res3 在部分样本上会把值堆到 1.7e4 并溢出，走 fp32 ----
+                    # 实测同一个 decoder：
+                    #   src 样本  res3 max=164     nan=0
+                    #   dst 样本  res3 max=1.685e4 nan=34984   <- 溢出
+                    # ResidualBlock 的 act(inp + x) 在输入偏大时会累积放大，
+                    # 一旦 res3 出 nan，后面的 out_conv / sigmoid 全是 nan，
+                    # 但 sigmoid 会把有限部分压到 0~1，所以最终只有一小部分位置是 nan，
+                    # 表现为「偶发、局部」，很难从 loss 上看出来。
+                    # upscale3/res3/out_conv 的通道只有 d_ch*2=160，换 fp32 代价很小。
+                    _t32 = _in_fp16_autocast()
+                    with (_no_autocast() if _t32 else nullcontext()):
+                        if _t32:
+                            x = x.float()
+                        if 't' in opts:
+                            x = self.upscale3(x)
+                            x = self.res3(x)
 
-                    if 'd' in opts:
-                        # 在NCHW格式中，通道轴是1
-                        x = nn.depth_to_space(torch.cat( (self.out_conv(x),
-                                                                         self.out_conv1(x),
-                                                                         self.out_conv2(x),
-                                                                         self.out_conv3(x)), 1), 2)
-                        x = torch.sigmoid(x)
-                    else:
-                        x = self.out_conv(x)
-                        x = torch.sigmoid(x)
-
-                    m = self.upscalem0(z)
-                    m = self.upscalem1(m)
-                    m = self.upscalem2(m)
-
-                    if 't' in opts:
-                        m = self.upscalem3(m)
                         if 'd' in opts:
-                            m = self.upscalem4(m)
-                    else:
-                        if 'd' in opts:
+                            # 在NCHW格式中，通道轴是1
+                            x = nn.depth_to_space(torch.cat( (self.out_conv(x),
+                                                                             self.out_conv1(x),
+                                                                             self.out_conv2(x),
+                                                                             self.out_conv3(x)), 1), 2)
+                            x = torch.sigmoid(x)
+                        else:
+                            x = self.out_conv(x)
+                            x = torch.sigmoid(x)
+                        if _t32:
+                            x = x.half()      # sigmoid 输出 0~1，转回 fp16 安全
+
+                    # ---- mask 分支：fp16 下会溢出，走 fp32 ----
+                    # 实测 DF-UDT416 在 fp16 下 pred_dst_dstm 有 3000 个 nan
+                    # （占 416x416x2 的 0.87%），而主分支 out_conv 是干净的。
+                    # 原因：upscalem 链把 inter 的输出（max≈76）放大到超过 65504，
+                    # 溢出成 inf，下一步 inf-inf 就变 nan。
+                    # mask 分支通道只有 d_mask_ch*8（416 配置下是 208），而主分支
+                    # 是 d_ch*8=640，所以这段换 fp32 的代价远小于主分支。
+                    _m32 = _in_fp16_autocast() or (z.dtype == torch.float16)
+                    with (_no_autocast() if _m32 else nullcontext()):
+                        _zm = z.float() if _m32 else z
+                        m = self.upscalem0(_zm)
+                        m = self.upscalem1(m)
+                        m = self.upscalem2(m)
+
+                        if 't' in opts:
                             m = self.upscalem3(m)
+                            if 'd' in opts:
+                                m = self.upscalem4(m)
+                        else:
+                            if 'd' in opts:
+                                m = self.upscalem3(m)
 
-                    m = torch.sigmoid(self.out_convm(m))
+                        m = torch.sigmoid(self.out_convm(m))
+                        if _m32:
+                            m = m.half()    # sigmoid 输出 0~1，转回 fp16 安全
 
                     if use_fp16:
                         x = x.to(torch.float32)
