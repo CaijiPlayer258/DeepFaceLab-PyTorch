@@ -154,13 +154,53 @@ def iter_tensors(module):
                 if callable(gw):
                     out.extend([w for w in gw() if torch.is_tensor(w)])
         except Exception:                                  # noqa: BLE001
-            return out
+            pass
+    if out:
+        return out
+
+    # 3) 本项目模型的实际形态：层直接挂在实例属性上。
+    #
+    #    SAEHDModel 既是 nn.Module 也没有 get_layers —— 实测：
+    #        has parameters : False
+    #        has get_layers : False
+    #        is nn.Module   : False
+    #    而真正的权重在 self.encoder / self.inter_AB / self.inter_B /
+    #    self.decoder / self.decoder_src / self.decoder_dst 上，每个都是 leras
+    #    层、都有 get_weights()。
+    #
+    #    漏掉这条路径的后果：iter_tensors 返回空 -> weights_all_finite 走
+    #    「取不到就当通过」-> 权重烧成 nan 也检不出来，训练无限空转。
+    #    实测 DF-UDT416 就这样空转了 16000 步才被人眼发现。
+    try:
+        for name, attr in list(vars(module).items()):
+            if name.startswith("__"):
+                continue
+            gw = getattr(attr, "get_weights", None)
+            if not callable(gw):
+                continue
+            try:
+                out.extend([w for w in gw() if torch.is_tensor(w)])
+            except Exception:                              # noqa: BLE001
+                continue
+    except Exception:                                      # noqa: BLE001
+        pass
     return out
 
 
+_WARNED_NO_TENSORS = []
+
+
 def weights_all_finite(module) -> bool:
-    """抽检权重本身。取不到张量就当作通过（宁可漏报也别把训练打断）。"""
-    for p in iter_tensors(module):
+    """抽检权重本身。**取不到张量时返回 True 但会警告一次** ——
+    静默放行是以前那个 bug 的温床：整个检查根本没跑，界面却一切正常。"""
+    ts = iter_tensors(module)
+    if not ts:
+        tag = type(module).__name__
+        if tag not in _WARNED_NO_TENSORS:
+            _WARNED_NO_TENSORS.append(tag)
+            print("[精度] 无法从 %s 取到任何权重张量，权重有限性检查已跳过" % tag, flush=True)
+        return True
+    for p in ts:
         if not torch.is_tensor(p) or not p.is_floating_point():
             continue
         try:
