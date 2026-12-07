@@ -2603,6 +2603,11 @@ class SAEHDModel(ModelBase):
                 self._prec.update()
                 if not _g_ok:
                     self._maybe_degrade()
+        else:
+            # loss 本身非有限（fp16 前向溢出最常见：权重或激活超 65504）。
+            # 以前这里什么都不做 —— 于是 fp16 溢出后 loss 一直 nan、权重一直不变，
+            # 既不 step 也不降级，训练无限空转。实测 DF-UDT416 空转 16000 步。
+            self._maybe_degrade()
 
         # Update discriminators
         if D_code_loss is not None:
