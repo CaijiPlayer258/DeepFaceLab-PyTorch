@@ -106,6 +106,25 @@ def _draw_dynamic_text(cell, text, iter_val, position='bottom'):
     for c_idx, color in enumerate([b, g, r]):
         cell[:, :, c_idx] = np.where(mask_np > 0, color, cell[:, :, c_idx])
 
+def _opt_int(model, key, default):
+    """从 model.options 安全取整数。
+
+    `.get(key, default)` 在「key 存在但值是 None」时返回的是 None，不是 default ——
+    前端把空值当 null 发过来就会踩这个坑。`int(None)` 抛 TypeError，而主训练循环的
+    `except Exception` 会把它当成「训练异常」→ 保存后退出。表现就是「练一会自己停了」。
+    """
+    try:
+        v = model.options.get(key, default)
+    except Exception:                                      # noqa: BLE001
+        return int(default)
+    if v is None:
+        return int(default)
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return int(default)
+
+
 def trainerThread (s2c, c2s, e,
                     model_class_name = None,
                     saved_models_path = None,
@@ -496,6 +515,13 @@ def trainerThread (s2c, c2s, e,
                             except Exception:
                                 pass
                         else:
+                            # 空值不要写进 options：写过之后 `.get(k, 默认)` 返回 None，
+                            # 后面任何 int()/float() 都会炸。backup_interval 就吃过这个亏 ——
+                            # 训练跑几分钟后突然因 TypeError 保存退出，界面只显示「已停止」。
+                            # 只有 ct_mode 允许 None（= none 模式），单独放行。
+                            if v is None and k != 'ct_mode':
+                                io.log_info(f'[control] 忽略空值参数 {k}（保持 {old!r}）')
+                                continue
                             model.options[k] = v
                             io.log_info(f'[control] Model option {k}: {old} -> {v}')
 
@@ -654,8 +680,8 @@ def trainerThread (s2c, c2s, e,
                 io.log_info('开始训练。按“回车（Enter）”停止训练并保存模型。')
 
             last_backup_iter = model.get_iter()
-            model.max_backups = int(model.options.get('max_backups', 24))
-            backup_interval = int(model.options.get('backup_interval', 500))
+            model.max_backups = _opt_int(model, 'max_backups', 24)
+            backup_interval = _opt_int(model, 'backup_interval', 500)
 
             # execute_programs is optional; normalize to a safe iterable.
             if execute_programs is None:
@@ -804,7 +830,7 @@ def trainerThread (s2c, c2s, e,
                             break
                 
                 # 迭代间隔备份 (0 = 禁用自动备份)
-                _bi = int(model.options.get('backup_interval', 500))
+                _bi = _opt_int(model, 'backup_interval', 500)
                 if not is_reached_goal and _bi > 0 and (model.get_iter() - last_backup_iter) >= _bi:
                     last_backup_iter = model.get_iter()
                     model_save()
