@@ -15,6 +15,77 @@ if __name__ == "__main__":
         except Exception:
             pass
 
+    # ================= stdout 双写 + 断管容忍 =================
+    #
+    # serve 用 subprocess.PIPE 读训练的 stdout。用户关掉窗口 / Electron 退出时，
+    # serve 先走，管道写端断开 —— 训练进程下一次 print 就抛 BrokenPipeError，
+    # 被训练主循环的 except 当成「训练异常」→ 保存 → 退出。
+    #
+    # 表现就是「练一会自己停了」，而界面已经关了，用户完全看不到原因。
+    # 实测线索：serve 日志停在 15:20:17，模型 dat 在 15:23:22 被保存，
+    # 里面 iter / loss_history 完整、0 个 nan —— 说明训练是被打断的，不是算错的。
+    #
+    # 这里包一层 stdout：
+    #   1. 所有输出同时追加到 workspace/.cache/_train_engine.log（引擎侧兜底）
+    #   2. 写原 stdout 失败（管道断开）就静默丢弃，训练继续跑
+    class _TeeStdout:
+        def __init__(self, stream):
+            self._s = stream
+            self._f = None
+            try:
+                from pathlib import Path as _P
+                _root = _P(__file__).resolve().parents[2]      # app/engine/main.py -> 项目根
+                _p = _root / "workspace" / ".cache" / "_train_engine.log"
+                _p.parent.mkdir(parents=True, exist_ok=True)
+                self._f = open(_p, "a", encoding="utf-8", errors="replace", buffering=1)
+            except Exception:
+                self._f = None
+
+        def write(self, data):
+            if self._f is not None:
+                try:
+                    self._f.write(data)
+                except Exception:
+                    pass
+            if self._s is not None:
+                try:
+                    self._s.write(data)
+                    self._s.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    # 管道断了：丢掉这一份，别让训练因为「没人看输出」而终止
+                    self._s = None
+            try:
+                return len(data)
+            except Exception:
+                return 0
+
+        def flush(self):
+            for _st in (self._f, self._s):
+                if _st is not None:
+                    try:
+                        _st.flush()
+                    except Exception:
+                        pass
+
+        def isatty(self):
+            return False
+
+        def fileno(self):
+            if self._s is not None:
+                try:
+                    return self._s.fileno()
+                except Exception:
+                    pass
+            raise OSError("stdout has no file descriptor")
+
+    try:
+        import sys as _sys0
+        if not isinstance(_sys0.stdout, _TeeStdout):
+            _sys0.stdout = _TeeStdout(_sys0.stdout)
+    except Exception:
+        pass
+    # =========================================================
+
     from core.leras import nn
     nn.initialize_main_env()
     import os
