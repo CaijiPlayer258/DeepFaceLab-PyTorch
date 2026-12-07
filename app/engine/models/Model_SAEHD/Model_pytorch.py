@@ -864,6 +864,25 @@ class SAEHDModel(ModelBase):
         self.use_bf16 = (self.precision == 'bf16')
         self.use_fp16 = (self.precision == 'fp16')
         self.use_fp8 = (self.precision == 'fp8')
+
+        # ★ fp16 + 大模型 = 必然溢出，开训前就说清楚。
+        #   实测 DF-UDT416（r416/ae320）：encoder 的激活值逐层放大约 10 倍，
+        #   down5 的 conv 输出 65500，正好顶到 fp16 上限 65504，每步都 nan。
+        #   而 bf16 只比 fp16 慢 6%（实测 3.95 vs 3.73 ms），没有任何理由赌 fp16。
+        #   详细数据见 app/docs/50-FP16-OVERFLOW.md。
+        if self.precision == "fp16" and self.is_training:
+            try:
+                _res = int(self.options.get("resolution", 0) or 0)
+                _ae = int(self.options.get("ae_dims", 0) or 0)
+                if _res >= 384 or _ae >= 320:
+                    io.log_info(
+                        "[精度] 提醒：resolution=%d、ae_dims=%d 这个量级用 fp16 很容易溢出"
+                        "（encoder 激活值会突破 fp16 上限 65504）。\n"
+                        "       如果前几步 loss 出现 nan，会自动降级到 bf16 继续训练；"
+                        "想一步到位就把训练精度改成 bf16 —— 实测只慢 6%%。"
+                        % (_res, _ae))
+            except Exception:                                  # noqa: BLE001
+                pass
         # 精度状态机：scaler / NaN 计数 / 自动降级都在这里面
         self._prec = precision.PrecisionKeeper(
             self.precision, enabled=bool(self.is_training),
