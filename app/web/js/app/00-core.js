@@ -383,13 +383,27 @@
     }
   }
   var _exTimer = null;
+  /* 刚点「导出」之后的宽限期（毫秒时间戳）。
+     后端 _export_worker 是另起的线程，POST 返回时它可能还没把 running 置成 true；
+     而「点导出 → go("export")」会立刻触发一次 exPoll，拿到 running=false。
+     以前这里会把刚画好的「加载权重 · 转圈」覆盖成 idle（三格全灰 + 0%），
+     并 clearInterval —— 于是整个导出过程中步进器一动不动，只有最后弹一条 toast。
+     宽限期内：running=false 一律当成「worker 还没置位」，既不画也不停。 */
+  var _exGraceUntil = 0;
+  window.__exGrace = function (ms) { _exGraceUntil = Date.now() + (ms || 4000); };
   function exPoll() {
     fetch("/api/models/export/status").then(function (r) { return r.json(); }).then(function (st) {
-      exPaint(st);
+      var _grace = Date.now() < _exGraceUntil;
+      /* error / done 是终态，任何时候都要如实画出来，不受宽限期影响 */
+      var _final = st && (st.step === "error" || st.step === "done");
+      if (!_grace || _final || (st && st.running)) exPaint(st);
       if (st && st.running) {
         if (!_exTimer) _exTimer = setInterval(exPoll, 400);
-      } else {
+      } else if (_final || !_grace) {
         if (_exTimer) { clearInterval(_exTimer); _exTimer = null; }
+      } else if (!_exTimer) {
+        /* worker 还没起来：宽限期内继续慢速轮询，别干等 */
+        _exTimer = setInterval(exPoll, 400);
       }
     }).catch(function () {
       if (_exTimer) { clearInterval(_exTimer); _exTimer = null; }

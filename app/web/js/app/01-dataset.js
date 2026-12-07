@@ -1637,6 +1637,9 @@
       if (expBtn.disabled) return;
       expBtn.disabled = true;
       expBtn.textContent = "导出中…";
+      /* 先开宽限期：go("export") 会立刻触发一次 exPoll，那时 worker 还没置 running，
+         没有宽限期就会把步进器画成 idle 并停止轮询（导出全程 0% 全灰）。 */
+      if (window.__exGrace) window.__exGrace(4000);
       /* 进度放独立页（#p-export）：进去之后由 exPoll 每 400ms 画一次 */
       if (window.go) go("export");
       if (window.__exPaint) window.__exPaint({ step: "load", name: m.name, percent: 0,
@@ -1649,6 +1652,9 @@
           return d;
         }); })
         .then(function () {
+          /* POST 返回时 worker 可能刚起：重新拉一次，并续上宽限期 */
+          if (window.__exGrace) window.__exGrace(2500);
+          if (window.__exPoll) { try { window.__exPoll(); } catch (e0) {} }
           var t = setInterval(function () {
             fetch("/api/models/export/status").then(function (r) { return r.json(); }).then(function (d) {
               if (d.running) return;   /* 页面自己在画，这里只等结果 */
