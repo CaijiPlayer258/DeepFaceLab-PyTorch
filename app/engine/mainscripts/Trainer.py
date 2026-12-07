@@ -680,8 +680,8 @@ def trainerThread (s2c, c2s, e,
                 io.log_info('开始训练。按“回车（Enter）”停止训练并保存模型。')
 
             last_backup_iter = model.get_iter()
-            model.max_backups = _opt_int(model, 'max_backups', 24)
-            backup_interval = _opt_int(model, 'backup_interval', 500)
+            model.max_backups = _opt_int(model, 'max_backups', 3)
+            backup_interval = _opt_int(model, 'backup_interval', 1000)
 
             # execute_programs is optional; normalize to a safe iterable.
             if execute_programs is None:
@@ -830,7 +830,7 @@ def trainerThread (s2c, c2s, e,
                             break
                 
                 # 迭代间隔备份 (0 = 禁用自动备份)
-                _bi = _opt_int(model, 'backup_interval', 500)
+                _bi = _opt_int(model, 'backup_interval', 1000)
                 if not is_reached_goal and _bi > 0 and (model.get_iter() - last_backup_iter) >= _bi:
                     last_backup_iter = model.get_iter()
                     model_save()
