@@ -35,7 +35,22 @@ _ID_LOSS_W = float(os.environ.get("DFL_ID_LOSS_W", "0") or 0.0)
 # 只对哪条路径加 ID：
 #   both  = 重建 pred_src_src + 换脸 pred_src_dst（默认）
 #   recon = 只对重建项加（不碰换脸路径，也不多跑一次 decoder 前向）
-_ID_LOSS_MODE = (os.environ.get("DFL_ID_LOSS_MODE", "both") or "both").strip().lower()
+# ★ 默认 recon，不是 both。
+#
+#   both 会额外把 `pred_src_dst` 也拿去和 `target_src` 比身份，但这两个张量的
+#   **姿态/角度/表情本来就不一样**（pred_src_dst = dst 的姿态 + src 的脸，
+#   target_src = src 的姿态 + src 的脸，这是 DF 架构的设计）。
+#
+#   于是 `1 - cos` 里混着「角度差」和「身份差」两种成分。梯度会去压角度差，
+#   而角度由输入 code 决定 —— decoder 只能靠**忽略 code 里的角度信息**来降低 loss，
+#   最终输出趋向一个固定的正脸姿态。实测 across（不同输入间的输出差异，真实脸约 24）
+#   从 7.7 掉到 0.4，即完全塌陷。详见 docs/42-ID-LOSS.md 的 B/C 组。
+#
+#   recon 只约束 `pred_src_src` vs `target_src`（同源同姿态），1-cos 里只有身份差，
+#   0.15 权重下 across 6.2，可用。
+#
+#   要用 both 的话必须显式设 DFL_ID_LOSS_MODE=both，并接受塌陷风险。
+_ID_LOSS_MODE = (os.environ.get("DFL_ID_LOSS_MODE", "recon") or "recon").strip().lower()
 _ID_LOSS_SWAP = _ID_LOSS_MODE not in ("recon", "src", "src_only")
 _ARC_CACHE = {}
 

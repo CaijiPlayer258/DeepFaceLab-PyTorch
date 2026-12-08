@@ -238,3 +238,60 @@ workspace\_idloss_exp\plot_curves.py   :: 三条曲线
 4. **同一个进程不能连加载两个模型**：`ModelBase.__init__` 的 `io.input_skip_pending()` 每次都 `os.fdopen(sys.stdin.fileno())`，第二次 WinError 6。一个进程一个模型。
 5. **Laplacian 不吃 float32 源 + CV_64F 目标**，算锐度前先转 uint8。
 6. **评估必须看 `across`**，只看 ArcFace cos 会被常数偏置骗（B 组 0.45 是假的）。
+
+---
+
+## 十、为什么 `both` 会塌：姿态不一致（用户诊断，2026-12）
+
+本文前面记录了 B/C 组（`both` 模式）会塌陷，但只写了「直接约束换脸路径」，
+**没给出机制**。用户指出根因：
+
+> `pred_src_dst` 的角度、表情无法保证和 `target_src` 一样，这是问题。
+
+### 代码层确认
+
+```python
+# Model_pytorch.py:1978  (_forward_df)
+pred_src_dst, pred_src_dstm = self.decoder_src(dst_code)
+#   dst_code = inter(encoder(warped_dst))  →  dst 的姿态/角度/表情
+#   但脸是 src 的身份（decoder_src 是谁的解码器）
+```
+
+所以被比较的两个张量：
+
+| | 姿态来源 | 身份来源 |
+|---|---|---|
+| `pred_src_dst` | **dst** | src |
+| `target_src` | **src** | src |
+
+**身份一致，姿态不一致** —— 而且不一致是 DF 架构的设计目的，不是 bug。
+
+### 为什么会塌
+
+`1 - cos(ArcFace(pred_src_dst), ArcFace(target_src))` 里混着两种成分：
+
+1. 身份差（想要的信号）
+2. **角度差（噪声）**
+
+梯度会去压角度差。而角度由输入 `dst_code` 决定 —— decoder 要降低 loss，
+**最省力的办法是学会忽略 code 里的角度信息**，输出一个固定的正脸姿态。
+于是不同输入产生相同输出，`across` 崩到 0.4。
+
+`recon` 不受影响：`pred_src_src` 与 `target_src` 同源同姿态，`1-cos` 里只有身份差。
+
+### 处置
+
+`_ID_LOSS_MODE` 的**默认值从 `both` 改为 `recon`**（`Model_pytorch.py:38`）。
+要用 `both` 必须显式设 `DFL_ID_LOSS_MODE=both`，并接受塌陷风险。
+
+### 遗留问题
+
+换脸路径（`pred_src_dst`）的身份监督在原理上是需要的 —— 它是 SAEHD 原版训练里
+**唯一能约束换脸输出的信号**（像素损失用不了，因为没有「dst 姿态下的 src 脸」这个
+ground truth）。但跨姿态比 ArcFace 不可靠。
+
+可能的改进方向（未验证）：
+
+- 只在 `src` / `dst` 姿态接近的 batch 上算这一路（需要姿态估计 + 阈值筛样本）
+- 用对姿态更鲁棒的人脸识别模型（如 AdaFace / MagFace 的跨姿态版本）
+- 把 `pred_src_dst` 对齐到 `target_src` 姿态后再比（引入额外 warp，会改变语义）
