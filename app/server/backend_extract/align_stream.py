@@ -31,6 +31,13 @@ from concurrent.futures import ThreadPoolExecutor as _TPE
 _WPOOL = _TPE(max_workers=4, thread_name_prefix="dfljpg")
 
 
+# 默认锚点。为什么不用环境变量当默认：**Electron 从桌面图标启动时读不到**
+# PowerShell 里 `$env:DFL_ALIGN_ANCHOR` 设的值（父进程环境才传得下去），
+# 实测踩过一次 —— 设了变量、重启了 serve、重切完数值一个字没变，白白排查一轮。
+# 要临时换用环境变量覆盖这个默认值即可。
+_ANCHOR_DEFAULT = "eyes"
+
+
 def _align_anchor(pts68, box=None):
     """画布中心用哪一点（原图坐标）；返回 None = 沿用 facelib 的模板构图。
 
@@ -47,7 +54,7 @@ def _align_anchor(pts68, box=None):
         centroid          68 点质心当锚点
         box               检测框中心当锚点
     """
-    mode = str(os.environ.get("DFL_ALIGN_ANCHOR", "template")).strip().lower()
+    mode = str(os.environ.get("DFL_ALIGN_ANCHOR", _ANCHOR_DEFAULT)).strip().lower()
     if mode in ("", "template", "0", "off", "false"):
         return None
     try:
