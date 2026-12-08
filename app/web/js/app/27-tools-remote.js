@@ -372,7 +372,14 @@
     var m = window.__cfgModel || (window.MODELS || [])[0] || MODELS[0];
     if (!m) { saveState("none", "还没选中模型"); return; }
     var patch = collectCfgPatch();
-    if (!Object.keys(patch).length) { saveState("none", "参数还是原来的值"); return; }
+    if (!Object.keys(patch).length) {
+      /* 无改动时把「哪些键被判成没变、当前值和基线各是什么」挂到 title，
+         鼠标停在按钮上就能看到 —— 不用再靠猜。 */
+      var _dd = (window.__cfgDropped || []);
+      saveState("none", "参数还是原来的值" +
+        (_dd.length ? ("；判定未变：" + _dd.slice(0, 6).join(" / ")) : "；一个可保存的键都没读到"));
+      return;
+    }
     saveState("busy");
     fetch("/api/models/" + encodeURIComponent(m.name) + "/config", {
       method: "POST", headers: { "Content-Type": "application/json" },

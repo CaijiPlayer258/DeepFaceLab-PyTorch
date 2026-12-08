@@ -811,6 +811,12 @@
     var box = $("cfgBox");
     if (!box) return;
     box.querySelectorAll("[data-cfg]").forEach(function (el) {
+      /* 用户已经动过的行**不能**重置基线。
+         这个函数被一个 setTimeout(0) 调用（等设备下拉到货后重填一轮），
+         如果那轮晚到、而用户已经开始改值，无差别重置就会把用户的改动吸收成
+         「原始值」，下一次保存判定成「参数还是原来的值」—— 表现就是
+         「第一次能存，第二次怎么改都存不了，必须重开应用」。 */
+      if (el.dataset.dirty === "1") return;
       if (el.dataset.missing === "1") {
         /* 模型里没有这个键 → 不记基线；用户真改过（dirty）时 collectCfgPatch 会把它写进去 */
         delete el.dataset.v0;
@@ -891,6 +897,7 @@
   function collectCfgPatch(all) {
     var box = $("cfgBox");
     var patch = {};
+    window.__cfgDropped = [];
     if (!box) return patch;
     /* 只有这 7 个是「创建后不可改」的结构参数（和 app.py 的 _CFG_STRUCTURAL、
        routes_models._STRUCTURAL_KEYS 三处必须一致）。
@@ -956,7 +963,12 @@
           /* dat 里没有这个键 + 用户动过 → 就算值刚好等于界面默认值也要写进去。
              否则"把最大备份数设成默认的 3"永远存不进模型（这就是用户报的那个 bug）。 */
           var _force = (el.dataset.missing === "1" && el.dataset.dirty === "1");
-          if (!_force && nowV === String(el.dataset.v0)) delete patch[k];
+          if (!_force && nowV === String(el.dataset.v0)) {
+            /* 记下「被判成没改」的行，保存无改动时挂到按钮 title 上，方便定位。 */
+            try { window.__cfgDropped.push(k + " 当前=" + nowV + " 基线=" + el.dataset.v0); }
+            catch (e3) {}
+            delete patch[k];
+          }
         }
       }
     });
