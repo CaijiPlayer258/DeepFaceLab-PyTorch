@@ -16,12 +16,53 @@ from core.leras.archis.ArchiBase import ArchiBase
 _FP16_SAFE_MAX = 60000.0
 
 
+# 每层保险：把超界的激活**按 2 的幂缩放**回安全区，而不是裁剪。
+#
+# 为什么不用 clamp：clamp 到 60000 会把 3.9e6 的值压成 60000，等于把这一层
+# 的信息全丢掉（98%），下一层看到的是「一片饱和」。缩放只移动指数位，
+# 尾数（也就是方向和相对大小）完整保留，fp16 的 10 位有效数字一点都不损失。
+#
+# 代价：数值被压到 O(1) 之后网络行为变了（等价于每层做了一次动态归一化），
+# 老权重直接接着练会抖。适合新开一个脸/重训场景。
+# 开关：DFL_FP16_GUARD=1。仅在 fp16 下生效。
+_FP16_GUARD = str(__import__("os").environ.get("DFL_FP16_GUARD", "0")).strip().lower() \
+    in ("1", "on", "yes", "true")
+# 缩放目标：超过这个量级就往下缩，留足余量给后面的 conv 累加
+_FP16_GUARD_MAX = 8000.0
+
+
+def _fp16_guard(x):
+    """fp16 下把 max|x| 压回 _FP16_GUARD_MAX 以内（按 2 的幂，无损）。
+
+    torch.ldexp(x, -k) 只改指数，不重算尾数 —— 对 fp16 是精确的，
+    所以这一步不引入任何舍入误差，只把「量级」搬走。
+    """
+    if not torch.is_tensor(x) or x.dtype != torch.float16:
+        return x
+    try:
+        m = float(x.abs().max())
+    except Exception:
+        return x
+    if not (m > _FP16_GUARD_MAX):        # 没超界：恒等，零开销
+        return x
+    if m != m or m == float("inf"):      # 已经是 nan/inf：交给外层处理
+        return x
+    k = 0
+    while m > _FP16_GUARD_MAX:
+        m *= 0.5
+        k += 1
+    return torch.ldexp(x, -k)
+
+
 def _fp16_clamp(x, limit=_FP16_SAFE_MAX):
     """fp16 下把超范围的值截断，防止 inf 往下传。其它 dtype 原样返回。
 
     torch.clamp 在 fp16 上对 ±inf 输入也是安全的（直接落在边界上）。
+    DFL_FP16_GUARD=1 时改用 _fp16_guard（缩放而不是截断）。
     """
     if torch.is_tensor(x) and x.dtype == torch.float16:
+        if _FP16_GUARD:
+            x = _fp16_guard(x)
         return torch.clamp(x, -limit, limit)
     return x
 
