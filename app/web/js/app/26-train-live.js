@@ -414,7 +414,7 @@
              （runctl 的 ITER_RE 把日志行 [#iter][ms][lr][src][dst] 之后的所有 [x]
               依次接到 iter/src/dst 后面，第一个就是 gan）
              老后端只给 3 列，h[4+] 全是 undefined，下面统一补 0 ——
-             partsChartSVG 对全 0 的项会自动跳过，不会画空图。 */
+             chartSVG 对全 0 的项会自动跳过，不会画空线。 */
           var PKEYS = ["dssim", "mse", "em", "mask", "edge", "vgg", "id", "style"];
           var PKBASE = 4;              /* 跳过 iter / src / dst / gan */
           var hp = {};
@@ -433,8 +433,7 @@
           if (box && sig !== window.__chartSig) {
             window.__chartSig = sig;
             window.__chartLive = true;
-            box.innerHTML = chartSVG({ src: hs, dst: hd }) +
-                            partsChartSVG({ parts: hp });
+            box.innerHTML = chartSVG({ src: hs, dst: hd, parts: hp });
             if ($("chartHint")) $("chartHint").textContent = "最近 " + hs.length + " iter（实时）";
           }
           if ($("chartAvg")) {
@@ -1054,7 +1053,7 @@
     /* loss 曲线：先用模型里存的历史占位，训练跑起来之后改画实时 history */
     window.__chartLive = false;
     if (box && m && m.spark && m.spark.src && m.spark.src.length) {
-      box.innerHTML = chartSVG(m.spark) + partsChartSVG(m.spark) + ganChartSVG(m.spark);
+      box.innerHTML = chartSVG(m.spark) + ganChartSVG(m.spark);
       var avg = m.spark.src.slice(-100);
       var mean = avg.reduce(function (a, b) { return a + b; }, 0) / (avg.length || 1);
       if ($("chartAvg")) $("chartAvg").textContent = mean.toFixed(4);
@@ -1065,6 +1064,7 @@
 
   function chartSVG(spark) {
     var s = (spark && spark.src) || [], d = (spark && spark.dst) || [];
+    var pz = (spark && spark.parts) || {};
     if (!s.length && !d.length) return "";
     /* 两条曲线共用一套纵轴，才能直接比高低 */
     var all = s.concat(d);
@@ -1100,82 +1100,64 @@
       grid += '<line x1="0" y1="' + y + '" x2="' + W + '" y2="' + y +
         '" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>';
     });
+
+    /* ---- 逐项损失：直接叠在这一张图里 ----
+       量级和 src/dst 差得极多（dssim ~3、mask ~0.02），共用纵轴会把小的压成直线，
+       所以每条各自归一化到自己的 min~max，只用来比形状与趋势。
+       全 0 的项 = 该损失没开启，不画。 */
+    var partLines = "", partLegend = "";
+    if (typeof PART_META !== "undefined") {
+      PART_META.forEach(function (pm) {
+        var arr = pz[pm[0]] || [];
+        if (arr.length < 2) return;
+        var nz = 0;
+        for (var i = 0; i < arr.length; i++) if (Math.abs(arr[i]) > 1e-9) nz++;
+        if (nz < 2) return;
+        var mn = Math.min.apply(null, arr), mx = Math.max.apply(null, arr);
+        var spn = (mx - mn) || 1;
+        var o = [];
+        for (var j = 0; j < arr.length; j++) {
+          var px = (j / (arr.length - 1 || 1)) * W;
+          var py = H - ((arr[j] - mn) / spn) * (H - 10) - 5;
+          o.push(px.toFixed(1) + "," + py.toFixed(1));
+        }
+        partLines += '<polyline fill="none" stroke="' + pm[1] + '" stroke-width="1.1"' +
+          ' opacity=".9" vector-effect="non-scaling-stroke" stroke-linejoin="round"' +
+          ' stroke-linecap="round" points="' + o.join(" ") + '"/>';
+        var lv = arr[arr.length - 1];
+        partLegend += '<span class="plegend"><i style="background:' + pm[1] + '"></i>' +
+          (PART_LABEL[pm[0]] || pm[0]) + ' <b>' +
+          (Math.abs(lv) >= 1 ? lv.toFixed(2) : lv.toFixed(4)) + '</b></span>';
+      });
+    }
+
     return '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none">' + grid +
+      partLines +
       poly(d, "var(--chart-dst)", ".8", ".35") +
       poly(s, "var(--chart-src)", ".8", ".35") +
       polyS(d, "var(--chart-dst)") +
       polyS(s, "var(--chart-src)") +
-      "</svg>";
+      "</svg>" +
+      (partLegend
+        ? '<div class="partslegend" style="display:flex;flex-wrap:wrap;gap:2px 14px;' +
+          'justify-content:flex-end;font-size:11px;line-height:1.5;margin-top:2px;">' +
+          '<span style="color:#f0a04b;font-weight:700;">v3</span>' + partLegend + '</div>'
+        : "");
   }
 
   /* 逐项损失曲线：dssim / mse / 眼嘴 / 遮罩 / 边缘 / VGG / ID / 风格。
      量级差得极多（dssim ~3、mask ~0.02），共用纵轴会把小的压成直线，
      所以每条各自归一化到自己的 min~max，主看形状与趋势；图例里标当前值。
      全 0 的项 = 该损失没开启，不画、不占地方（和 ganChartSVG 同一套判断）。 */
+  /* 颜色不能和主图撞：src 是 --chart-src（蓝）、dst 是 --chart-dst（橙），
+     所以分量线全部另用一套色，靠「细线 + 主图粗线」再多一层区分。 */
   var PART_META = [
-    ["dssim", "var(--chart-src)"], ["mse", "var(--chart-dst)"],
-    ["em", "#e8b45a"], ["mask", "#c47fe0"], ["edge", "#7fc7e0"],
-    ["vgg", "#e07f9f"], ["id", "#f0a04b"], ["style", "#9aa0a6"]
+    ["dssim", "#7fe0c0"], ["mse", "#d9a441"],
+    ["em", "#a8e05f"], ["mask", "#c47fe0"], ["edge", "#7fc7e0"],
+    ["vgg", "#e07f9f"], ["id", "#ff6b6b"], ["style", "#9aa0a6"]
   ];
   var PART_LABEL = { dssim: "DSSIM", mse: "MSE", em: "眼嘴", mask: "遮罩",
                      edge: "边缘", vgg: "VGG", id: "ID", style: "风格" };
-
-  function partsChartSVG(spark) {
-    var parts = (spark && spark.parts) || {};
-    var act = [];
-    PART_META.forEach(function (p) {
-      var a = parts[p[0]] || [];
-      if (a.length < 2) return;
-      var nz = 0;
-      for (var i = 0; i < a.length; i++) if (Math.abs(a[i]) > 1e-9) nz++;
-      if (nz < 2) return;
-      act.push([p[0], p[1], a]);
-    });
-    if (!act.length) return "";
-
-    var W = 600, H = 84, PADT = 6, PADB = 6;
-    var grid = "";
-    [0, 0.5, 1].forEach(function (f) {
-      var y = (PADT + (H - PADT - PADB) * f).toFixed(1);
-      grid += '<line x1="0" y1="' + y + '" x2="' + W + '" y2="' + y +
-        '" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>';
-    });
-
-    var lines = "", legend = "";
-    act.forEach(function (it) {
-      var a = it[2];
-      var mn = Math.min.apply(null, a), mx = Math.max.apply(null, a);
-      var span = (mx - mn) || 1;
-      var pts = [];
-      for (var i = 0; i < a.length; i++) {
-        var x = (i / (a.length - 1 || 1)) * W;
-        var y = H - PADB - ((a[i] - mn) / span) * (H - PADT - PADB);
-        pts.push(x.toFixed(1) + "," + y.toFixed(1));
-      }
-      lines += '<polyline fill="none" stroke="' + it[1] + '" stroke-width="1.4"' +
-        ' vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"' +
-        ' points="' + pts.join(" ") + '"/>';
-      var last = a[a.length - 1];
-      var val = (Math.abs(last) >= 1 ? last.toFixed(2) : last.toFixed(4));
-      legend += '<span class="plegend"><i style="background:' + it[1] + '"></i>' +
-        (PART_LABEL[it[0]] || it[0]) + ' <b>' + val + '</b></span>';
-    });
-
-    /* height / width 作为 SVG 的 presentation attribute 直接写在标签上：
-       CSS 万一没热更新（Electron 对 app.css 的缓存很顽固），SVG 会按默认
-       比例撑到 150px 高，把曲线画到卡片外面盖住下面的预览。
-       这两个属性不依赖任何样式表。 */
-    /* 【v3】这个标记用来判断「新代码到底有没有到浏览器」：
-       界面上看不到 v3，说明加载的仍是缓存里的旧 app.js。 */
-    return '<div class="partslegend" style="display:flex;flex-wrap:wrap;gap:9px 14px;font-size:11px;line-height:1.5;">' +
-      '<span style="color:#f0a04b;font-weight:700;">v3</span>' + legend + '</div>' +
-      '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none"' +
-      /* 必须写成**内联 style**：app.css 里有 `.chartbox svg { height: 100% }`，
-         CSS 规则会盖掉 SVG 的 height 属性（presentation attribute 优先级最低），
-         于是这张 84px 的分量图被拉成整个 chartbox 的 168px，把曲线顶到卡片外面。 */
-      ' class="chartparts" style="display:block;width:100%;height:' + H + 'px;">' +
-      grid + lines + "</svg>";
-  }
 
   /* GAN 判别器 loss 单独一张小图：它的量级（0~1.4）和 dssim（2~4）差一个数量级，
      挤进上面那张共享纵轴的图会把 src/dst 压成一条直线，所以给独立纵轴。
