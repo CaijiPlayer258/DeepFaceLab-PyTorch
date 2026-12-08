@@ -50,6 +50,20 @@ def _align_anchor(pts68, box=None):
     mode = str(os.environ.get("DFL_ALIGN_ANCHOR", "template")).strip().lower()
     if mode in ("", "template", "0", "off", "false"):
         return None
+    try:
+        _a = np.asarray(pts68, dtype=np.float64).reshape(-1, 2)
+    except Exception:                                              # noqa: BLE001
+        return None
+    if mode in ("eyes", "eye"):
+        # ★ 两眼中心：脸型怎么变、下颌点怎么飘，这两点都不动。
+        # 68 点质心会跟着下颌点漂（低头时下颌往下跑，质心跟着下移），
+        # 所以它只把位置差改善一半；眼睛才是真正稳定的参考。
+        try:
+            c = ( _a[36:42].mean(axis=0) + _a[42:48].mean(axis=0) ) / 2.0
+            if np.all(np.isfinite(c)):
+                return (float(c[0]), float(c[1]))
+        except Exception:                                          # noqa: BLE001
+            pass
     if mode == "box" and box is not None:
         try:
             b = [float(v) for v in box]
