@@ -409,6 +409,10 @@
         note = cold.length ? ("要重启训练才生效：" + cold.slice(0, 4).join("、")) : "下次启动训练时生效";
       }
       saveState("ok", note);
+      /* ★ 基线提交到刚落盘的值。不做这一步，「再点一次保存」会把同一批改动重新
+         发一遍（v0 还停在加载时），后端算出 count=0 → 按钮显示「参数还是原来的值」，
+         而且永远不会跳转 —— 用户看到的就是「几次之后永远说没变化」。 */
+      try { if (window.commitCfgBaseline) window.commitCfgBaseline(); } catch (e5) {}
       /* 热更新完立刻回训练视图。用户是「改一下 → 应用 → 马上看曲线怎么走」的节奏，
          留在参数页还得再点一次返回。失败时不跳（catch 里不动），方便就地改。
          ★ 双保险：window.go 被四个文件层层 wrap 过（00-core / 40-train-extra /
