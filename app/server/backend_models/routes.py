@@ -230,6 +230,22 @@ def model_config_set(name: str, body: dict):
     legacy_after = dict(legacy or {})
     legacy_after.update({"detected": False, "source": "saved", "report": [],
                          "counts": {}, "reasons": []})
+    # ★ 落盘一行：谁在什么时候保存了什么、算出来的 changed 是哪些。
+    #
+    # 为什么需要：前端「点保存说无改动」这类问题，光看代码推不出来 —— 到底是
+    # 请求没发、发了但 patch 是空的、还是 patch 有值但值等于 opts，三种情况在
+    # 界面上表现一样。这一行能把它们分开。uvicorn 的 access log 在 pythonw
+    # 下被吞了，所以自己写文件。
+    try:
+        import datetime as _dtm
+        _logp = WORKSPACE / ".cache" / "_cfg_save.log"
+        _logp.parent.mkdir(parents=True, exist_ok=True)
+        with open(_logp, "a", encoding="utf-8") as _f:
+            _f.write("%s  %s  patch=%d  changed=%d  keys=%s\n" % (
+                _dtm.datetime.now().strftime("%m-%d %H:%M:%S"), name,
+                len(patch), len(changed), ",".join(list(changed)[:8]) or "-"))
+    except Exception:
+        pass
     return {"ok": True, "name": name, "changed": changed, "count": len(changed),
             "hot": hot, "need_restart": cold,
             "hot_applied": hot_applied, "hot_error": hot_error,
