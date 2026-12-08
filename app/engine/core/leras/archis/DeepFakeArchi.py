@@ -38,12 +38,26 @@ def _no_autocast():
         return nullcontext()
 
 
+# 调试开关：DFL_FP16_SAFE=0 关掉所有 fp32 安全区，整网走纯 fp16。
+#
+# 为什么要它：fp16 比 bf16 慢 ~66%（实测 450 vs 270 ms/iter）。慢的来源就是
+# 这几段 fp32 安全区 —— 每次 forward 都要 float() 转换 + fp32 卷积 + half() 转回，
+# 中间还有 fp32 的内存带宽翻倍。留这个开关是为了能**量化**那部分代价：
+# 关掉后速度应该回到 bf16 的水平，那就证明慢全部来自安全区，而不是 fp16 本身。
+#
+# ⚠️ 关掉会 nan（激活会冲过 65504），只用来做对照测量，不能拿来训练。
+_FP16_SAFE = str(__import__("os").environ.get("DFL_FP16_SAFE", "1")).strip().lower() \
+    not in ("0", "off", "no", "false")
+
+
 def _in_fp16_autocast():
     """当前是否处在 fp16 的 autocast 里。
 
     不能靠张量 dtype 判断 —— inter 的 dense 输出在某些路径上已经是 fp32，
     但后续 conv 仍会被 autocast 降到 fp16。只有这个查询是准的。
     """
+    if not _FP16_SAFE:
+        return False                # 调试：整网纯 fp16，不走安全区
     try:
         if not torch.is_autocast_enabled():
             return False
