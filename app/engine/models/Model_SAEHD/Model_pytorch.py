@@ -2134,7 +2134,25 @@ class SAEHDModel(ModelBase):
         e = m(y)
         return F.normalize(e, dim=1)
 
-    def _id_loss(self, pred, ref):
+    def _id_loss(self, pred, ref, mask=None):
+        """身份损失。pred / ref 都是 [B,3,H,W]、0~1、BGR。
+
+        mask 非 None 时，先把脸框外压成中性灰 0.5 再送 ArcFace —— **跟随
+        masked_training 的设置**：重建损失只看遮罩内，身份损失也应该只看遮罩内。
+
+        不这么做的话，背景像素会一起参与身份特征：ArcFace 吃的是整张 112x112，
+        反向时梯度均匀回传到所有像素，而背景在重建损失里没有任何约束（被 mask 挡住了），
+        于是被 id loss 的梯度推成彩色块。实测开 id_loss_power 之后脸框外出现青绿色网格。
+        """
+        if mask is not None:
+            _m = mask
+            if _m.shape[-2:] != pred.shape[-2:]:
+                _m = F.interpolate(_m, size=pred.shape[-2:], mode="bilinear",
+                                   align_corners=False)
+            if _m.shape[1] != pred.shape[1]:
+                _m = _m.expand(-1, pred.shape[1], -1, -1)
+            pred = pred * _m + (1.0 - _m) * 0.5
+            ref = ref * _m + (1.0 - _m) * 0.5
         a = self._arc_embed(pred)
         with torch.no_grad():
             b = self._arc_embed(ref)
@@ -2341,14 +2359,17 @@ class SAEHDModel(ModelBase):
 
         # ---- 身份损失（DFL_ID_LOSS_W>0 才生效；默认 0 时与基线逐位一致）----
         if self._id_power() > 0.0 and not skip_dst:
-            _l_id = self._id_loss(pred_src_src, target_src)
+            # 跟随 masked_training：开着就用同一份模糊遮罩（和重建损失一致），
+            # 关着就退回整图比较（和改动前逐位一致）。
+            _id_mask = target_srcm_blur if self.masked_training else None
+            _l_id = self._id_loss(pred_src_src, target_src, mask=_id_mask)
             if _ID_LOSS_SWAP:
                 _sw = fw.get("pred_src_dst") if isinstance(fw, dict) else None
                 if _sw is not None:
                     # 换脸输出 decoder_src(dst_code) 的身份也贴 src —— 这条路径
                     # 在 SAEHD 原版训练里从来没被任何 loss 约束过。
                     # DFL_ID_LOSS_MODE=recon 时**只**约束重建，不碰这里。
-                    _l_id = _l_id + self._id_loss(_sw, target_src)
+                    _l_id = _l_id + self._id_loss(_sw, target_src, mask=_id_mask)
             src_loss = src_loss + self._id_power() * _l_id
 
         return src_loss, dst_loss, extra_style_loss, extra_masked_gan_loss
