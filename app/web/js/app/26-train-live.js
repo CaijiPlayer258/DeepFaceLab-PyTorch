@@ -434,6 +434,8 @@
             window.__chartSig = sig;
             window.__chartLive = true;
             box.innerHTML = chartSVG({ src: hs, dst: hd, parts: hp });
+            var _cfp = document.getElementById("cfParts");
+            if (_cfp) _cfp.innerHTML = partsLegendHtml({ parts: hp });
             if ($("chartHint")) $("chartHint").textContent = "最近 " + hs.length + " iter（实时）";
           }
           if ($("chartAvg")) {
@@ -1054,6 +1056,8 @@
     window.__chartLive = false;
     if (box && m && m.spark && m.spark.src && m.spark.src.length) {
       box.innerHTML = chartSVG(m.spark) + ganChartSVG(m.spark);
+      var _cfh = document.getElementById("cfParts");
+      if (_cfh) _cfh.innerHTML = partsLegendHtml(m.spark);
       var avg = m.spark.src.slice(-100);
       var mean = avg.reduce(function (a, b) { return a + b; }, 0) / (avg.length || 1);
       if ($("chartAvg")) $("chartAvg").textContent = mean.toFixed(4);
@@ -1105,7 +1109,7 @@
        量级和 src/dst 差得极多（dssim ~3、mask ~0.02），共用纵轴会把小的压成直线，
        所以每条各自归一化到自己的 min~max，只用来比形状与趋势。
        全 0 的项 = 该损失没开启，不画。 */
-    var partLines = "", partLegend = "";
+    var partLines = "";
     if (typeof PART_META !== "undefined") {
       PART_META.forEach(function (pm) {
         var arr = pz[pm[0]] || [];
@@ -1121,13 +1125,9 @@
           var py = H - ((arr[j] - mn) / spn) * (H - 10) - 5;
           o.push(px.toFixed(1) + "," + py.toFixed(1));
         }
-        partLines += '<polyline fill="none" stroke="' + pm[1] + '" stroke-width="1.1"' +
-          ' opacity=".9" vector-effect="non-scaling-stroke" stroke-linejoin="round"' +
+        partLines += '<polyline fill="none" stroke="' + pm[1] + '" stroke-width="1.4"' +
+          ' opacity=".95" vector-effect="non-scaling-stroke" stroke-linejoin="round"' +
           ' stroke-linecap="round" points="' + o.join(" ") + '"/>';
-        var lv = arr[arr.length - 1];
-        partLegend += '<span class="plegend"><i style="background:' + pm[1] + '"></i>' +
-          (PART_LABEL[pm[0]] || pm[0]) + ' <b>' +
-          (Math.abs(lv) >= 1 ? lv.toFixed(2) : lv.toFixed(4)) + '</b></span>';
       });
     }
 
@@ -1137,27 +1137,39 @@
       poly(s, "var(--chart-src)", ".8", ".35") +
       polyS(d, "var(--chart-dst)") +
       polyS(s, "var(--chart-src)") +
-      "</svg>" +
-      (partLegend
-        ? '<div class="partslegend" style="display:flex;flex-wrap:wrap;gap:2px 14px;' +
-          'justify-content:flex-end;font-size:11px;line-height:1.5;margin-top:2px;">' +
-          '<span style="color:#f0a04b;font-weight:700;">v3</span>' + partLegend + '</div>'
-        : "");
+      "</svg>";
+  }
+
+  /* 分量曲线的图例：写成和 src/dst 完全一样的 <span><i></i>名字 <b>值</b></span>，
+     <i> 由 .chartfoot i 那条规则画成 10x2 的横线，所以左边右边看着是一套东西。 */
+  function partsLegendHtml(spark) {
+    var pz = (spark && spark.parts) || {}, out = "";
+    PART_META.forEach(function (pm) {
+      var arr = pz[pm[0]] || [];
+      if (arr.length < 2) return;
+      var nz = 0;
+      for (var i = 0; i < arr.length; i++) if (Math.abs(arr[i]) > 1e-9) nz++;
+      if (nz < 2) return;              /* 该损失没开启 */
+      var lv = arr[arr.length - 1];
+      var val = (Math.abs(lv) >= 1 ? lv.toFixed(3) : lv.toFixed(5));
+      out += '<span><i style="background:' + pm[1] + '"></i>' +
+        (PART_LABEL[pm[0]] || pm[0]) + ' <b>' + val + '</b></span>';
+    });
+    return out;
   }
 
   /* 逐项损失曲线：dssim / mse / 眼嘴 / 遮罩 / 边缘 / VGG / ID / 风格。
      量级差得极多（dssim ~3、mask ~0.02），共用纵轴会把小的压成直线，
      所以每条各自归一化到自己的 min~max，主看形状与趋势；图例里标当前值。
      全 0 的项 = 该损失没开启，不画、不占地方（和 ganChartSVG 同一套判断）。 */
-  /* 颜色不能和主图撞：src 是 --chart-src（蓝）、dst 是 --chart-dst（橙），
-     所以分量线全部另用一套色，靠「细线 + 主图粗线」再多一层区分。 */
+  /* 只画这两条：身份损失和感知损失。
+     dssim / mse / 遮罩 / 边缘 / 眼嘴 / 风格虽然都记在 parts 里，但它们是
+     src_loss 的常规构成，量级稳定、涨了就是重建变差，单独画线只会挤满图表。
+     GAN 的判别器/生成器损失由下面 ganChartSVG 单独出一张小图。 */
   var PART_META = [
-    ["dssim", "#7fe0c0"], ["mse", "#d9a441"],
-    ["em", "#a8e05f"], ["mask", "#c47fe0"], ["edge", "#7fc7e0"],
-    ["vgg", "#e07f9f"], ["id", "#ff6b6b"], ["style", "#9aa0a6"]
+    ["vgg", "#e07f9f"], ["id", "#ff6b6b"]
   ];
-  var PART_LABEL = { dssim: "DSSIM", mse: "MSE", em: "眼嘴", mask: "遮罩",
-                     edge: "边缘", vgg: "VGG", id: "ID", style: "风格" };
+  var PART_LABEL = { vgg: "VGG", id: "ID" };
 
   /* GAN 判别器 loss 单独一张小图：它的量级（0~1.4）和 dssim（2~4）差一个数量级，
      挤进上面那张共享纵轴的图会把 src/dst 压成一条直线，所以给独立纵轴。
