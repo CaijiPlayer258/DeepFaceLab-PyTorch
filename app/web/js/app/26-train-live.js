@@ -1035,7 +1035,7 @@
     /* loss 曲线：先用模型里存的历史占位，训练跑起来之后改画实时 history */
     window.__chartLive = false;
     if (box && m && m.spark && m.spark.src && m.spark.src.length) {
-      box.innerHTML = chartSVG(m.spark) + ganChartSVG(m.spark);
+      box.innerHTML = chartSVG(m.spark) + partsChartSVG(m.spark) + ganChartSVG(m.spark);
       var avg = m.spark.src.slice(-100);
       var mean = avg.reduce(function (a, b) { return a + b; }, 0) / (avg.length || 1);
       if ($("chartAvg")) $("chartAvg").textContent = mean.toFixed(4);
@@ -1089,6 +1089,64 @@
       "</svg>";
   }
 
+  /* 逐项损失曲线：dssim / mse / 眼嘴 / 遮罩 / 边缘 / VGG / ID / 风格。
+     量级差得极多（dssim ~3、mask ~0.02），共用纵轴会把小的压成直线，
+     所以每条各自归一化到自己的 min~max，主看形状与趋势；图例里标当前值。
+     全 0 的项 = 该损失没开启，不画、不占地方（和 ganChartSVG 同一套判断）。 */
+  var PART_META = [
+    ["dssim", "var(--chart-src)"], ["mse", "var(--chart-dst)"],
+    ["em", "#e8b45a"], ["mask", "#c47fe0"], ["edge", "#7fc7e0"],
+    ["vgg", "#e07f9f"], ["id", "#f0a04b"], ["style", "#9aa0a6"]
+  ];
+  var PART_LABEL = { dssim: "DSSIM", mse: "MSE", em: "眼嘴", mask: "遮罩",
+                     edge: "边缘", vgg: "VGG", id: "ID", style: "风格" };
+
+  function partsChartSVG(spark) {
+    var parts = (spark && spark.parts) || {};
+    var act = [];
+    PART_META.forEach(function (p) {
+      var a = parts[p[0]] || [];
+      if (a.length < 2) return;
+      var nz = 0;
+      for (var i = 0; i < a.length; i++) if (Math.abs(a[i]) > 1e-9) nz++;
+      if (nz < 2) return;
+      act.push([p[0], p[1], a]);
+    });
+    if (!act.length) return "";
+
+    var W = 600, H = 84, PADT = 6, PADB = 6;
+    var grid = "";
+    [0, 0.5, 1].forEach(function (f) {
+      var y = (PADT + (H - PADT - PADB) * f).toFixed(1);
+      grid += '<line x1="0" y1="' + y + '" x2="' + W + '" y2="' + y +
+        '" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>';
+    });
+
+    var lines = "", legend = "";
+    act.forEach(function (it) {
+      var a = it[2];
+      var mn = Math.min.apply(null, a), mx = Math.max.apply(null, a);
+      var span = (mx - mn) || 1;
+      var pts = [];
+      for (var i = 0; i < a.length; i++) {
+        var x = (i / (a.length - 1 || 1)) * W;
+        var y = H - PADB - ((a[i] - mn) / span) * (H - PADT - PADB);
+        pts.push(x.toFixed(1) + "," + y.toFixed(1));
+      }
+      lines += '<polyline fill="none" stroke="' + it[1] + '" stroke-width="1.4"' +
+        ' vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"' +
+        ' points="' + pts.join(" ") + '"/>';
+      var last = a[a.length - 1];
+      var val = (Math.abs(last) >= 1 ? last.toFixed(2) : last.toFixed(4));
+      legend += '<span class="plegend"><i style="background:' + it[1] + '"></i>' +
+        (PART_LABEL[it[0]] || it[0]) + ' <b>' + val + '</b></span>';
+    });
+
+    return '<div class="partslegend">' + legend + '</div>' +
+      '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none" class="chartparts">' +
+      grid + lines + "</svg>";
+  }
+
   /* GAN 判别器 loss 单独一张小图：它的量级（0~1.4）和 dssim（2~4）差一个数量级，
      挤进上面那张共享纵轴的图会把 src/dst 压成一条直线，所以给独立纵轴。
      1.386 = 判别器在瞎猜（2·ln2，真/假两组 BCE 之和）；→0 判别器赢麻了、
@@ -1130,7 +1188,8 @@
     }
     return out;
   }
-
+
+
 /* 蓝色提示条的 × ：只在本次挂载内收起（刷新/重进训练页会重新出现），
    和 loadbanner 的行为保持一致 —— 它是状态，不是一次性提示。 */
 (function () {

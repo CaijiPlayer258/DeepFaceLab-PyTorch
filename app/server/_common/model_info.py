@@ -88,23 +88,48 @@ def _read_dat_info(dat_path: Path):
         return data, _info
 
 
+# loss_history 的列顺序（由 Model_SAEHD.onTrainOneIter 决定）。
+# 新增项一律往后追加，不要插在中间 —— 否则老 dat 的列会错位。
+_LOSS_PART_KEYS = ("dssim", "mse", "em", "mask", "edge", "vgg", "id", "style")
+_LOSS_PART_BASE = 3      # 前 3 列是 src_loss / dst_loss / gan_loss
+
+
 def _spark(loss_history, n=2500):
-    """取最后 n 次迭代，拆成 src / dst / gan 三条曲线。
+    """取最后 n 次迭代，拆成 src / dst / gan 三条主曲线 + 各损失分量。
 
     gan 是 GAN 判别器的 BCE loss（0.693 = 在瞎猜）。GAN 关着时恒 0，
     前端按「有没有非零值」决定画不画，不占地方。
+
+    parts 是逐项损失（dssim / mse / em / mask / edge / vgg / id / style），
+    只有新版本的 dat 才有这些列；老 dat 每行只有 3 列，parts 全为空数组，
+    前端据此不画分量图。
     """
     tail = loss_history[-n:] if len(loss_history) > n else loss_history
     src, dst, gan = [], [], []
+    parts = {k: [] for k in _LOSS_PART_KEYS}
+    has_parts = False
     for e in tail:
-        if isinstance(e, (list, tuple)) and len(e) >= 2:
-            try:
-                src.append(round(float(e[0]), 5))
-                dst.append(round(float(e[1]), 5))
-                gan.append(round(float(e[2]), 5) if len(e) >= 3 else 0.0)
-            except Exception:
-                pass
-    return {"src": src, "dst": dst, "gan": gan}
+        if not (isinstance(e, (list, tuple)) and len(e) >= 2):
+            continue
+        try:
+            src.append(round(float(e[0]), 5))
+            dst.append(round(float(e[1]), 5))
+            gan.append(round(float(e[2]), 5) if len(e) >= 3 else 0.0)
+        except Exception:
+            continue
+        for _i, _k in enumerate(_LOSS_PART_KEYS):
+            _idx = _LOSS_PART_BASE + _i
+            if len(e) > _idx:
+                try:
+                    parts[_k].append(round(float(e[_idx]), 6))
+                except Exception:
+                    parts[_k].append(0.0)
+                has_parts = True
+            else:
+                parts[_k].append(0.0)
+    if not has_parts:
+        parts = {}
+    return {"src": src, "dst": dst, "gan": gan, "parts": parts}
 
 
 def _preview_png(dat: dict, out: Path) -> bool:

@@ -6956,3 +6956,15 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
      blur 收到 6 —— 配上那圈 1px 边框，边界已经够清楚了，阴影只负责"浮起来"。 */
   box-shadow: 0 2px 6px 2px rgba(0, 0, 0, .32), 0 1px 2px rgba(0, 0, 0, .38);
 }
+
+/* 逐项损失曲线（dssim / mse / 眼嘴 / 遮罩 / 边缘 / VGG / ID / 风格）
+   每条各自归一化，所以纵轴刻度没有统一含义，只用来比形状和趋势。 */
+.partslegend { display: flex; flex-wrap: wrap; gap: 10px 14px;
+  padding: 8px 2px 0; font-size: 11px; line-height: 1.4;
+  color: var(--fg-dim, #8b93a1); }
+.partslegend .plegend { display: inline-flex; align-items: center; white-space: nowrap; }
+.partslegend .plegend i { display: inline-block; width: 8px; height: 8px;
+  border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.partslegend .plegend b { color: var(--fg, #d8dce3); font-weight: 600; margin-left: 4px;
+  font-variant-numeric: tabular-nums; }
+.chartparts { width: 100%; height: 84px; display: block; margin-top: 4px; }
