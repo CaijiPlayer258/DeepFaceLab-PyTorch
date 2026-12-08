@@ -230,17 +230,32 @@ def transform_points(points, mat, invert=False):
 
 
 def _affine_from_unit_square(mat_unit, output_size=SIZE, padding=PADDING,
-                             whole_face_shift=WHOLE_FACE_SHIFT):
+                             whole_face_shift=WHOLE_FACE_SHIFT, anchor=None):
     """单位方形 → 输出图的仿射矩阵（DFL get_transform_mat 的几何部分）。
 
     mat_unit 是「原图 → 单位方形」的相似变换；输出图把这个单位方形按 padding
     外扩，再把三个角点映到 (0,0)/(S,0)/(S,S)。
+
+    anchor（原图坐标的 2D 点）**只替换画布中心**，不改旋转、不改尺度：
+    旋转轴和缩放仍全部来自 mat_unit（= umeyama 拟合的结果），唯独「把哪一点
+    摆在画布正中」这件事改由 anchor 决定。
+
+    为什么需要它：umeyama 是「33 点对平均脸模板的最小二乘」，检测点偏离模板形状
+    时（低头、大侧脸），求出的平移会把整张脸推走，而每个样本推的量还不一样 ——
+    表现就是「这张脸在画布里偏上、那张偏下」。旋转和尺度是全局一致的，只有平移
+    在乱漂。用检测点自己的中心当锚点，位置就稳定了，代价是不再严格贴合 facelib
+    的构图模板。
     """
     import cv2
     output_size = int(output_size)
     corners = np.float32([(0, 0), (1, 0), (1, 1), (0, 1), (0.5, 0.5)])
     g_p = transform_points(corners, mat_unit, invert=True)      # 单位方形 → 原图
     g_c = g_p[4].astype(np.float64)
+    if anchor is not None:
+        # ★ 只换中心，不动 tb / bt / mod —— 旋转与尺度仍然是 umeyama 的结果
+        _a = np.asarray(anchor, dtype=np.float64).reshape(-1)
+        if _a.size >= 2 and np.all(np.isfinite(_a[:2])):
+            g_c = _a[:2].copy()
 
     tb = (g_p[2] - g_p[0]).astype(np.float64)
     tb /= max(1e-9, np.linalg.norm(tb))
@@ -535,7 +550,7 @@ def append_bad_frame(dir_path, filename, gate):
 
 
 def align_fit(kps68, output_size=SIZE, padding=PADDING,
-              whole_face_shift=WHOLE_FACE_SHIFT):
+              whole_face_shift=WHOLE_FACE_SHIFT, anchor=None):
     """68 点 → (mat, T, resid_px, px_per_unit)；算不出来返回 (None, None, None, None)。
 
     mat        原图 → 对齐图的仿射矩阵（=原版 get_transform_mat 的同一张）
@@ -552,7 +567,7 @@ def align_fit(kps68, output_size=SIZE, padding=PADDING,
     T = umeyama(src[_REAL_IDX], tpl, True)          # 只拟合 facelib 认的 33 点
     if not np.all(np.isfinite(T)):
         return None, None, None, None
-    mat = _affine_from_unit_square(T[0:2], output_size, padding, whole_face_shift)
+    mat = _affine_from_unit_square(T[0:2], output_size, padding, whole_face_shift, anchor)
     if not np.all(np.isfinite(mat)):
         return None, None, None, None
 
@@ -590,7 +605,7 @@ def align_mat_from_68(kps68, output_size=SIZE, padding=PADDING,
 
 
 def align_face_68(img_bgr, kps68, box=None, size=SIZE, interpolation=None,
-                  gate=None):
+                  gate=None, anchor=None):
     """68 点仿射裁一张对齐脸。返回 (对齐图, 元数据 dict)；失败返回 (None, meta)。
 
     人脸库（extract / add 两条路）统一走这里：插值默认 INTER_CUBIC —— 和合成链路
@@ -610,7 +625,7 @@ def align_face_68(img_bgr, kps68, box=None, size=SIZE, interpolation=None,
     size = int(size)
     if interpolation is None:
         interpolation = cv2.INTER_CUBIC
-    mat, _T, resid, _ppu = align_fit(kps68, size)
+    mat, _T, resid, _ppu = align_fit(kps68, size, anchor=anchor)
     if mat is None:
         return None, None
 
