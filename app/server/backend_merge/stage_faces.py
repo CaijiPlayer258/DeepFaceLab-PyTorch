@@ -301,7 +301,10 @@ def _stage_do_faces(cfg: dict) -> dict:
                 # 配对键 / 68 点 / face_mat 三样都写进 DFLJPG 的 APP15
                 meta_f.update({
                     "original_name": frames[rows[pos]].name,
-                    "source_filename": frames[rows[pos]].stem,
+                    # 写完整文件名（含扩展名）。以前写 stem，source_filename 与磁盘上
+                    # 的文件对不上，排查切脸质量问题没法反查原图；下游 _proj_match_frame
+                    # 先按原名匹配，这里给全名能直接命中。
+                    "source_filename": frames[rows[pos]].name,
                     "face_mat": meta_f.get("image_to_face_mat"),
                     "landmarks_68": meta_f.get("landmarks"),
                     "source_landmarks_68": meta_f.get("source_landmarks"),

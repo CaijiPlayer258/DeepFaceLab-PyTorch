@@ -407,7 +407,23 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
                     continue
             else:
                 crop, meta_f = it["crop"], it["meta"]
-            meta_f["source_filename"] = "%06d" % it["idx"]
+            # ---- 源文件名（不是帧序号，也不是输出文件名）----
+            # 以前无条件写 "%06d" % idx，于是 aligned/000003_0.jpg 的
+            # source_filename 是 "000003"，而原图叫「1 (3).png」—— 字段和磁盘上的
+            # 文件对不上，事后根本没法反查原图，也就没法排查切脸质量问题。
+            #
+            # 三种输入分别写什么：
+            #   图片目录  -> 该图片自己的文件名（_files 与 idx 一一对应，见 _decode：
+            #               idx=0 是探针 _files[0]，之后逐帧 +1）
+            #   视频文件  -> 视频文件名（帧号进 frame_index，不再占用这个字段）
+            #   （拿不到就退回序号，保持老项目的既有行为不变）
+            _idx_i = int(it["idx"])
+            if _dir_mode and 0 <= _idx_i < len(_files):
+                meta_f["source_filename"] = _files[_idx_i].name
+            elif not _dir_mode:
+                meta_f["source_filename"] = Path(str(src)).name
+            else:
+                meta_f["source_filename"] = "%06d" % _idx_i
             if it.get("pose"):
                 meta_f["yaw"], meta_f["pitch"], meta_f["roll"] = it["pose"]
             try:
