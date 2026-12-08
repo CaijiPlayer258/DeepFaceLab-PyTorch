@@ -749,7 +749,12 @@ body, .app, .shell, .main { background-color: var(--panel); }
 .cardhd .hint { font-size: 12px; color: var(--ink-3); margin-left: auto; }
 
 .rchart { min-width: 0; }   /* grid 子项默认 min-width:auto，会被人脸网格撑破 */
-.chartbox { height: 168px; }
+/* height:auto + min-height：loss 卡里现在装了主图(160) + 分量图(84) + GAN(70)，
+   写死 168px 会把后两张顶到卡片外面、盖住下面的预览。让容器跟着内容长，
+   最小高度保证「没有数据时」仍然和右侧统计那块等高。
+   注意分量图的 SVG 另外写了内联 style="height:84px" —— 
+   下面 `.chartbox svg{height:100%}` 是类选择器，只有内联样式能盖住它。 */
+.chartbox { height: auto; min-height: 168px; }
 /* 训练页的 loss 卡要和右边八行统计一样高：让图表吃掉多余的高度，
    否则卡片下方会空出一大块（看着像没加载出来）。 */
 #p-run .rchart { display: flex; flex-direction: column; }
@@ -762,7 +767,9 @@ body, .app, .shell, .main { background-color: var(--panel); }
   font-size: 12px;
   color: var(--ink-3);
 }
+/* 主图撑满容器；分量图有内联 height，这里给它留个兜底（万一内联丢了）。 */
 .chartbox svg { display: block; width: 100%; height: 100%; }
+.chartbox svg.chartparts { height: 84px; flex: none; }
 .chartfoot { display: flex; align-items: center; gap: 14px; font-size: 11px; color: var(--ink-3); margin-top: 8px; }
 .chartfoot i { display: inline-block; width: 10px; height: 2px; margin-right: 6px; vertical-align: middle; }
 .chartfoot i.sw-src { background: var(--chart-src); }

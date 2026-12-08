@@ -1170,7 +1170,10 @@
     return '<div class="partslegend" style="display:flex;flex-wrap:wrap;gap:9px 14px;font-size:11px;line-height:1.5;">' +
       '<span style="color:#f0a04b;font-weight:700;">v3</span>' + legend + '</div>' +
       '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none"' +
-      ' width="100%" height="' + H + '" class="chartparts">' +
+      /* 必须写成**内联 style**：app.css 里有 `.chartbox svg { height: 100% }`，
+         CSS 规则会盖掉 SVG 的 height 属性（presentation attribute 优先级最低），
+         于是这张 84px 的分量图被拉成整个 chartbox 的 168px，把曲线顶到卡片外面。 */
+      ' class="chartparts" style="display:block;width:100%;height:' + H + 'px;">' +
       grid + lines + "</svg>";
   }
 
