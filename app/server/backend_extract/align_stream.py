@@ -21,7 +21,7 @@ from .._common import jobs as _jobs
 from .._common.bootstrap import _NO_WINDOW
 from .._common.jobs import JOB, _job_fail, _merge_cache, _merge_prep, _merge_prep_lock
 from .detectors import _get_fast_detector, _get_heavy_detector, _get_landmarks106
-from .media import _dfl_project_scan, _extract_frames, _imread_any, _open_video
+from .media import _extract_frames, _imread_any, _open_video
 from .resume import SRC_FP_NAME, _fp_diff, _note_resume_src, _read_src_fp, _src_fingerprint
 
 # 落盘线程池：emit 段实测占 wall 的 81~85%（改前），是整条流水线最慢的一级。
@@ -145,28 +145,21 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
     _src_p = Path(str(src))
     _dir_mode = _src_p.is_dir()
     if _dir_mode:
-        # ★ 先按**普通图片目录**扫（png/jpg/bmp… 都认），扫不到散图才当 DFL 项目目录。
+        # ★ 用户指了哪个目录，就切哪个目录里的图片 —— **只看这一层，不进子目录**。
         #
-        # 以前的顺序是反的：先 _dfl_project_scan()，而那个函数里的 `_list` 只认 .jpg。
-        # 于是「workspace/1」这种「一堆 .png 原图 + 一个 aligned/ 子目录」的目录会被判成
-        # DFL 项目（因为根目录的 png 被 _list 无视、frames 为空），转而拿 aligned/ 里
-        # 那 229 张**已经对齐好的脸**重新切一遍 —— 紧裁的大头照检测器检不到，
-        # 227 帧只出了 9 张，用户看到的就是「切脸大部分直接失败」。
+        # 以前这里先调 _dfl_project_scan() 猜「这是不是 DFL 项目」，完全多余，而且有害：
+        # 那个函数只认 .jpg，于是「workspace/1」这种「根目录 297 个 .png + aligned/ 子目录」
+        # 会被判成项目目录，转而拿 aligned/ 里那 229 张**已经切好的脸**再切一遍 ——
+        # 紧裁的大头照检测器找不到，227 帧只出 9 张。
+        #
+        # 现在没有猜测：列出这一层的图片文件（按名字排序，保证编号稳定），有就切，
+        # 没有就报错。子目录一律不看。
         _exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
-        _files = []
         try:
             _files = sorted(x for x in _src_p.iterdir()
                             if x.is_file() and x.suffix.lower() in _exts)
         except OSError:
             _files = []
-        if not _files:
-            # 目录里没有散图 → 才按 DFL 项目目录找（data_dst/ 或 aligned/）
-            try:
-                _names, _srcdir, _kind = _dfl_project_scan(_src_p)
-                if _names and _srcdir:
-                    _files = [Path(_srcdir) / _n for _n in _names]
-            except Exception:
-                _files = []
         if not _files:
             _job_fail("_align_stream/输入",
                       RuntimeError("这个目录里没有图片：%s" % src))
