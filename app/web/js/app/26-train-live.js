@@ -968,7 +968,14 @@
       /* 只报真的改过的：没动过的行不写回、也不热推。
          以前保存会把整页默认值一起推过去，模型里没有的键
          （crash_threshold / max_backups / log_code_stats…）就被写成 UI 默认值。 */
-      if (Object.prototype.hasOwnProperty.call(patch, k) && !all) {
+      /* all===true  : 新建模型，全量（含 missing）
+         all==="full" : 保存按钮用 —— **不做基线比较**，只推 dat 里本来就有的键。
+                        为什么：基线比较只要有任何一处对不上，用户就会看到「改了却
+                        报未变化」，而且极难定位。这里干脆不比，让后端拿 opts 自己
+                        算 changed —— 后端已经验证过是对的（新值 count=1、同值 count=0）。
+                        跳过 missing 是为了不把界面默认值写进模型。 */
+      var _cmp = (all === "full") ? (el.dataset.missing === "1") : !all;
+      if (Object.prototype.hasOwnProperty.call(patch, k) && _cmp) {
         /* 没有基线 = 这一行不是我们画的（或还没回填完）。以当前值为基线并跳过，
            宁可这一次不报，也不要把界面默认值当成用户的修改写进模型。 */
         if (el.dataset.v0 === undefined) {

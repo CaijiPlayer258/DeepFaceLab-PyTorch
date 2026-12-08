@@ -371,7 +371,7 @@
   if (cfgSave) cfgSave.addEventListener("click", function () {
     var m = window.__cfgModel || (window.MODELS || [])[0] || MODELS[0];
     if (!m) { saveState("none", "还没选中模型"); return; }
-    var patch = collectCfgPatch();
+    var patch = collectCfgPatch("full");   /* 保存不做基线比较，见 26-train-live.js */
     if (!Object.keys(patch).length) {
       console.warn("[cfg] 保存时 patch 为空。__cfgDropped =", window.__cfgDropped,
                    "；页面上的 dirty 行 =", (function () {
