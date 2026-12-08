@@ -1879,9 +1879,21 @@ class ModelBase(object):
             col_data.append(('参数', c2))
 
             # Column 3: precision
+            #
+            # 以前这里写死 'FP32'，于是设了 fp16 界面上仍然逐行显示 FP32 ——
+            # 看起来像「fp16 没生效」，实际只是标签没跟 dat 走。
+            #
+            # fp16 模式下这几层内部有 fp32 安全区（encoder 尾段 / decoder 尾部 /
+            # mask 分支，见 DeepFakeArchi 的 _in_fp16_autocast），所以标成 FP16+FP32。
+            _prec_key = str(opts.get('precision') or 'fp32').strip().lower()
+            _prec_lbl = {'fp16': 'FP16', 'bf16': 'BF16', 'fp8': 'FP8'}.get(_prec_key, 'FP32')
+            _safe_mods = ('encoder', 'decoder_src', 'decoder_dst',
+                          'decoder_src_mask', 'decoder_dst_mask')
             c3 = []
             for name, params, status in mods:
-                pl = 'FP32'
+                pl = _prec_lbl
+                if _prec_lbl == 'FP16' and name in _safe_mods:
+                    pl = 'FP16+FP32'
                 c3.append(f'精度: {pl}')
             col_data.append(('精度', c3))
 
@@ -1938,10 +1950,14 @@ class ModelBase(object):
 
             total_params = sum(p for _, p, _ in mods)
             opt_params = sum(p for _, p, _ in opts_m)
+            # 存储精度：autocast 不会改变权重的 dtype（权重始终是 fp32/bool 那套），
+            # 所以这里恒为 FP32 是**对的**；真正变的是下面那行的计算精度。
             precision_str = 'FP32'
-            # 以前这里读 getattr(self, 'use_bf16')：模型对象上根本没有这个属性，
-            # 于是永远打印 FP32。算力精度只看 dat 里那一位。
-            compute_mode = 'BF16' if bool(opts.get('use_bf16', False)) else 'FP32'
+            # 计算精度：以前只认 use_bf16 这个旧键，fp16 / fp8 一律显示成 FP32。
+            _ck = str(opts.get('precision') or '').strip().lower()
+            compute_mode = {'fp16': 'FP16', 'bf16': 'BF16', 'fp8': 'FP8'}.get(_ck)
+            if compute_mode is None:
+                compute_mode = 'BF16' if bool(opts.get('use_bf16', False)) else 'FP32'
 
             # VRAM estimation — per-module based on actual param counts
             batch_size = opts.get('batch_size', 1) or 1
