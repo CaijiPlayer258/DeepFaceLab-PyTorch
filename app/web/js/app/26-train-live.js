@@ -944,22 +944,29 @@
         /* 没有基线 = 这一行不是我们画的（或还没回填完）。以当前值为基线并跳过，
            宁可这一次不报，也不要把界面默认值当成用户的修改写进模型。 */
         if (el.dataset.v0 === undefined) {
+          /* 同样是「界面值」的写法，和 syncCfgBaseline / 上面的 nowV 保持一致。 */
+          var _v0now = el.classList.contains("sw")
+            ? (el.classList.contains("on") ? "1" : "0")
+            : (el.tagName === "INPUT" ? el.value.trim() : String(patch[k]));
           if (el.dataset.dirty === "1") {
             /* 用户主动改过：保留这次的值为"用户修改"，并把当前值记成新基线，
                这样同一个键不会每次都重复推送。 */
-            el.dataset.v0 = el.classList.contains("sw")
-              ? (el.classList.contains("on") ? "1" : "0")
-              : String(patch[k]);
+            el.dataset.v0 = _v0now;
           } else {
-            el.dataset.v0 = el.classList.contains("sw")
-              ? (el.classList.contains("on") ? "1" : "0")
-              : String(patch[k]);
+            el.dataset.v0 = _v0now;
             delete patch[k];
           }
         } else {
+          /* ★ 比较必须和 v0 在**同一个空间**里做。
+             v0 由 syncCfgBaseline 写成 String(el.value)，也就是**界面值**；
+             而 patch[k] 对带 data-mul 的行已经乘过倍数（感知损失 ×50），
+             于是 "0.05" !== "0.001" 永远成立 —— 每次保存都产生一个假改动，
+             请求照发，后端发现值没变返回 count=0，按钮就显示「无改动」。
+             用户看到的现象是「热更新几次之后永远说参数没变」。
+             现在 INPUT 一律拿界面上那个字符串去比，和 v0 同源。 */
           var nowV = el.classList.contains("sw")
             ? (el.classList.contains("on") ? "1" : "0")
-            : String(patch[k]);
+            : (el.tagName === "INPUT" ? el.value.trim() : String(patch[k]));
           /* dat 里没有这个键 + 用户动过 → 就算值刚好等于界面默认值也要写进去。
              否则"把最大备份数设成默认的 3"永远存不进模型（这就是用户报的那个 bug）。 */
           var _force = (el.dataset.missing === "1" && el.dataset.dirty === "1");
