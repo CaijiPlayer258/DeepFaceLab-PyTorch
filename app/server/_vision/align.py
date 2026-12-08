@@ -103,6 +103,10 @@ TEMPLATE_68 = np.array([
 SIZE = 512
 PADDING = 0.40          # FaceType.WHOLE_FACE
 WHOLE_FACE_SHIFT = 0.07  # DFL 整脸对齐把中心往下推 7%
+# anchor 模式下用的垂直回退，单位是 mod（mod = 半画布）：0.16 -> 内容下移 8% 图高。
+# 锚点一般是眼睛/质心，把它们钉在画布正中会让下巴贴底边（实测 0.92）；退回一点才
+# 留得出额头。量级和 facelib 的 7% 相当，但**对所有样本恒定**，不随检测抖动。
+_ANCHOR_DROP = 0.16
 
 
 # 5 点对应的 3D 参考点，取自 DFL 自己的 landmarks_68_3D 的 [36, 45, 30, 48, 54]
@@ -264,11 +268,24 @@ def _affine_from_unit_square(mat_unit, output_size=SIZE, padding=PADDING,
 
     mod = float(np.linalg.norm(g_p[0] - g_p[2]) * (padding * np.sqrt(2.0) + 0.5))
 
-    if whole_face_shift:
+    if whole_face_shift and anchor is None:
+        # 只在「模板构图」下加这 7%：它原本是补 facelib 的整脸下移，让画布多留额头。
+        # anchor 模式下锚点已经指定了「哪一点摆在画布正中」，再叠一次下移只会把整张
+        # 脸推低（实测眼睛会落到 0.53 而不是 0.46），所以这里跳过。
         v = (g_p[0] - g_p[3]).astype(np.float64)
         v_len = float(np.linalg.norm(v))
         if v_len > 1e-9:
             g_c = g_c + (v / v_len) * v_len * float(whole_face_shift)
+
+    if anchor is not None:
+        # 锚点落在画布正中会让下巴贴到底边（实测 0.92），把整块内容沿「向下」方向
+        # 退回一点，换来额头空间。方向 = (tb - bt) 归一化（tb 是左上→右下、bt 是
+        # 左下→右上，两者之差就是纯竖直向下）。偏移量以 mod 为单位，mod 是半画布，
+        # 所以 _ANCHOR_DROP=0.16 等于把内容下移 8% 图高 —— 与 facelib 的 7% 同量级。
+        _v = (tb - bt).astype(np.float64)
+        _vl = float(np.linalg.norm(_v))
+        if _vl > 1e-9:
+            g_c = g_c + (_v / _vl) * mod * _ANCHOR_DROP
 
     l_t = np.float32([g_c - tb * mod, g_c + bt * mod, g_c + tb * mod])
     pts2 = np.float32(((0, 0), (output_size, 0), (output_size, output_size)))
