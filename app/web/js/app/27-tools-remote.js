@@ -472,7 +472,24 @@
          ★ 双保险：window.go 被四个文件层层 wrap 过（00-core / 40-train-extra /
          41-dataset-cfg / 00-core 的 cvList），任何一层出岔子都会静默不跳；
          所以再补一条直接改 hash 的兜底 —— hashchange 监听器会自己走 go()。 */
-      if (window.go) { try { window.go("run"); } catch (e4) {} }
+      /* 三级兜底：go() → hash → 直接切 .page 的 class。
+         前两级都要经过别的分片 wrap 过的函数；第三级只碰 DOM，
+         任何 wrap 断掉都拦不住它。 */
+      var _jumped = false;
+      try { if (window.go) { window.go("run"); _jumped = true; } } catch (e4) { console.warn("[cfg] go(run) 抛错:", e4); }
+      setTimeout(function () {
+        if (location.hash !== "#run") { location.hash = "run"; }
+        setTimeout(function () {
+          var run = document.getElementById("p-run");
+          var onNow = run && run.classList.contains("on");
+          if (!onNow && run) {
+            console.warn("[cfg] go/hash 都没切过去，直接切 DOM");
+            document.querySelectorAll(".page").forEach(function (x) { x.classList.remove("on"); });
+            run.classList.add("on");
+            try { if (window.renderCrumbs) window.renderCrumbs("run"); } catch (e6) {}
+          }
+        }, 250);
+      }, 120);
       setTimeout(function () {
         if (location.hash !== "#run") { location.hash = "run"; }
       }, 120);
