@@ -373,6 +373,16 @@
     if (!m) { saveState("none", "还没选中模型"); return; }
     var patch = collectCfgPatch();
     if (!Object.keys(patch).length) {
+      console.warn("[cfg] 保存时 patch 为空。__cfgDropped =", window.__cfgDropped,
+                   "；页面上的 dirty 行 =", (function () {
+        var _b = $("cfgBox");
+        if (!_b) return "无 cfgBox";
+        var _o = [];
+        _b.querySelectorAll("[data-cfg]").forEach(function (el) {
+          if (el.dataset.dirty === "1") _o.push(el.dataset.cfg + "=" + el.value);
+        });
+        return _o.length ? _o : "（一个都没有：事件没打到 [data-cfg] 上）";
+      })());
       /* ★ 兜底：正常路径一个键都没收到，但用户确实动过某些行（dirty）时，
          把这些行的当前值强制收进 patch 再试一次。
 
@@ -417,11 +427,13 @@
         /* 确实一个都收不到：把「哪些键被判成没变、当前值和基线各是什么」挂到 title，
            鼠标停在按钮上就能看到 —— 不用再靠猜。 */
         var _dd = (window.__cfgDropped || []);
+        console.warn("[cfg] 连 dirty 行都没有，判定为真没改。");
         saveState("none", "参数还是原来的值" +
           (_dd.length ? ("；判定未变：" + _dd.slice(0, 6).join(" / ")) : "；一个可保存的键都没读到"));
         return;
       }
     }
+    console.log("[cfg] 即将提交 patch =", patch);
     saveState("busy");
     fetch("/api/models/" + encodeURIComponent(m.name) + "/config", {
       method: "POST", headers: { "Content-Type": "application/json" },
