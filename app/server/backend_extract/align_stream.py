@@ -185,13 +185,18 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
         dur = 0.0
 
         def _file_gen():
+            # ★ 不做统一 resize，yield 原样的 ndarray。
+            #
+            # 以前这里把「和第一张尺寸不同」的图 cv2.resize 到探针的 (W,H)。可一个目录里
+            # 常常混着横图和竖图（本机 workspace\1：250 张 768x1024 + 47 张 1024x768），
+            # 于是那 47 张横图被塞进竖画布：宽压 25%、高拉 33%，脸直接变形；检测器在
+            # 畸形的脸上出 106 点，align_face_68 再拿错乱的点拟合 —— 切出来的脸五官全歪
+            # （实测眼距/脸宽 0.73 vs 真人 0.6，嘴宽/眼距 0.41 vs 真人 0.9）。
             for _f in _files[1:]:
                 _im = _as_bgr(_imread_any(_f))
                 if _im is None:
                     continue
-                if _im.shape[0] != H or _im.shape[1] != W:
-                    _im = cv2.resize(_im, (W, H), interpolation=cv2.INTER_AREA)
-                yield _im.tobytes()
+                yield _im
 
         gen = _file_gen()
         # ★ 目录/图片输入喂的是 **BGR**（W*H*3），视频输入喂的是 **NV12**（W*H*3/2）。
@@ -200,7 +205,7 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
         #   3110400，**一张脸都切不出来**，结尾还报「完成：解码 0 帧 · 0 张人脸」。
         #   routes.py 明确放行目录、UI 也提示可以拖目录，所以这条很容易踩。
         _dir_input = True
-        first_frame = _probe.tobytes()
+        first_frame = _probe          # 目录模式给 ndarray，尺寸不统一也没关系
         _resume_n = len(done_idx)
         _diff = _note_resume_src(face_dir, src, W, H, 0.0, _resume_n)
     else:
@@ -531,20 +536,19 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
             cost["read"] += _t() - t_a
             if stop.is_set() or not JOB.running:
                 break
-            _want = (W * H * 3) if _dir_input else (W * H * 3 // 2)
-            if len(raw) != _want:
-                # 视频是 NV12（Y 平面 W*H + UV 交错 W*H/2），目录是 BGR 裸字节。
-                # 长度对不上只可能是管道错位/半帧 —— 跳过，但记一笔（以前静默）。
-                with lock:
-                    stats["bad_len"] = int(stats.get("bad_len") or 0) + 1
-                continue
+            if isinstance(raw, np.ndarray):
+                # 目录模式：每张图按**自己的**尺寸走，不做任何缩放（见 _file_gen 的注释）。
+                frame = raw
+            else:
+                # 视频：NV12（Y 平面 W*H + UV 交错 W*H/2）。长度对不上只可能是
+                # 管道错位/半帧 —— 跳过，但记一笔（以前静默）。
+                if len(raw) != (W * H * 3 // 2):
+                    with lock:
+                        stats["bad_len"] = int(stats.get("bad_len") or 0) + 1
+                    continue
+                frame = cv2.cvtColor(np.frombuffer(raw, np.uint8).reshape(H * 3 // 2, W),
+                                     cv2.COLOR_YUV2BGR_NV12)
             if idx not in done_idx:
-                # NV12 → BGR 一次搞定（比管道里多传 3MB 划算，实测 2~3ms）
-                if _dir_input:
-                    frame = np.frombuffer(raw, np.uint8).reshape(H, W, 3)
-                else:
-                    frame = cv2.cvtColor(np.frombuffer(raw, np.uint8).reshape(H * 3 // 2, W),
-                                         cv2.COLOR_YUV2BGR_NV12)
                 put((idx, frame))
             idx += 1
             with lock:
