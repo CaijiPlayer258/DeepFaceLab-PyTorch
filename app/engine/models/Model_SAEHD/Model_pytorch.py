@@ -2276,18 +2276,33 @@ class SAEHDModel(ModelBase):
         fs1 = max(1, int(resolution / 11.6))
         fs2 = max(1, int(resolution / 23.2))
 
+        # ---- 逐项记录损失分量（供前端分曲线显示）----
+        # 以前只返回 src_loss / dst_loss 聚合值，界面只有一条总和曲线，
+        # 无法判断「这一版变差是因为重建、ID、还是 VGG」。这里逐项记下来，
+        # 经 onTrainOneIter -> loss_history 的额外列送到前端。
+        # 保留 per-sample 向量（不在此 mean），由上层统一降维；开销可忽略。
+        _parts = {}
+
+        def _p(name, val):
+            try:
+                _parts[name] = _parts.get(name, 0) + val
+            except Exception:                              # noqa: BLE001
+                pass
+            return val
+
+
         if resolution < 256:
-            src_loss = dssim_loss(target_src_masked_opt, pred_src_src_masked_opt, fs1, 10)
+            src_loss = _p('dssim', dssim_loss(target_src_masked_opt, pred_src_src_masked_opt, fs1, 10))
             dst_loss = dssim_loss(target_dst_masked_opt, pred_dst_dst_masked_opt, fs1, 10) if not skip_dst else torch.zeros_like(src_loss)
         else:
-            src_loss = dssim_loss(target_src_masked_opt, pred_src_src_masked_opt, fs1, 5) + dssim_loss(
+            src_loss = _p('dssim', dssim_loss(target_src_masked_opt, pred_src_src_masked_opt, fs1, 5) + dssim_loss(
                 target_src_masked_opt, pred_src_src_masked_opt, fs2, 5
-            )
+            ))
             dst_loss = (dssim_loss(target_dst_masked_opt, pred_dst_dst_masked_opt, fs1, 5) + dssim_loss(
                 target_dst_masked_opt, pred_dst_dst_masked_opt, fs2, 5
             )) if not skip_dst else torch.zeros_like(src_loss)
 
-        src_loss = src_loss + mse(target_src_masked_opt, pred_src_src_masked_opt, 10)
+        src_loss = src_loss + _p('mse', mse(target_src_masked_opt, pred_src_src_masked_opt, 10))
         if not skip_dst:
             dst_loss = dst_loss + mse(target_dst_masked_opt, pred_dst_dst_masked_opt, 10)
 
@@ -2303,11 +2318,11 @@ class SAEHDModel(ModelBase):
             _a = self._scale_em_mask(_ed, _ek); _a[:, :, _cd:, :] = 0
             _b = self._scale_em_mask(_md, _mk); _b[:, :, :_cd, :] = 0
             _em_d = torch.clamp(_a + _b, 0.0, 1.0)
-            src_loss = src_loss + l1(target_src * _em_s, pred_src_src * _em_s, 300)
+            src_loss = src_loss + _p('em', l1(target_src * _em_s, pred_src_src * _em_s, 300))
             if not skip_dst:
                 dst_loss = dst_loss + l1(target_dst * _em_d, pred_dst_dst * _em_d, 300)
 
-        src_loss = src_loss + mse(target_srcm, pred_src_srcm, 10)
+        src_loss = src_loss + _p('mask', mse(target_srcm, pred_src_srcm, 10))
         if not skip_dst:
             dst_loss = dst_loss + mse(target_dstm, pred_dst_dstm, 10)
 
@@ -2321,7 +2336,7 @@ class SAEHDModel(ModelBase):
         _edge_p = float(getattr(self, 'edge_enhance_power', 0.0) or 0.0)
         if _edge_p > 0.0:
             _comp_src = pred_src_src * pred_src_srcm + target_src * (1.0 - pred_src_srcm)
-            src_loss = src_loss + mse(_comp_src, target_src, _edge_p)
+            src_loss = src_loss + _p('edge', mse(_comp_src, target_src, _edge_p))
             if not skip_dst and pred_dst_dst is not None:
                 _comp_dst = pred_dst_dst * pred_dst_dstm + target_dst * (1.0 - pred_dst_dstm)
                 dst_loss = dst_loss + mse(_comp_dst, target_dst, _edge_p)
@@ -2336,7 +2351,7 @@ class SAEHDModel(ModelBase):
                     target_dst_vgg = self.vgg_extractor(target_dst)
             pred_src_vgg = self.vgg_extractor(pred_src_src)
             src_vgg_loss = sum(F.l1_loss(pf, tf) for pf, tf in zip(pred_src_vgg, target_src_vgg))
-            src_loss = src_loss + vgg_weight * src_vgg_loss
+            src_loss = src_loss + _p('vgg', vgg_weight * src_vgg_loss)
             if not skip_dst:
                 pred_dst_vgg = self.vgg_extractor(pred_dst_dst)
                 dst_vgg_loss = sum(F.l1_loss(pf, tf) for pf, tf in zip(pred_dst_vgg, target_dst_vgg))
@@ -2385,9 +2400,11 @@ class SAEHDModel(ModelBase):
                     # 在 SAEHD 原版训练里从来没被任何 loss 约束过。
                     # DFL_ID_LOSS_MODE=recon 时**只**约束重建，不碰这里。
                     _l_id = _l_id + self._id_loss(_sw, target_src, mask=_id_mask)
-            src_loss = src_loss + self._id_power() * _l_id
+            src_loss = src_loss + _p('id', self._id_power() * _l_id)
 
-        return src_loss, dst_loss, extra_style_loss, extra_masked_gan_loss
+        _parts['style'] = extra_style_loss
+        _parts['masked_gan'] = extra_masked_gan_loss
+        return src_loss, dst_loss, extra_style_loss, extra_masked_gan_loss, _parts
 
     # ============================================================
     # 非有限梯度保护
@@ -2623,7 +2640,7 @@ class SAEHDModel(ModelBase):
                 var_s, var_d = sc.var(0), dc.var(0)
                 io.log_info(f'[CODE] iter={self.get_iter():07d}  mu_gap={(mu_s-mu_d).abs().mean().item():.6f}  var_gap={(var_s-var_d).abs().mean().item():.6f}  mu_s={mu_s.mean().item():.4f}  var_s={var_s.mean().item():.4f}')
 
-        src_loss_vec, dst_loss_vec, extra_style_loss, extra_masked_gan_loss = self._recon_losses(
+        src_loss_vec, dst_loss_vec, extra_style_loss, extra_masked_gan_loss, _loss_parts = self._recon_losses(
             target_src, target_dst, target_srcm, target_dstm, target_srcm_em, target_dstm_em, fw,
             skip_dst=_src_only,
         )
@@ -2774,7 +2791,8 @@ class SAEHDModel(ModelBase):
         self._last_dst_loss_per_sample = dst_loss_vec.detach().cpu()
         return (float(src_loss_vec.mean().detach().cpu()),
                 float(dst_loss_vec.mean().detach().cpu()),
-                gan_loss_val)
+                gan_loss_val,
+                _loss_parts)
 
     # ---- XLA eager mode: compiled core ----
     def _xla_core(self, warped_src, target_src, target_srcm, target_srcm_em,
@@ -2810,7 +2828,7 @@ class SAEHDModel(ModelBase):
             fw = self._forward_liae(warped_src, warped_dst, _need_swap, _need_swap_ng)
 
         # losses
-        src_loss_vec, dst_loss_vec, extra_style_loss, extra_masked_gan_loss = self._recon_losses(
+        src_loss_vec, dst_loss_vec, extra_style_loss, extra_masked_gan_loss, _loss_parts = self._recon_losses(
             target_src, target_dst, target_srcm, target_dstm, target_srcm_em, target_dstm_em, fw,
             skip_dst=_src_only,
         )
@@ -2928,7 +2946,7 @@ class SAEHDModel(ModelBase):
         warped_src, target_src, target_srcm, target_srcm_em = _sb[:4]
         warped_dst, target_dst, target_dstm, target_dstm_em = _db[:4]
 
-        src_loss, dst_loss, gan_loss = self.train_one_step(
+        _ret = self.train_one_step(
             warped_src,
             target_src,
             target_srcm,
@@ -2939,7 +2957,25 @@ class SAEHDModel(ModelBase):
             target_dstm_em,
         )
 
-        return (('src_loss', src_loss), ('dst_loss', dst_loss), ('gan_loss', gan_loss))
+        src_loss, dst_loss, gan_loss = _ret[0], _ret[1], _ret[2]
+        _parts = _ret[3] if len(_ret) >= 4 and isinstance(_ret[3], dict) else {}
+
+        # 逐项返回：loss_history 的列数随之变长。顺序固定、新增项往后追加，
+        # 不要插在中间 —— 否则老 dat 的列会错位。
+        _out = [('src_loss', src_loss), ('dst_loss', dst_loss), ('gan_loss', gan_loss)]
+        for _k in ('dssim', 'mse', 'em', 'mask', 'edge', 'vgg', 'id', 'style'):
+            _v = _parts.get(_k)
+            if _v is None:
+                _out.append((_k, 0.0))
+                continue
+            try:
+                _out.append((_k, float(_v.mean().detach().cpu())))
+            except Exception:                              # noqa: BLE001
+                try:
+                    _out.append((_k, float(_v)))
+                except Exception:                          # noqa: BLE001
+                    _out.append((_k, 0.0))
+        return tuple(_out)
 
     # --- preview / merge ---
     def AE_view(self, in_src, in_dst):
