@@ -410,8 +410,14 @@
       }
       saveState("ok", note);
       /* 热更新完立刻回训练视图。用户是「改一下 → 应用 → 马上看曲线怎么走」的节奏，
-         留在参数页还得再点一次返回。失败时不跳（catch 里不动），方便就地改。 */
+         留在参数页还得再点一次返回。失败时不跳（catch 里不动），方便就地改。
+         ★ 双保险：window.go 被四个文件层层 wrap 过（00-core / 40-train-extra /
+         41-dataset-cfg / 00-core 的 cvList），任何一层出岔子都会静默不跳；
+         所以再补一条直接改 hash 的兜底 —— hashchange 监听器会自己走 go()。 */
       if (window.go) { try { window.go("run"); } catch (e4) {} }
+      setTimeout(function () {
+        if (location.hash !== "#run") { location.hash = "run"; }
+      }, 120);
       if (d && d.count && window.toast) {
         toast(d.hot_applied ? "参数已应用 · 立即生效" : "参数已保存", note || "",
               d.hot_applied ? "success" : "info");
