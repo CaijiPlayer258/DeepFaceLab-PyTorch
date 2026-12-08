@@ -1072,6 +1072,17 @@
     if (!s.length && !d.length) return "";
     /* 两条曲线共用一套纵轴，才能直接比高低 */
     var all = s.concat(d);
+    /* 分量线也纳入同一套纵轴 —— 这样 ID / VGG 的真实量级和 src/dst 直接可比，
+       代价是 0.005 量级的 ID 会贴近底部、看起来比较平（这就是一致的代价）。 */
+    if (typeof PART_META !== "undefined") {
+      PART_META.forEach(function (pm) {
+        var arr = pz[pm[0]] || [];
+        if (arr.length < 2) return;
+        var nz = 0;
+        for (var i = 0; i < arr.length; i++) if (Math.abs(arr[i]) > 1e-9) nz++;
+        if (nz >= 2) all = all.concat(arr);
+      });
+    }
     var min = Math.min.apply(null, all), max = Math.max.apply(null, all);
     var span = (max - min) || 1;
     var W = 600, H = 160;
@@ -1117,12 +1128,11 @@
         var nz = 0;
         for (var i = 0; i < arr.length; i++) if (Math.abs(arr[i]) > 1e-9) nz++;
         if (nz < 2) return;
-        var mn = Math.min.apply(null, arr), mx = Math.max.apply(null, arr);
-        var spn = (mx - mn) || 1;
+        /* 用外层那套统一的 min / span，不再各自归一化 */
         var o = [];
         for (var j = 0; j < arr.length; j++) {
           var px = (j / (arr.length - 1 || 1)) * W;
-          var py = H - ((arr[j] - mn) / spn) * (H - 10) - 5;
+          var py = H - ((arr[j] - min) / span) * (H - 10) - 5;
           o.push(px.toFixed(1) + "," + py.toFixed(1));
         }
         partLines += '<polyline fill="none" stroke="' + pm[1] + '" stroke-width="1.4"' +
