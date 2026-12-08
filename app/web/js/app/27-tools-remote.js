@@ -373,12 +373,54 @@
     if (!m) { saveState("none", "还没选中模型"); return; }
     var patch = collectCfgPatch();
     if (!Object.keys(patch).length) {
-      /* 无改动时把「哪些键被判成没变、当前值和基线各是什么」挂到 title，
-         鼠标停在按钮上就能看到 —— 不用再靠猜。 */
-      var _dd = (window.__cfgDropped || []);
-      saveState("none", "参数还是原来的值" +
-        (_dd.length ? ("；判定未变：" + _dd.slice(0, 6).join(" / ")) : "；一个可保存的键都没读到"));
-      return;
+      /* ★ 兜底：正常路径一个键都没收到，但用户确实动过某些行（dirty）时，
+         把这些行的当前值强制收进 patch 再试一次。
+
+         为什么需要它：基线比较只要有一处对不上（mul 数值空间、基线没前进、
+         控件被重用、dirty 丢失），都会让「用户改了却收不到」，表现就是永远
+         「参数还是原来的值」。这里不去猜是哪一处坏了 —— 只要用户动过，
+         就把那几行原样推上去，让后端比对 opts、算出真实的 changed。 */
+      var _box = $("cfgBox");
+      var _forced = {};
+      if (_box) _box.querySelectorAll("[data-cfg][data-dirty='1']").forEach(function (el) {
+        var k = el.dataset.cfg;
+        if (!k || el.dataset.ro === "1") return;
+        if (el.tagName === "INPUT") {
+          var v = String(el.value).trim();
+          if (v === "") return;
+          var pv = !isNaN(Number(v)) ? Number(v) : v;
+          var mul = Number(el.dataset.mul || 1);
+          var mx = el.dataset.max != null ? Number(el.dataset.max) : null;
+          if (typeof pv === "number") {
+            if (mx != null && pv > mx) pv = mx;
+            if (pv < 0) pv = 0;
+            if (mul !== 1) pv = Math.round(pv * mul * 1e6) / 1e6;
+          }
+          _forced[k] = pv;
+        } else if (el.tagName === "SELECT") {
+          _forced[k] = el.value;
+        } else if (el.classList.contains("sw")) {
+          _forced[k] = el.classList.contains("on");
+        } else if (el.classList.contains("seg")) {
+          var on = el.querySelector("b.on");
+          if (on) {
+            var sv = (on.dataset.v !== undefined ? on.dataset.v : on.textContent.trim());
+            var mm = /^([0-9.]+)\s*[（(].*[）)]$/.exec(String(sv));
+            _forced[k] = mm ? mm[1] : sv;
+          }
+        }
+      });
+      if (Object.keys(_forced).length) {
+        patch = _forced;
+        if (window.__cfgDropped) window.__cfgDropped.push("（基线比较全落空，按 dirty 强制收取 " + Object.keys(_forced).length + " 项）");
+      } else {
+        /* 确实一个都收不到：把「哪些键被判成没变、当前值和基线各是什么」挂到 title，
+           鼠标停在按钮上就能看到 —— 不用再靠猜。 */
+        var _dd = (window.__cfgDropped || []);
+        saveState("none", "参数还是原来的值" +
+          (_dd.length ? ("；判定未变：" + _dd.slice(0, 6).join(" / ")) : "；一个可保存的键都没读到"));
+        return;
+      }
     }
     saveState("busy");
     fetch("/api/models/" + encodeURIComponent(m.name) + "/config", {
@@ -608,4 +650,3 @@
     window.I18N.refresh();
   }
 })();
-
