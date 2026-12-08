@@ -409,6 +409,13 @@
         note = cold.length ? ("要重启训练才生效：" + cold.slice(0, 4).join("、")) : "下次启动训练时生效";
       }
       saveState("ok", note);
+      /* 热更新完立刻回训练视图。用户是「改一下 → 应用 → 马上看曲线怎么走」的节奏，
+         留在参数页还得再点一次返回。失败时不跳（catch 里不动），方便就地改。 */
+      if (window.go) { try { window.go("run"); } catch (e4) {} }
+      if (d && d.count && window.toast) {
+        toast(d.hot_applied ? "参数已应用 · 立即生效" : "参数已保存", note || "",
+              d.hot_applied ? "success" : "info");
+      }
     }).catch(function (e) {
       /* 真正的失败才需要醒目。用 title + 文字，不挡控件。 */
       saveState("none", "保存失败：" + String((e && e.message) || e).slice(0, 100));
