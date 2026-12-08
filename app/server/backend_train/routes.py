@@ -263,8 +263,10 @@ def train_stop(body: dict = None):
                 break
             time.sleep(1.0)
 
-    # 等它自己收尾（保存 + 退出）；最多 90 秒，然后再强杀
-    for _ in range(90):
+    # 等它自己收尾（保存 + 退出）。
+    # 实测：5 个权重文件落盘约 5 秒；引擎侧现在保存完直接 _exit，收尾几乎是瞬时的。
+    # 90 秒太长 —— 真卡住时用户要干等一分半，这里收到 30 秒（仍是保存耗时的 6 倍余量）。
+    for _ in range(30):
         if _app_mod._train_proc is None or _app_mod._train_proc.poll() is not None:
             break
         time.sleep(1)
