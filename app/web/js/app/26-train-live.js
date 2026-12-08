@@ -1161,8 +1161,13 @@
         (PART_LABEL[it[0]] || it[0]) + ' <b>' + val + '</b></span>';
     });
 
-    return '<div class="partslegend">' + legend + '</div>' +
-      '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none" class="chartparts">' +
+    /* height / width 作为 SVG 的 presentation attribute 直接写在标签上：
+       CSS 万一没热更新（Electron 对 app.css 的缓存很顽固），SVG 会按默认
+       比例撑到 150px 高，把曲线画到卡片外面盖住下面的预览。
+       这两个属性不依赖任何样式表。 */
+    return '<div class="partslegend" style="display:flex;flex-wrap:wrap;gap:9px 14px;font-size:11px;line-height:1.5;">' + legend + '</div>' +
+      '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none"' +
+      ' width="100%" height="' + H + '" class="chartparts">' +
       grid + lines + "</svg>";
   }
 
