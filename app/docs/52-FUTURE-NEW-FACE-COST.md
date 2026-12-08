@@ -100,3 +100,88 @@ DFL 社区的标准做法：
 项目明确不做：**CPU offload**。`models_opt_on_gpu` 只记录不生效，理由见
 `Model_pytorch.py:400-403`——每步 PCIe 往返 2× 参数量（1.4 GB × 2），
 按 PCIe 4.0 x16 约 25 GB/s 算是 110 ms/step，比当前 130 ms/iter 还长。
+
+---
+
+## 补充：权重迁移（model surgery）—— 用户提出的思路
+
+> 用户观察：「每个参数都可以改，就是有代价地改。例如改分辨率需要重映射 inter，
+> 有损转换但保留大部分信息。编码器和解码器这俩大部分卷积的，应该也可以修改维度，
+> 并且应该可以继承部分信息。」
+
+**这个判断被代码结构完全证实。**
+
+### 形状依赖关系（实测自 Model_pytorch.py:1003-1011）
+
+```python
+self.encoder     = Encoder(in_ch=3, e_ch=e_dims)                 # 构造不接收 resolution
+encoder_out_ch   = e_ch*8 * (res//32)**2                         # 只有这里依赖 res
+self.inter       = Inter(in_ch=encoder_out_ch, ae_ch, ae_out_ch)
+self.decoder_src = Decoder(in_ch=inter_out_ch, d_ch, d_mask_ch)  # 构造不接收 resolution
+```
+
+| 模块 | 改分辨率 | 改通道维度 |
+|---|---|---|
+| encoder | **100% 直接复制**（conv 形状只取决于 e_dims） | Net2Wider 可迁移 |
+| decoder | **100% 直接复制**（只取决于 d_dims / in_ch） | Net2Wider 可迁移 |
+| inter | **需要重映射**（dense1.in 与 dense2.out 都含 lowest²） | Net2Wider + 重映射 |
+
+### A. 分辨率迁移（只动 inter 的两个 dense）
+
+`lowest = res // 32`（df 系列带 d），`C = e_ch * 8`。展平维度里含着空间网格：
+
+```python
+# dense1: (in_old, ae_ch) -> (in_new, ae_ch)
+W = W.reshape(lowest_old, lowest_old, C, ae_ch)
+W = F.interpolate(W, size=(lowest_new, lowest_new), mode="bilinear")
+W = W.reshape(lowest_new * lowest_new * C, ae_ch)
+
+# dense2: (ae_ch, out_old) -> (ae_ch, out_new)
+W = W.reshape(ae_ch, lowest_old, lowest_old, ae_out_ch)
+W = F.interpolate(W, size=(lowest_new, lowest_new), mode="bilinear")
+W = W.reshape(ae_ch, lowest_new * lowest_new * ae_out_ch)
+```
+
+这是**空间重采样**（feature map 从 13x13 重采样到 16x16），不是随机初始化，
+所以能保留大部分结构信息。
+
+**验证指标**：旧模型与迁移后模型跑同一张图，比较 `src_code` 的余弦相似度。
+
+- `> 0.9` 迁移成立
+- `< 0.5` 映射写错了
+
+### B. 通道维度迁移（Net2WiderNet，Chen et al. 2015）
+
+**加宽**（e_dims 80 -> 96）**函数等价、无损**：
+
+```
+conv1: (80, 3, 5, 5) -> (96, 3, 5, 5)
+  新增 16 个通道从已有 80 个里挑 16 个复制
+conv2: (80, 80, 3, 3) -> (96, 96, 3, 3)
+  对应输入通道的权重 / n_copies   # 保持输出幅度
+```
+
+加宽后新通道初始重复，但梯度会让它们分化，实际能学到新内容。
+
+**缩窄**（96 -> 80）有损：按通道重要性（L2 范数 / 对输出的贡献）选保留，
+或用 SVD 低秩投影保留主要子空间。
+
+### C. 对「做新人脸」成本的意义
+
+迁移工具做出来之后，流程变成：
+
+```
+从通用底模（256 或 416）出发
+  -> 改到目标分辨率：encoder/decoder 直接复制，inter 空间插值（几分钟，无需训练）
+  -> 改维度：Net2Wider（几分钟）
+  -> 只训 decoder_src（几万步量级）
+```
+
+而不是「重建 inter（52M 参数）从零训练」。
+
+**待办**：
+
+- [ ] `tools/model_surgery/resize.py` —— inter 的空间重采样迁移
+- [ ] `tools/model_surgery/widen.py` —— Net2Wider / SVD 缩窄
+- [ ] 迁移后的自动验证（src_code 余弦相似度 + 一次 forward 的 loss 对比）
+- [ ] 迁移工具要处理 4.1 的自定义 `.pth` 格式（`param_N.npy` 打包，不是 torch.save）
