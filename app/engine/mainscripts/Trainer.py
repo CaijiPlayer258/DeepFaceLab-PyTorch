@@ -874,6 +874,16 @@ def trainerThread (s2c, c2s, e,
                         send_preview()
                     elif op == 'close':
                         model_save()
+                        # 保存是显式落盘的（每个 .pth / .dat 都 close 过），之后再做的
+                        # finalize()（关两个 SampleLoader 的 worker）对进程退出没有任何
+                        # 意义 —— 实测那段要 10 秒以上，用户感知就是「模型明明存完了，
+                        # 界面还卡在正在停止」。直接 _exit，让操作系统回收显存 / 内存 /
+                        # 子进程，也跳过 atexit 和各种 __del__ 的排队。
+                        try:
+                            import os as _os
+                            _os._exit(0)
+                        except Exception:
+                            pass
                         i = -1
                         break
 
