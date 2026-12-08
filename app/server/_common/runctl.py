@@ -563,8 +563,11 @@ def _train_worker(name: str, cpu_only: bool):
     #   时间       迭代     每轮耗时   学习率        src_loss dst_loss
     # 以前用 r"(\d+)\s*(?:it|iter)" 抓，抓到的是 tqdm 进度条里的 "73.25it/s" —— 迭代数
     # 和速度全是假的。这里按行首的 [#数字] 精确匹配。
+    #   ★ 尾部再跟任意个 [x]：那是逐项损失（dssim / mse / 眼嘴 / 遮罩 / 边缘 /
+    #     VGG / ID / 风格，见 Model_SAEHD.onTrainOneIter）。老版本日志只有 2 个，
+    #     所以这一段是可选的 —— group(6) 为空串时说明是纯重建，没有分量列。
     ITER_RE = re.compile(r"^\[[\d:]+\]\[#(\d+)\]\[(\d+)ms\]\[lr:([0-9.eE+-]+)\]"
-                         r"\[([0-9.]+)\]\[([0-9.]+)\]")
+                         r"\[([0-9.]+)\]\[([0-9.]+)\]((?:\[[0-9.eE+-]+\])*)")
     # ★ 训练日志落盘。
     #   `_train_job["log"]` 只在内存里留 300 行，进程一退全没 —— 用户报「练一会自己停了」
     #   时唯一的线索就丢在这里。固定写到 workspace/.cache/_train_last.log，
@@ -667,7 +670,16 @@ def _train_worker(name: str, cpu_only: bool):
                     old_rate = _train_job["it_s"] or inst
                     _train_job["it_s"] = round(old_rate * 0.85 + inst * 0.15, 2)
                     hist = _train_job["history"]
-                    hist.append([it, round(float(m.group(4)), 4), round(float(m.group(5)), 4)])
+                    _row = [it, round(float(m.group(4)), 4), round(float(m.group(5)), 4)]
+                    # 尾部逐项损失（可能为空）：让前端的实时分量曲线也能画出来
+                    _tail = m.group(6) or ""
+                    if _tail:
+                        try:
+                            for _seg in _tail.strip("[]").split("]["):
+                                _row.append(round(float(_seg), 6))
+                        except Exception:                  # noqa: BLE001
+                            pass
+                    hist.append(_row)
                     if len(hist) > 400:
                         del hist[:-400]
         proc.wait()
