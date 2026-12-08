@@ -290,7 +290,22 @@ def _app_js_bundle():
                     headers={"Cache-Control": "no-store"})
 
 
-app.mount("/static", StaticFiles(directory=WEB), name="static")
+class _NoCacheStatic(StaticFiles):
+    """静态资源一律 no-store。
+
+    Electron 对 http://127.0.0.1 的资源缓存非常顽固：?v= 版本号一旦没变（比如
+    index.html 里写死过哈希 ?v=mwnoij94），改了 app.css / app.js 界面上完全没反应，
+    重启应用也不一定清。这里直接把缓存关掉 —— 本地回环传输，省这几毫秒没意义。
+    """
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-store, must-revalidate"
+        resp.headers["Pragma"] = "no-cache"
+        return resp
+
+
+app.mount("/static", _NoCacheStatic(directory=WEB), name="static")
 if (WEB / "mask-editor").is_dir():
     app.mount("/mask-editor", StaticFiles(directory=WEB / "mask-editor", html=True), name="mask-editor")
 

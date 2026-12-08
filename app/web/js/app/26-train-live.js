@@ -1165,7 +1165,10 @@
        CSS 万一没热更新（Electron 对 app.css 的缓存很顽固），SVG 会按默认
        比例撑到 150px 高，把曲线画到卡片外面盖住下面的预览。
        这两个属性不依赖任何样式表。 */
-    return '<div class="partslegend" style="display:flex;flex-wrap:wrap;gap:9px 14px;font-size:11px;line-height:1.5;">' + legend + '</div>' +
+    /* 【v3】这个标记用来判断「新代码到底有没有到浏览器」：
+       界面上看不到 v3，说明加载的仍是缓存里的旧 app.js。 */
+    return '<div class="partslegend" style="display:flex;flex-wrap:wrap;gap:9px 14px;font-size:11px;line-height:1.5;">' +
+      '<span style="color:#f0a04b;font-weight:700;">v3</span>' + legend + '</div>' +
       '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none"' +
       ' width="100%" height="' + H + '" class="chartparts">' +
       grid + lines + "</svg>";
