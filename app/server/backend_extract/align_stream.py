@@ -145,20 +145,27 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
     _src_p = Path(str(src))
     _dir_mode = _src_p.is_dir()
     if _dir_mode:
+        # ★ 先按**普通图片目录**扫（png/jpg/bmp… 都认），扫不到散图才当 DFL 项目目录。
+        #
+        # 以前的顺序是反的：先 _dfl_project_scan()，而那个函数里的 `_list` 只认 .jpg。
+        # 于是「workspace/1」这种「一堆 .png 原图 + 一个 aligned/ 子目录」的目录会被判成
+        # DFL 项目（因为根目录的 png 被 _list 无视、frames 为空），转而拿 aligned/ 里
+        # 那 229 张**已经对齐好的脸**重新切一遍 —— 紧裁的大头照检测器检不到，
+        # 227 帧只出了 9 张，用户看到的就是「切脸大部分直接失败」。
+        _exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
         _files = []
         try:
-            # DFL 项目目录（有 aligned/）优先，其次才是普通图片目录
-            _names, _srcdir, _kind = _dfl_project_scan(_src_p)
-            if _names and _srcdir:
-                _files = [Path(_srcdir) / _n for _n in _names]
-        except Exception:
+            _files = sorted(x for x in _src_p.iterdir()
+                            if x.is_file() and x.suffix.lower() in _exts)
+        except OSError:
             _files = []
         if not _files:
-            _exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+            # 目录里没有散图 → 才按 DFL 项目目录找（data_dst/ 或 aligned/）
             try:
-                _files = sorted(x for x in _src_p.iterdir()
-                                if x.is_file() and x.suffix.lower() in _exts)
-            except OSError:
+                _names, _srcdir, _kind = _dfl_project_scan(_src_p)
+                if _names and _srcdir:
+                    _files = [Path(_srcdir) / _n for _n in _names]
+            except Exception:
                 _files = []
         if not _files:
             _job_fail("_align_stream/输入",
