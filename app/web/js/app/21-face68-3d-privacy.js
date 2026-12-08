@@ -663,6 +663,16 @@
   }
   window.setCurtain = setCurtain;
 
+  /* 幕布只针对「训练器」这一页 —— 用户要的是把训练画面藏起来，
+     不是把整个应用锁死。切到设置/输出/合成等任何别的页面就自动揭开，
+     否则没设密码的人连「设置 → 隐私密码」都进不去。 */
+  document.addEventListener("dsh:page", function (e) {
+    try {
+      var id = (e.detail && e.detail.id) || "";
+      if (id !== "run" && !curtainHidden()) setCurtain(false);
+    } catch (err) {}
+  });
+
   function hidePass() {
     try { return localStorage.getItem("dfl-hidepass") || ""; } catch (e) { return ""; }
   }
@@ -671,8 +681,11 @@
     var want = hidePass();
     var got = ($("cpass") || {}).value || "";
     var err = $("cerr");
+    /* 没设密码 = 没有东西可保护，直接放行。
+       以前这里只报一句「去设置里设一个」就 return，而「设置」页本身被幕布盖着，
+       于是形成死锁：要设密码得进设置页，进设置页得先解锁，解锁又要求先有密码。 */
     if (!want) {
-      if (err) err.textContent = "还没有设置密码，去「设置 → 隐私密码」里设一个";
+      setCurtain(false);
       return;
     }
     if (got === want) { setCurtain(false); return; }
@@ -680,3 +693,12 @@
     if ($("cpass")) { $("cpass").value = ""; $("cpass").focus(); }
   }
 
+  /* 把「解锁」按钮和回车绑上。
+     之前 tryUnlock 只有定义、全项目没有任何调用点 —— 点按钮完全没反应，
+     加上「没密码」那条死锁，幕布一旦出现就只能重开应用。 */
+  if ($("cunlock")) $("cunlock").addEventListener("click", tryUnlock);
+  if ($("cpass")) {
+    $("cpass").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); tryUnlock(); }
+    });
+  }
