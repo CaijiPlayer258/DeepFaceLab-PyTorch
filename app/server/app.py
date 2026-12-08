@@ -262,7 +262,10 @@ def index():
                     v = 0
         return "/static/%s/%s?v=%d" % (sub, name, v)
 
-    html = _re.sub(r"/static/(js|css)/([\w.\-]+)\?v=\d+", _bust, html)
+    # 版本号可能是纯数字（手写的 ?v=3）也可能是哈希（?v=mwnoij94）。
+    # 以前只匹配 \d+，于是 ?v=mwnoij94 这种哈希版号永远不被重写 ——
+    # URL 不变，Electron 就一直复用缓存里的旧 app.js，改前端完全看不到效果。
+    html = _re.sub(r"/static/(js|css)/([\w.\-]+)\?v=[^\"'\s]+", _bust, html)
     return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
 
 
