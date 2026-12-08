@@ -31,6 +31,38 @@ from concurrent.futures import ThreadPoolExecutor as _TPE
 _WPOOL = _TPE(max_workers=4, thread_name_prefix="dfljpg")
 
 
+def _align_anchor(pts68, box=None):
+    """画布中心用哪一点（原图坐标）；返回 None = 沿用 facelib 的模板构图。
+
+    背景：`align_fit` 用 umeyama 把 33 个点最小二乘拟合到平均脸模板，一次求解
+    同时得到旋转、尺度、平移。前两者对所有样本是一致的，**平移不是** —— 检测点
+    形状偏离模板时（低头、大侧脸、2D106 失准），求出的平移会把整张脸推走，而且
+    每张推的量不同。表现就是用户说的「这张脸在画布里偏上、那张偏下」。
+
+    这个开关只替换那一个平移量：旋转与尺度仍全部来自拟合结果，只是「把哪一点
+    摆在画布正中」改由检测结果自己决定，于是位置在所有样本上稳定下来。
+
+    DFL_ALIGN_ANCHOR：
+        template（默认）  保持原行为，逐位等价 facelib
+        centroid          68 点质心当锚点
+        box               检测框中心当锚点
+    """
+    mode = str(os.environ.get("DFL_ALIGN_ANCHOR", "template")).strip().lower()
+    if mode in ("", "template", "0", "off", "false"):
+        return None
+    if mode == "box" and box is not None:
+        try:
+            b = [float(v) for v in box]
+            return ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+        except Exception:                                          # noqa: BLE001
+            pass
+    try:
+        a = np.asarray(pts68, dtype=np.float64).reshape(-1, 2)
+        return (float(a[:, 0].mean()), float(a[:, 1].mean()))
+    except Exception:                                              # noqa: BLE001
+        return None
+
+
 def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
                   quality: str = "high", skip: int = 0, src_fps: float = 0.0,
                   strict_align: "bool | None" = None) -> int:
@@ -381,8 +413,10 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
                 try:
                     _tf = _t()
                     pts = landmarks68_in_source(lm68, it["mat"])
+                    _anchor = _align_anchor(np.asarray(pts, np.float64), it["box"])
                     crop, meta_f = align_face_68(it["img"], pts, box=it["box"],
-                                                 size=it["size"], gate=_gm)
+                                                 size=it["size"], gate=_gm,
+                                                 anchor=_anchor)
                     cost["final"] += _t() - _tf
                 except Exception as e:      # noqa: BLE001
                     _skip(it["idx"], "68 点反变换/仿射失败：%s" % e)
