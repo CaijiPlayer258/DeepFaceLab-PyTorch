@@ -833,6 +833,34 @@
   }
   window.syncCfgBaseline = syncCfgBaseline;
 
+  /* 保存成功之后把基线**提交**到当前值，并清掉 dirty。
+     
+     为什么必须有这一步：`v0` 原本只在「回填 dat」时写一次，保存之后不动。于是
+     「改 A → 保存 → 再点保存」的第二次，`nowV !== v0` 仍然成立（A 已经是新值，
+     v0 还是加载时的旧值），前端又发一次请求；后端拿到的值已经等于 opts，
+     `changed` 为空、`count = 0`，按钮显示「参数还是原来的值」。
+     更糟的是 `patch` 非空时不会走 `27-tools-remote.js` 那个 `if (!keys.length) return`，
+     而 `patch` 只剩这种「假改动」时后端返回 count=0 —— 用户看到的就是
+     「热更新几次之后永远说参数没变」，而且保存后也不跳回训练视图。
+     
+     提交基线之后：v0 = 刚落盘的值，下一次只有真的再改才会进 patch。
+     `dirty` 一起清掉 —— 那一位的语义是「用户改过、还没落盘」，保存完就不成立了。 */
+  function commitCfgBaseline() {
+    var box = $("cfgBox");
+    if (!box) return;
+    box.querySelectorAll("[data-cfg]").forEach(function (el) {
+      delete el.dataset.dirty;
+      if (el.tagName === "INPUT") el.dataset.v0 = String(el.value).trim();
+      else if (el.tagName === "SELECT") el.dataset.v0 = String(el.value);
+      else if (el.classList.contains("sw")) el.dataset.v0 = el.classList.contains("on") ? "1" : "0";
+      else if (el.classList.contains("seg")) {
+        var on = el.querySelector("b.on");
+        if (on) el.dataset.v0 = String(on.dataset.v !== undefined ? on.dataset.v : on.textContent.trim());
+      }
+    });
+  }
+  window.commitCfgBaseline = commitCfgBaseline;
+
   /* 目标批次 → 累积次数：向下取整（不能整除时用警告提示实际等效值） */
   function accumFromTarget(batchSize, target) {
     var b = Math.max(1, Math.floor(Number(batchSize) || 1));
