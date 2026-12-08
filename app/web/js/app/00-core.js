@@ -67,7 +67,7 @@
   /* ★ 前端修订标记。改前端时把这里的时间戳往前推 —— 用户 F12 一眼就能确认
      跑的是不是磁盘上这份代码。放在 .js 分片里而不是 app.py：分片是运行时拼接的，
      改完刷新就生效；app.py 是 Python，改动要重启 serve 才认。 */
-  window.__APPJS_REV = "2026-12-09 01:1x cfg-baseline";
+  window.__APPJS_REV = "2026-12-09 01:15 full-save + dom-jump";
   try {
     console.log("[app.js] 前端修订 = " + window.__APPJS_REV +
                 " · 若与磁盘上的时间对不上，说明拿到的是旧缓存");
