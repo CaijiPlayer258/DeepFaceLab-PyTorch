@@ -989,12 +989,39 @@ def _dfm_release(keep: str = "") -> int:
     keep 传这一趟要用的 dfm 路径。
     """
     keep = str(keep or "")
+    gone = []
+    torch_paths = []
     with _PRED_LOCK:
-        gone = [k for k in list(_DFM_SESS.keys()) if (keep not in k)]
-        for k in gone:
+        # 路径比较要 normcase，而不是子串 —— 模型 A 的路径可能是 B 的子串，
+        # 那样 keep 会把不该留的留下、该留的反而 pop 掉。
+        _k_norm = os.path.normcase(os.path.abspath(keep)) if keep else ""
+        for k in list(_DFM_SESS.keys()):
+            _p = str(k).split("|")[0]
+            if _k_norm and os.path.normcase(os.path.abspath(_p)) == _k_norm:
+                continue
             _DFM_SESS.pop(k, None)
+            torch_paths.append(_p)
+            gone.append(k)
+    # ★ torch 后端自己还攥着一份会话缓存（backend_models.dfm_torch._CACHE）——
+    # 只把 _DFM_SESS 里的元组 pop 掉**根本不会还显存**：权重、CUDA Graph、pinned
+    # 缓冲全在 _CACHE 里活着。以前这里只有 empty_cache()，于是分趟导出每趟留一份
+    # 2.3GB 会话（3 趟 = 6.9GB，8GB 卡必撞），日志却照打「已释放上一趟的 dfm 会话
+    # N 份」—— 假账。
+    #
+    # 正确写法就在 vram.py 的 _vram_release_inproc 里（那边注释写得很清楚），
+    # 这里照着做：必须显式叫 dfm_torch 卸。onnx 后端进来是空操作。
+    if torch_paths:
+        try:
+            from ..backend_models import dfm_torch as _DFMT
+            for _p in set(torch_paths):
+                _DFMT.unload(_p)
+        except Exception:                                     # noqa: BLE001
+            pass
     if gone:
         try:
+            import gc
+            gc.collect()
+            gc.collect()
             import torch
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()

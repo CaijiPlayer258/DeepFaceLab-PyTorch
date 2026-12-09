@@ -65,6 +65,25 @@ def main() -> int:
     except Exception as _e:
         print('[output] tee 安装失败（不影响使用）：%s' % _e, flush=True)
 
+    # ★ 把本进程绑进 KILL_ON_JOB_CLOSE 的 Job Object（仅 Windows）。
+    #
+    # 这一条堵死「serve 一死，子进程全变孤儿继续占显存」的三条路：
+    #   · GUI 里 Electron 被强杀 / 崩溃 / 更新中途断电
+    #   · WebUI 模式直接关终端窗口
+    #   · 任务管理器结束 python.exe
+    # 这三种都是 TerminateProcess，**不给进程任何执行机会** —— 所以 lifespan
+    # shutdown 和 atexit 都不会跑，只有内核级的 Job 才收得住。
+    #
+    # 而这些子进程（训练 / 导出 / 预览 / 遮罩 / 合成 / TRT）各自占几百 MB 到几 GB
+    # 显存，一直挂着直到手动 taskkill，下次开训就分配不到显存。
+    #
+    # 失败（非 Windows / 嵌套 Job 不被允许）就静默退回原有路径，不会更糟。
+    try:
+        from server._common import jobobj as _jobobj
+        if _jobobj.install():
+            print("[job] 已绑定 Job Object（KILL_ON_JOB_CLOSE）：本进程退出时子进程树一并结束", flush=True)
+    except Exception as _e:
+        print("[job] Job Object 安装失败（不影响使用）：%s" % _e, flush=True)
     import uvicorn
 
     # --preview（或 DFL_PREVIEW=1）：给「设计工作台」这类独立浏览器会话用。

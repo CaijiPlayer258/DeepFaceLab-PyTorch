@@ -190,6 +190,32 @@ def session(sz=None):
         return rec["obj"], (rec.get("why") or "")
 
 
+def unload() -> int:
+    """放掉所有 GPEN 超分会话，返回卸掉的份数。
+
+    为什么需要：`_SESS` 按 256 / 512 分家、懒建，但**全文件从来没有卸载路径**
+    —— `_vram_release_inproc` 只放 `_DFM_SESS` / `dfm_torch` / `_XSEG_SESS`，
+    不碰这里。于是「超分滑块 >0 + 预览一帧」就在 serve 进程里常驻一份 GPEN；
+    滑块跨过 50 再回来 = 两份（256 + 512）一直挂到进程退出。
+
+    而且 eff.py 在**只读的 [eff] 状态日志**里也会调 session()，等于看一眼就建。
+    """
+    with _LOCK:
+        n = len([k for k in _SESS if not str(k).startswith("_")])
+        _SESS.clear()
+    if n:
+        try:
+            import gc
+            gc.collect()
+            gc.collect()
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:                                   # noqa: BLE001
+            pass
+        _log("已放掉 %d 份超分会话" % n)
+    return n
+
 def snapshot() -> dict:
     """**一次**把 (level, strength, size) 读出来 —— 三者必须来自同一刻。
 

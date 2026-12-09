@@ -197,7 +197,17 @@ def main():
         顺序要紧：置 None / del（打断 session 引用）→ gc → 清缓存，最后才建新的。
         """
         keep = str(keep or "")
-        return [_drop(path) for path in [p for p in list(models) if str(p) != keep]]
+        dropped = [_drop(path) for path in [p for p in list(models) if str(p) != keep]]
+        # ★ XSeg 会话也要清。以前只遍历 models，xsegs 里的 ORT 会话（每个还带一份
+        # ORT CUDA arena，实测约 140MB）会一直留到 worker 进程退出 —— 父侧的
+        # unload("")、导出收尾的 _free_preview_sessions、LRU 淘汰，三条路都碰不到它。
+        #
+        # XSeg 是按需懒加载的（_xseg 里 `if path in xsegs` 命不中就新建），所以这里
+        # 可以全清、不用管 keep —— keep 是 DFM 路径，和 xseg 的 key 不是一回事。
+        for _xp in list(xsegs):
+            xsegs.pop(_xp, None)
+        _vram_flush()
+        return dropped
 
     def _evict_lru(keep=""):
         """常驻满了：卸掉最久没用过的那个（keep 里的不动）。卸不了就回 ""。"""
