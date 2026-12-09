@@ -98,6 +98,53 @@ def _get_detector(name=None):
     _det_cache[canon] = det
     return det
 
+def unload(tag: str = "") -> int:
+    """放掉所有常驻检测器，返回卸载的个数。
+
+    为什么需要：这个模块有三份缓存（`_det_cache` 按 canon 键、`_fast_detector_cache`、
+    `_heavy_detector_cache`），全部懒建、**从来没有卸载路径**。一个 serve 进程里
+    最多能同时挂着 6 份检测器：tinymog（带 CUDA Graph 静态缓冲）、retinaface_10g
+    （TRT 引擎 + workspace，百 MB 级）、fast、heavy，再加上 vram.py 那份 _DET_EP
+    的 gpu2/cpu 实例。它们全部活到进程退出。
+
+    提取跑完、导出收尾、OOM 回滚这三条路都碰不到它们 —— 用户看到的是「提取早结束了，
+    显存还没回来」。
+
+    清空之后各自会懒加载重建（`tried` 标志一起重置），代价是下一次提取多几百毫秒。
+    """
+    n = 0
+    try:
+        for _k in list(_det_cache):
+            _det_cache.pop(_k, None)
+            n += 1
+    except Exception:                                       # noqa: BLE001
+        pass
+    for _c in (_fast_detector_cache, _heavy_detector_cache):
+        try:
+            if _c.get("m") is not None:
+                _c["m"] = None
+                n += 1
+            _c["tried"] = False
+            _c.pop("error", None)
+        except Exception:                                   # noqa: BLE001
+            pass
+    if n:
+        try:
+            import gc
+            gc.collect()
+            gc.collect()
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:                                   # noqa: BLE001
+            pass
+        try:
+            print("[det] 放掉 %d 份常驻检测器%s" % (n, ("（" + tag + "）") if tag else ""),
+                  flush=True)
+        except Exception:                                   # noqa: BLE001
+            pass
+    return n
+
 def _five_from_box(box):
     """没有关键点时的兜底 5 点：按框比例摆出双眼/鼻尖/嘴角。
 

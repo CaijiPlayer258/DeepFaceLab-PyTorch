@@ -688,6 +688,24 @@ def _vram_release_inproc(reason: str = "任务收尾") -> dict:
             freed.append("facesr:%d" % _n_sr)
     except Exception:                                       # noqa: BLE001
         pass
+    # 检测器也一并放掉。
+    #
+    # backend_extract/detectors.py 有三份缓存（_det_cache + fast + heavy），全部懒建、
+    # 从来没有卸载路径；再加上本文件下面那份 _DET_EP（gpu2/cpu 实例）。一个 serve
+    # 进程里最多同时挂 6 份检测器活到退出 —— 提取早结束了，显存还没回来就是这个。
+    try:
+        _n_det = _det_ep_clear()
+        if _n_det:
+            freed.append("det_ep:%d" % _n_det)
+    except Exception:                                       # noqa: BLE001
+        pass
+    try:
+        from ..backend_extract import detectors as _DETS
+        _n_det2 = _DETS.unload(reason)
+        if _n_det2:
+            freed.append("det:%d" % _n_det2)
+    except Exception:                                       # noqa: BLE001
+        pass
     # ★ gc + empty_cache **无条件**执行，不能放在 `if not freed: return` 后面。
     #
     # 以前是这样的：没有 _DFM_SESS 条目就直接 return，连缓存池都不还。
@@ -2582,6 +2600,27 @@ _SESS_BUSY = {}          # kind -> 上一轮实测的段占用（0..1）：deriv
 _SESS_BENCH = {}         # key -> {"gpu_ms","cpu_ms",...}（进程内缓存）
 _SESS_PLAN_LAST = {}     # kind -> plan（status 回显）
 _DET_EP = {}             # (name, ep) -> 检测器实例（GPU 那份走 app 的缓存）
+
+
+def _det_ep_clear() -> int:
+    """放掉 _DET_EP 里的检测器实例，返回个数。
+
+    和 backend_extract/detectors.py 那三份缓存是**两套东西**：那边按 canon 键给
+    提取用，这边按 (name, ep) 给导出/预览的检测器选型用。两边都得清，不然
+    一次导出之后 CPU/GPU 那两份还会各自常驻。
+    """
+    n = len(_DET_EP)
+    if n:
+        _DET_EP.clear()
+        try:
+            import gc
+            gc.collect()
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:                                   # noqa: BLE001
+            pass
+    return n
 
 
 def _sess_bench_path() -> Path:
