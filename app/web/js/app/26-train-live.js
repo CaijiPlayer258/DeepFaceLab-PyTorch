@@ -408,7 +408,7 @@
         }
         if (d.history && d.history.length) {
           /* 实时曲线：每个轮询（2 秒）重画一次，曲线才会跟着走 */
-          var hs = [], hd = [], hg = [];   /* hg = 判别器 loss（h[3]） */
+          var hs = [], hd = [];
           /* 逐项损失在 history 的第 4 列起：
                h[0]=iter  h[1]=src  h[2]=dst  h[3]=gan  h[4]=dssim  h[5]=mse …
              （runctl 的 ITER_RE 把日志行 [#iter][ms][lr][src][dst] 之后的所有 [x]
@@ -419,10 +419,11 @@
           var PKBASE = 4;              /* 跳过 iter / src / dst / gan */
           var hp = {};
           PKEYS.forEach(function (k) { hp[k] = []; });
+          hp.gan = [];        /* h[3]，【统一纵轴】和其他损失画在同一张图 */
           d.history.forEach(function (h) {
             hs.push(h[1]); hd.push(h[2]);
             var _gv = h[3];
-            hg.push((typeof _gv === "number" && isFinite(_gv)) ? _gv : 0);
+            hp.gan.push((typeof _gv === "number" && isFinite(_gv)) ? _gv : 0);
             for (var i = 0; i < PKEYS.length; i++) {
               var v = h[PKBASE + i];
               hp[PKEYS[i]].push((typeof v === "number" && isFinite(v)) ? v : 0);
@@ -431,14 +432,11 @@
           var box = document.getElementById("chartBox");
           var _last = d.history[d.history.length - 1] || [];
           var sig = hs.length + ":" + hs[hs.length - 1] + ":" + hd[hd.length - 1] +
-                    ":" + _last.length + ":" + (hg[hg.length - 1] || 0);
+                    ":" + _last.length + ":" + (hp.gan[hp.gan.length - 1] || 0);
           if (box && sig !== window.__chartSig) {
             window.__chartSig = sig;
             window.__chartLive = true;
-            /* ★ 实时也要画 GAN：以前这里只调 chartSVG，静态刷新那条路（1112 行）
-               却有 ganChartSVG —— 于是「训练中看实时曲线没有 gan，切页再回来就有了」。 */
-            box.innerHTML = chartSVG({ src: hs, dst: hd, parts: hp }) +
-                            ganChartSVG({ gan: hg });
+            box.innerHTML = chartSVG({ src: hs, dst: hd, parts: hp });
             var _cfp = document.getElementById("cfParts");
             if (_cfp) _cfp.innerHTML = partsLegendHtml({ parts: hp });
             if ($("chartHint")) $("chartHint").textContent = "最近 " + hs.length + " iter（实时）";
@@ -1114,7 +1112,7 @@
     /* loss 曲线：先用模型里存的历史占位，训练跑起来之后改画实时 history */
     window.__chartLive = false;
     if (box && m && m.spark && m.spark.src && m.spark.src.length) {
-      box.innerHTML = chartSVG(m.spark) + ganChartSVG(m.spark);
+      box.innerHTML = chartSVG(m.spark);
       var _cfh = document.getElementById("cfParts");
       if (_cfh) _cfh.innerHTML = partsLegendHtml(m.spark);
       var avg = m.spark.src.slice(-100);
@@ -1143,6 +1141,12 @@
   function chartSVG(spark) {
     var s = (spark && spark.src) || [], d = (spark && spark.dst) || [];
     var pz = (spark && spark.parts) || {};
+    /* 后端的 _spark() 把 gan 放在**顶层**（{src,dst,gan,parts}），不在 parts 里。
+       这里并进来，让 chartSVG / partsLegendHtml 只需要认识 parts 一种结构 ——
+       否则静态刷新那条路上 gan 永远不显示。 */
+    if (spark && spark.gan && !pz.gan) {
+      pz = Object.assign({}, pz, { gan: spark.gan });
+    }
     if (!s.length && !d.length) return "";
     /* 两条曲线共用一套纵轴，才能直接比高低 */
     var all = s.concat(d);
@@ -1228,6 +1232,9 @@
      <i> 由 .chartfoot i 那条规则画成 10x2 的横线，所以左边右边看着是一套东西。 */
   function partsLegendHtml(spark) {
     var pz = (spark && spark.parts) || {}, out = "";
+    if (spark && spark.gan && !pz.gan) {
+      pz = Object.assign({}, pz, { gan: spark.gan });   /* 同 chartSVG：顶层 gan 并进来 */
+    }
     PART_META.forEach(function (pm) {
       var arr = pz[pm[0]] || [];
       if (arr.length < 2) return;
@@ -1245,48 +1252,27 @@
   /* 逐项损失曲线：dssim / mse / 眼嘴 / 遮罩 / 边缘 / VGG / ID / 风格。
      量级差得极多（dssim ~3、mask ~0.02），共用纵轴会把小的压成直线，
      所以每条各自归一化到自己的 min~max，主看形状与趋势；图例里标当前值。
-     全 0 的项 = 该损失没开启，不画、不占地方（和 ganChartSVG 同一套判断）。 */
+     全 0 的项 = 该损失没开启，不画、不占地方。 */
   /* 只画这两条：身份损失和感知损失。
      dssim / mse / 遮罩 / 边缘 / 眼嘴 / 风格虽然都记在 parts 里，但它们是
      src_loss 的常规构成，量级稳定、涨了就是重建变差，单独画线只会挤满图表。
-     GAN 的判别器/生成器损失由下面 ganChartSVG 单独出一张小图。 */
+     GAN 的判别器 loss 也在这里，和其他分量共用同一套纵轴。 */
+  /* ⚠️ 新增损失曲线一律往这个数组里加一行，**不要另起一张图**。
+   *
+   * 这里踩过两次：加 GAN 时照着原先那段注释（「量级差一个数量级，所以给独立
+   * 纵轴」）在图下面另起了一张小图 —— 从来没被要求过，而且反复被要求「和 id
+   * loss 一样画在一起」。那段注释和 ganChartSVG 函数已经删干净，别加回来。
+   *
+   * 规则：
+   *   · 所有分量共用同一套纵轴、同一张 SVG、同一行图例（就像 id 这样）
+   *   · 量级差异靠上游 clamp / 训练本身处理，不要在前端另画一张图去迁就
+   *   · 加一行 [键名, 颜色] 即可，键名要和 spark.parts 里的键一致
+   */
   var PART_META = [
-    ["vgg", "#e07f9f"], ["id", "#ff6b6b"]
+    ["vgg", "#e07f9f"], ["id", "#ff6b6b"], ["gan", "#f0b45a"]
   ];
-  var PART_LABEL = { vgg: "VGG", id: "ID" };
+  var PART_LABEL = { vgg: "VGG", id: "ID", gan: "GAN" };
 
-  /* GAN 判别器 loss 单独一张小图：它的量级（0~1.4）和 dssim（2~4）差一个数量级，
-     挤进上面那张共享纵轴的图会把 src/dst 压成一条直线，所以给独立纵轴。
-     1.386 = 判别器在瞎猜（2·ln2，真/假两组 BCE 之和）；→0 判别器赢麻了、
-        生成器学不到东西；→2.7 反过来。 */
-  function ganChartSVG(spark) {
-    var g = (spark && spark.gan) || [];
-    var nz = g.filter(function (v) { return v > 0; });
-    if (nz.length < 2) return "";                 // GAN 没开 = 全是 0，不占地方
-    var _mm2 = _minMax(nz), min = _mm2[0], max = _mm2[1];
-    if (max - min < 1e-6) { min -= 0.01; max += 0.01; }
-    /* D_gan_loss 是两组 BCE 的和（真/假各一组），所以瞎猜的基准是 2*ln2 = 1.386，
-       不是单组 BCE 的 0.693 —— 实测刚开 GAN 时它就从 1.386 起步。 */
-    var span = max - min, W = 600, H = 70, BASE = 1.386;
-    function yOf(v) { return (H - ((v - min) / span) * (H - 10) - 5).toFixed(1); }
-    function pts(arr) {
-      var out = [];
-      for (var i = 0; i < arr.length; i++) {
-        out.push(((i / (arr.length - 1 || 1)) * W).toFixed(1) + "," + yOf(arr[i]));
-      }
-      return out.join(" ");
-    }
-    /* 0.693 那条线：超过它说明判别器已经压不住生成器，是一条有物理意义的基准 */
-    var base = (BASE >= min && BASE <= max)
-      ? '<line x1="0" y1="' + yOf(BASE) + '" x2="' + W + '" y2="' + yOf(BASE) +
-        '" stroke="var(--warn)" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" opacity=".7"/>'
-      : "";
-    return '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none" style="margin-top:6px">' +
-      base +
-      '<polyline fill="none" stroke="var(--warn)" stroke-width="1.8"' +
-      ' vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"' +
-      ' points="' + pts(g) + '"/></svg>';
-  }
   function movingAvg(arr, n) {
     var out = [], sum = 0;
     for (var i = 0; i < arr.length; i++) {
