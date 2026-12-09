@@ -34,6 +34,11 @@ def _apply_flags(argv) -> None:
     占位数据以前是默认行为（前端 biliMockFetch 直接随机生成），现在反过来：
     默认全真，只有显式 --mock（或等价的环境变量 DFL_BILI_MOCK=1）才给占位。
     """
+    # --open：启动完自己开浏览器（WebUI 模式用；GUI 模式由 Electron 开窗口，不重复开）
+    if "--open" in argv or os.environ.get("DFL_OPEN_BROWSER") == "1":
+        os.environ["DFL_OPEN_BROWSER"] = "1"
+    if "--webui" in argv or os.environ.get("DFL_LAUNCH_MODE") == "webui":
+        os.environ["DFL_LAUNCH_MODE"] = "webui"
     if "--mock" in argv:
         os.environ["DFL_BILI_MOCK"] = "1"
         print("[mock] DFL_BILI_MOCK=1：B 站列表/下载将返回占位数据", flush=True)
@@ -63,9 +68,38 @@ def main() -> int:
 
     from server.app import app as fastapi_app
 
-    port = _free_port()
+    # --port N：固定端口（WebUI 模式给用户一个好记的地址；被占就退回自动选）
+    port = None
+    try:
+        _i = sys.argv.index("--port")
+        port = int(sys.argv[_i + 1])
+    except Exception:
+        port = None
+    if port is None:
+        port = _free_port()
+    else:
+        _s = socket.socket()
+        try:
+            _s.bind(("127.0.0.1", port))
+            _s.close()
+        except OSError:
+            print("[webui] 端口 %d 被占用，改用自动选" % port, flush=True)
+            port = _free_port()
+        finally:
+            try:
+                _s.close()
+            except Exception:
+                pass
     os.environ["DFL_PORT"] = str(port)
     print("PORT=%d" % port, flush=True)
+    _url = "http://127.0.0.1:%d/" % port
+    if os.environ.get("DFL_LAUNCH_MODE") == "webui":
+        print("[webui] 服务已启动，用浏览器打开：%s" % _url, flush=True)
+        print("[webui] 这个窗口不要关；关掉窗口服务就停了（和 GUI 模式的联动退出不同）", flush=True)
+    if os.environ.get("DFL_OPEN_BROWSER") == "1":
+        import threading as _th, webbrowser as _wb
+        _th.Timer(1.5, lambda: _wb.open(_url)).start()
+        print("[webui] 已自动打开浏览器", flush=True)
 
     # 上次开着远程访问的话，这次启动自动恢复（失败静默跳过）
     try:
