@@ -24,7 +24,17 @@ from .model_info import _engine_has_flag, _engine_supports_cpu_only, _gpu_list, 
 from .paths import WORKSPACE, _DFL_PY, _DFL_ROOT, _DFL_TOOL, engine_python as _engine_python
 
 
-_MAIN_LIFESPAN = False    # 主 server 的 shutdown 只该收一次训练
+_MAIN_LIFESPAN = False        # 训练清理是否已经执行过（只收一次）
+# 主 lifespan 的「身份」。**不能**用「第一个进 shutdown 的赢」来判定谁是主 ——
+# /api/remote 打开远程访问时会拿同一个 FastAPI app 再起一个 uvicorn.Server，
+# 那两个 lifespan 谁先触发 shutdown 是由用户操作顺序决定的。见 _shutdown_cleanup。
+_MAIN_LIFESPAN_OWNER = False
+
+
+def mark_main_lifespan() -> None:
+    """由 serve.py 在起主 uvicorn 之前调用，声明「接下来这个 lifespan 是主」。"""
+    global _MAIN_LIFESPAN_OWNER
+    _MAIN_LIFESPAN_OWNER = True
 
 
 # 会占显存的子进程「白名单」。判孤儿靠它，不靠单个文件名。
@@ -184,9 +194,24 @@ def _shutdown_cleanup():
     训练却没了。用 _MAIN_LIFESPAN 这个一次性闸门挡掉后续 lifespan 的 shutdown。
     """
     global _MAIN_LIFESPAN
-    if _MAIN_LIFESPAN:
+    # ★ 只认「主 lifespan 真的在退出」，不能用「第一个来 shudown 的赢」。
+    #
+    # 以前是这样写的：第一个进这个函数的把 _MAIN_LIFESPAN 置 True，后面的直接
+    # return。问题是**顺序不由我们决定** —— /api/remote 打开远程访问时，app.py
+    # 会拿同一个 FastAPI app 对象再起一个 uvicorn.Server，那两个 server 各自有
+    # 自己的 lifespan。用户先在设置里关掉远程访问，那次 shutdown 就是「第一个」，
+    # 于是它去把正在跑的训练**杀了**（用户没点停止）；等主 server 真退出时闸门
+    # 已是 True，反而**跳过清理** —— 训练成了孤儿，显存不还。
+    #
+    # 现在改成看「这次 shutdown 是不是主 lifespan」：主 uvicorn.run 在 serve.py
+    # 里启动，它会在启动时把 _MAIN_LIFESPAN_OWNER 置 True；remote 那个不置。
+    # 兜底还有一层 —— 进程退出时 atexit 也会调一次（见 install_events 末尾），
+    # 所以哪怕 lifespan 没触发（非优雅退出），只要进程真的退了就会被收。
+    if not _MAIN_LIFESPAN_OWNER:
         print("[trainer] 次级 lifespan 的 shutdown（/api/remote 那一套），跳过清理训练", flush=True)
         return
+    if _MAIN_LIFESPAN:
+        return          # 已经收过了（atexit / lifespan 谁先到都一样，只收一次）
     _MAIN_LIFESPAN = True
     with _train_job_lock:
         running = _train_job["running"]

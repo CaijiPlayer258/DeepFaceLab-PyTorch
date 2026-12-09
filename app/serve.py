@@ -138,6 +138,18 @@ def main() -> int:
     except Exception:
         pass
 
+    # ★ 声明「接下来这个 lifespan 是主」，供 runctl._shutdown_cleanup 判定。
+    #
+    # 以前那边用的是「第一个进 shutdown 的赢」，但 /api/remote 打开远程访问时会拿
+    # 同一个 FastAPI app 再起一个 uvicorn.Server —— 用户先在设置里关掉远程访问，
+    # 那次 shutdown 就成了「第一个」，它会把正在跑的训练杀掉（用户没点停止）；
+    # 等主 server 真退出时闸门已置位，反而跳过清理，训练变孤儿。
+    try:
+        from server._common import runctl as _runctl
+        _runctl.mark_main_lifespan()
+    except Exception as _e:
+        print("[train] mark_main_lifespan 失败（退出时可能收不干净）：%s" % _e, flush=True)
+
     uvicorn.run(fastapi_app, host="127.0.0.1", port=port, log_level="warning")
     return 0
 
