@@ -27,8 +27,31 @@ from .paths import WORKSPACE, _DFL_PY, _DFL_ROOT, _DFL_TOOL, engine_python as _e
 _MAIN_LIFESPAN = False    # 主 server 的 shutdown 只该收一次训练
 
 
+# 会占显存的子进程「白名单」。判孤儿靠它，不靠单个文件名。
+#
+# 以前这里只认 _dfl_train.py —— 于是另外 6 类占显存的进程永远扫不到：
+#   export_dfm.py        导出 DFM（会改写 _data.dat）
+#   preview_worker_*.py  合成器预览（最多 3 份 DFM + XSeg 常驻）
+#   mask_worker_*.py     遮罩 AI（torch CUDA）
+#   _faceid_cli          ArcFace 常驻
+#   _merge_runner.py     合成 / 快速导出
+#   trt_build.py         TensorRT 编译期占显存
+# 父进程一死它们全成孤儿，一直占着卡，下次开服也清不掉。
+#
+# 注意 preview_worker / mask_worker 的脚本名带源码 sha1 后缀，所以匹配前缀。
+_SWEEP_MARKERS = (
+    "_dfl_train.py",
+    "export_dfm.py",
+    "preview_worker_",
+    "mask_worker_",
+    "_faceid_cli",
+    "_merge_runner.py",
+    "trt_build.py",
+)
+
+
 def _sweep_orphan_trainers(why: str = "") -> int:
-    """杀掉不属于当前对话的训练进程（命令行里带 _dfl_train.py 的那些）。"""
+    """杀掉父进程已死的显存占用进程（训练 / 导出 / 预览 / 遮罩 / 人脸身份 / 合成 / TRT）。"""
     global _train_proc
     try:
         import psutil
@@ -40,7 +63,9 @@ def _sweep_orphan_trainers(why: str = "") -> int:
         for p in psutil.process_iter(["pid", "cmdline"]):
             try:
                 cmd = " ".join(p.info.get("cmdline") or [])
-                if "_dfl_train.py" not in cmd or p.pid == mine:
+                if p.pid == mine:
+                    continue
+                if not any(m in cmd for m in _SWEEP_MARKERS):
                     continue
                 # 判孤儿的**唯一**标准：父进程已经死了。
                 #
@@ -64,7 +89,30 @@ def _sweep_orphan_trainers(why: str = "") -> int:
                             continue
                     except Exception:
                         continue        # 判断不了就当它还活着，不杀
-                p.kill()
+                # ★ 必须**树杀**，不能只 kill 顶层。
+                #
+                # 引擎（_dfl_train.py）会 spawn 出 SampleLoaderV4 的 prefetch 孙进程，
+                # 导出 / 合成 runner 也会 spawn。只 kill 父进程的话，那些孙进程各自
+                # 变成新孤儿继续占显存 —— 而且它们的 cmdline 是 multiprocessing 的
+                # spawn_main，一个 _SWEEP_MARKERS 都不含，下次开服也认不出来。
+                #
+                # 注意别用 proc._kill_proc_tree —— 那个函数收的是 subprocess.Popen
+                # （靠 proc.poll() 判断活着没），而这里拿到的是 psutil.Process，
+                # 没有 .poll()，会直接落进它的 except 分支 return False，一个都不杀。
+                # 所以就地用 psutil 做树杀：先递归杀子，再杀自己。
+                try:
+                    _kids = p.children(recursive=True)
+                except Exception:                          # noqa: BLE001
+                    _kids = []
+                for _c in _kids:
+                    try:
+                        _c.kill()
+                    except Exception:                      # noqa: BLE001
+                        pass
+                try:
+                    p.kill()
+                except Exception:                          # noqa: BLE001
+                    pass
                 killed += 1
                 # 万一哪天又有路径走到这里：被清扫的训练不该被渲染成「训练失败 · 退出码 15」。
                 # （正常情况清扫只发生在开服那一刻，_train_job 还是全新的，这两行是保险。）
@@ -610,9 +658,33 @@ def _train_worker(name: str, cpu_only: bool):
         import torch as _t
         if _t.cuda.is_available():
             _free_b, _total_b = _t.cuda.mem_get_info()
-            _free_mb = _free_b / (1024.0 * 1024.0)
+            _torch_free = _free_b / (1024.0 * 1024.0)
             _total_mb = _total_b / (1024.0 * 1024.0)
-            print("[vram] 训练启动前：空闲 %.0f / 共 %.0f MB" % (_free_mb, _total_mb), flush=True)
+            # ★ 必须和 nvidia-smi 取 min，不能只信 torch。
+            #
+            # WDDM（Windows 显示驱动模型）下 torch 的 mem_get_info 系统性偏乐观
+            # ——实测同一刻 torch 报空闲 6999 MB、nvidia-smi 报 5497 MB，差 1.5 GB。
+            # 只信 torch 的话这道 6800 MB 的闸门会放行一个实际只剩 5.2 GB 的状态，
+            # 然后训练在第一步之后卡死在 host 回退上（日志停在 SampleLoaderV4）。
+            # 后端 backend_merge/vram.py:174-194 早就定下了 min 口径并写死了这条结论，
+            # 这里之前自己问 torch，两边自相矛盾。
+            _smi_free = None
+            try:
+                import subprocess as _sp
+                _o = _sp.run(['nvidia-smi', '--query-gpu=memory.free',
+                              '--format=csv,noheader,nounits'],
+                             capture_output=True, text=True, timeout=6,
+                             creationflags=_NO_WINDOW)
+                if _o.returncode == 0:
+                    _vals = [float(x) for x in (_o.stdout or '').split() if x.strip()]
+                    if _vals:
+                        _smi_free = min(_vals)
+            except Exception:                          # noqa: BLE001
+                _smi_free = None
+            _free_mb = _torch_free if _smi_free is None else min(_torch_free, _smi_free)
+            print("[vram] 训练启动前：空闲 %.0f / 共 %.0f MB（torch 报 %.0f，nvidia-smi 报 %s，取小）"
+                  % (_free_mb, _total_mb, _torch_free,
+                     "?" if _smi_free is None else "%.0f" % _smi_free), flush=True)
             if _free_mb < 6800:
                 print("[vram] ⚠ 空闲显存只有 %.0f MB，不够 DF-UDT 这一档（约 6933 MB，"
                       "开 GAN 约 7535 MB）。" % _free_mb, flush=True)

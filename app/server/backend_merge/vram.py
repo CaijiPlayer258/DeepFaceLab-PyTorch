@@ -675,9 +675,16 @@ def _vram_release_inproc(reason: str = "任务收尾") -> dict:
         pass
     for tag in freed:
         _vram_own_drop(tag)
-    if not freed:
-        return {"ok": True, "did": False, "released": [], "reason": reason}
-    # 引用断了之后真的把缓存还给驱动（ORT 每个 session 的 arena 跟着 session 一起没）
+    # ★ gc + empty_cache **无条件**执行，不能放在 `if not freed: return` 后面。
+    #
+    # 以前是这样的：没有 _DFM_SESS 条目就直接 return，连缓存池都不还。
+    # 于是「只跑了合成 / 遮罩 / 逐帧、没建 dfm 会话」的那些单子收尾时，
+    # torch 的 reserved 原封不动留在卡上（实测 del 掉 2.4GB 张量后
+    # reserved 仍是 2402MB 而 allocated=0，nvidia-smi 的空闲一点没涨）——
+    # 用户看到的「导出完显存不降」就是这条路径。
+    #
+    # 代价只有几毫秒（池子已经空的时候 empty_cache 几乎不做事），换的是
+    # 「收尾之后卡一定是干净的」这个可预期的状态。
     try:
         import gc
         gc.collect()
@@ -687,6 +694,10 @@ def _vram_release_inproc(reason: str = "任务收尾") -> dict:
             torch.cuda.empty_cache()
     except Exception:                                       # noqa: BLE001
         pass
+    if not freed:
+        f0, _t0 = _vram_free_mb(fresh=True)
+        return {"ok": True, "did": False, "released": [], "reason": reason,
+                "free_mb": f0}
     f1, _t = _vram_free_mb(fresh=True)
     print("[vram] 收尾放掉本进程的会话（%s）：%s · 空闲现在 %s MB"
           % (reason, "、".join(freed[:4]), "?" if f1 is None else int(f1)), flush=True)
