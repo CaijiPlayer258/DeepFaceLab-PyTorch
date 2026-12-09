@@ -1067,6 +1067,30 @@ class SAEHDModel(ModelBase):
                 name='D_src',
             )
             self.model_filename_list += [[self.D_src, 'GAN.pth']]
+            # ★ 启动自检：确认 use_wscale 真的生效了。
+            #
+            # 踩过的坑：改完 PatchDiscriminator.py 的 use_wscale 之后，训练日志里
+            # |w| 仍然是 62.x（xavier 的范数），而全新初始化应该是 3114（normal(std=1)）。
+            # 光看 .pyc 时间戳判断不了到底加载了哪份代码，所以这里把事实打出来：
+            #   |w| ~3000 档  -> wscale 生效（每层 He 缩放，输出方差跨层不衰减）
+            #   |w| ~60 档    -> 还是 xavier，use_wscale 没传进去
+            try:
+                _dw = [p for p in self.D_src.get_weights() if getattr(p, 'dim', lambda: 0)() >= 2]
+                _dwn = float(torch.sqrt(sum(p.detach().pow(2).sum() for p in _dw)))
+                _nws = 0
+                _ntot = 0
+                for _m in self.D_src.modules():
+                    if hasattr(_m, 'weight') and hasattr(_m, 'kernel_size'):
+                        _ntot += 1
+                        if getattr(_m, 'use_wscale', False):
+                            _nws += 1
+                io.log_info('[GAN] D_src 构建：patch=%d dims=%d 张量=%d |w|=%.1f  conv=%d(wscale %d)'
+                            % (int(self.options['gan_patch_size']), int(self.options['gan_dims']),
+                               len(self.D_src.get_weights()), _dwn, _ntot, _nws))
+                if _ntot and _nws == 0:
+                    io.log_info('[GAN] ⚠ 所有 conv 都没有 use_wscale —— PatchDiscriminator.py 的改动没被加载')
+            except Exception:                          # noqa: BLE001
+                pass
 
         # Move leras models to device
         for item in [
