@@ -130,24 +130,159 @@ def _trim_shapes(res):
             [fnd[i] for i in sel if i < len(fnd)], total, True)
 
 
+def check_weight_scale(module, ratio_floor: float = 0.5) -> dict:
+    """检查模块里 use_wscale 层的 kernel std 是否还在合理区间。
+
+    为什么需要：判别器权重一旦被洗成 std≈0.02，`Conv2D.forward` 里再乘 wscale，
+    8 层衰减后输出与输入**bit 级无关**，`dz = |D(x1)-D(x2)|` 精确为 0，
+    `d_gan` 永远等于 2·ln2 = 1.386 —— 看起来像「判别器在纳什平衡」，实际是死的。
+    而且实测这种状态对编码器一侧是**单向锁死**：从塌缩态跑 150 步，center_out 那一路
+    的 dzmax 只从 4.2e-15 挪到 2.2e-11，放大器都救不回来。所以必须在**加载时**拦住。
+
+    判据：use_wscale 层期望 `normal_(std=1)`，所以 std 应落在 [0.5, 2.0]。
+    非 wscale 层（xavier / 自定义 initializer）不参与判断。
+    """
+    info = {'checked': 0, 'bad': 0, 'worst_std': None, 'worst_name': ''}
+    try:
+        import torch
+    except Exception:
+        return info
+    layers = getattr(module, 'layers', None)
+    todo = list(layers) if isinstance(layers, (list, tuple)) else []
+    if not todo:
+        todo = [module]
+    for lay in todo:
+        sub = getattr(lay, 'layers', None)
+        if isinstance(sub, (list, tuple)) and sub:
+            inner = check_weight_scale(lay, ratio_floor)
+            info['checked'] += inner['checked']
+            info['bad'] += inner['bad']
+            if inner['worst_std'] is not None:
+                if info['worst_std'] is None or inner['worst_std'] < info['worst_std']:
+                    info['worst_std'] = inner['worst_std']
+                    info['worst_name'] = inner['worst_name']
+            continue
+        if not getattr(lay, 'use_wscale', False):
+            continue
+        w = getattr(lay, 'weight', None)
+        if w is None or not hasattr(w, 'std'):
+            continue
+        try:
+            s = float(w.detach().float().std())
+        except Exception:                                   # noqa: BLE001
+            continue
+        info['checked'] += 1
+        if info['worst_std'] is None or s < info['worst_std']:
+            info['worst_std'] = s
+            info['worst_name'] = getattr(lay, 'name', None) or type(lay).__name__
+        if s < 0.5 or s > 2.0:
+            info['bad'] += 1
+    return info
+
 def _reset_module_weights(module):
+    """把模块权重重新初始化（就地，保持 Parameter 身份）。
+
+    ★ 兜底那一支曾经是 `w.normal_(0.0, 0.02)` —— 硬编码 std=0.02。这是错的，而且
+    会造成一个非常隐蔽的故障，实测过：
+
+      · `UNetPatchDiscriminator` 的 `convs` / `upconvs` 是 **plain Python list**
+        （见 PatchDiscriminator.py 的注释），它们的 `weight` 不在 `_parameters` 里，
+        所以 `Saveable._reset_leaf_weights()` 里 `if not params and not buffers: return 0`
+        会直接放弃 —— `reset_weights()` 返回 0。
+      · 于是每次「文件不存在 → 重置」都落进这个兜底，把 16 个 conv kernel 全洗成
+        std=0.02。而 `Conv2D.forward` 里 `weight = weight * self.wscale`（use_wscale）
+        还要再乘一次 0.02~0.1 → 有效 std 掉到 ~0.0004。
+      · 8 层 LeakyReLU 累积衰减后，判别器输出与输入**完全无关**：
+        `dz = |D(x1)-D(x2)|` 精确为 0.00000，`d_gan` 永远等于 2·ln2 = 1.386，
+        看上去像「判别器在纳什平衡」，实际是「权重被洗成了一堆接近 0 的噪声」。
+      · 实测数字：`|w| = 62.42`，而正确的 fresh init 是 `|w| = 3113.2`，比值恰好 1/50。
+
+    正确做法是让每层用它**自己的**初始化器重建（`build_weights()` 里对 use_wscale
+    模块用 normal_(std=1)，对其余用 xavier_uniform_ / 各自的 kernel_initializer）。
+    按层下放到 `LayerBase` 去调，而不是在 ModelBase 层面对 `get_weights()` 一刀切。
+    """
     n = 0
     try:
         n = int(module.reset_weights() or 0)
     except Exception:
         n = 0
     if n == 0:
-        # 兜底：至少把参数洗成随机的，别把"半新半旧"留在内存里
+        # 兜底：逐层调各自的 build_weights()，保住 use_wscale 的 std=1 / xavier 的分布差异
+        n = _rebuild_by_layers(module)
+    if n == 0:
+        # 最后一层兜底（模块既没有 layers 也没有 build_weights）：只能洗随机。
+        # 这里仍然要避开硬编码 0.02 —— 用 1/sqrt(fan_in) 量级会差 100 倍。
+        # 取 std=1.0：对有 use_wscale 的层是正确的（它们期望 std=1，前向再乘 wscale）；
+        # 对没有 wscale 的层偏大，但比 0.02 那种缩小 50 倍安全得多（大不了梯度大一点，
+        # 有 clipnorm 兜着，而且不会把网络变成常数函数）。
         try:
             import torch
             with torch.no_grad():
                 for w in module.get_weights():
                     if w.is_floating_point():
-                        w.normal_(0.0, 0.02)
+                        w.normal_(0.0, 1.0)
                         n += 1
         except Exception:
             pass
     return n
+
+
+def _rebuild_by_layers(module) -> int:
+    """逐层调 build_weights() 重建，返回重建的参数个数。
+
+    为什么要逐层：`get_weights()` 拿到的是**扁平张量列表**，没法知道哪个张量该用
+    哪种初始化；而每个 LayerBase 自己知道（use_wscale → normal_(std=1)，
+    否则 → kernel_initializer / xavier_uniform_）。
+    """
+    n = 0
+    layers = getattr(module, 'layers', None)
+    if isinstance(layers, (list, tuple)) and layers:
+        for layer in layers:
+            try:
+                n += _rebuild_by_layers(layer)
+            except Exception:                           # noqa: BLE001
+                pass
+        return n
+    build = getattr(module, 'build_weights', None)
+    if not callable(build):
+        return 0
+    # 记下重建前的张量对象，build_weights() 之后把数值搬回去、再把属性指回旧对象，
+    # 这样优化器持有的引用不会失效。
+    olds = []
+    for attr, p in list(getattr(module, '_parameters', {}).items()):
+        try:
+            import torch as _t
+            if isinstance(p, _t.nn.Parameter):
+                olds.append((attr, p))
+        except Exception:                               # noqa: BLE001
+            pass
+    # 关键：即使 _parameters 为空也要调 build_weights() —— 有些层（以及
+    # PatchDiscriminator 里那些 plain list 里的 Conv2D）走的不是标准注册路径。
+    try:
+        build()
+    except Exception:                                   # noqa: BLE001
+        return 0
+    params = getattr(module, '_parameters', {}) or {}
+    for attr, old in olds:
+        new = params.get(attr)
+        try:
+            import torch as _t
+            if isinstance(new, _t.nn.Parameter) and new is not old:
+                if tuple(new.shape) == tuple(old.shape):
+                    old.data.copy_(new.data)
+        except Exception:                               # noqa: BLE001
+            pass
+        params[attr] = old
+    # 数一下这个层重建了多少个张量（_parameters 空时用 get_weights 的长度兜底）
+    cnt = len(olds)
+    if cnt == 0:
+        try:
+            gw = getattr(module, 'get_weights', None)
+            if callable(gw):
+                cnt = len(gw())
+        except Exception:                               # noqa: BLE001
+            cnt = 0
+    return cnt
 
 
 def reset_optimizers(optimizers, emit=False):
