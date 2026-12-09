@@ -1,3 +1,6 @@
+# 见 app/serve.py 顶部注释：PyTorch 的 expandable_segments 在 Windows 上不支持，
+# garbage_collection_threshold / max_split_size_mb 在本机实测无可观测收益，故不设。
+
 if __name__ == "__main__":
     # Linux: multiprocessing spawn 兼容性修复
     import multiprocessing
