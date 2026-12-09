@@ -595,6 +595,36 @@ def _train_worker(name: str, cpu_only: bool):
     except Exception:                                      # noqa: BLE001
         _train_logf = None
 
+    # ★ 启动前查一次显存，不够就把账算清楚讲给你听。
+    #
+    # 为什么需要：开 GAN 会让需求从 ~6933 涨到 ~7535 MB（多出判别器的权重 70
+    # + 优化器 140 + 梯度 70 + 激活 ~330）。8 GB 卡扣掉系统占用只剩 ~7400，
+    # 差 400 多 MB。这时 PyTorch 不会报错退出，而是把分配回退到 host 内存 ——
+    # 进程私有内存涨到 11 GB、系统内存见底、每步都在 pagefile 上换进换出，
+    # 表现是「点了开始训练，日志停在 SampleLoaderV4 之后再也不出迭代」，
+    # 界面上看就是「启动不了」。实测踩过两次（GAN 那次 3 分钟零迭代）。
+    #
+    # 这里只**提示**不动手：自动改 batch_size 会悄悄改变用户的训练配置，
+    # 而这种改动事后很难发现（loss 曲线只反映「跑起来了」）。
+    try:
+        import torch as _t
+        if _t.cuda.is_available():
+            _free_b, _total_b = _t.cuda.mem_get_info()
+            _free_mb = _free_b / (1024.0 * 1024.0)
+            _total_mb = _total_b / (1024.0 * 1024.0)
+            print("[vram] 训练启动前：空闲 %.0f / 共 %.0f MB" % (_free_mb, _total_mb), flush=True)
+            if _free_mb < 6800:
+                print("[vram] ⚠ 空闲显存只有 %.0f MB，不够 DF-UDT 这一档（约 6933 MB，"
+                      "开 GAN 约 7535 MB）。" % _free_mb, flush=True)
+                print("[vram]   继续跑不会报错，但 PyTorch 会退到 host 内存 —— "
+                      "日志停在 SampleLoaderV4 之后不再出迭代。", flush=True)
+                print("[vram]   建议先做一件：", flush=True)
+                print("[vram]     1) 关掉占显卡的程序（浏览器硬件加速 / 游戏 / 另一个导出）", flush=True)
+                print("[vram]     2) batch_size 从 2 降到 1（激活 3552 -> 1776 MB）", flush=True)
+                print("[vram]     3) 打开 gradient_checkpointing（激活减半，保住 batch=2）", flush=True)
+    except Exception:                                      # noqa: BLE001
+        pass
+
     try:
         proc = subprocess.Popen(cmd, cwd=str(_DFL_ROOT), env=env, creationflags=_NO_WINDOW,
                                 stdin=subprocess.DEVNULL,
