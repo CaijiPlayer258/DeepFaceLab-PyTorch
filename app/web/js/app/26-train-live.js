@@ -1153,20 +1153,17 @@
       pz = Object.assign({}, pz, { gan: spark.gan });
     }
     if (!s.length && !d.length) return "";
-    /* 两条曲线共用一套纵轴，才能直接比高低 */
-    var all = s.concat(d);
-    /* 分量线也纳入同一套纵轴 —— 这样 ID / VGG 的真实量级和 src/dst 直接可比，
-       代价是 0.005 量级的 ID 会贴近底部、看起来比较平（这就是一致的代价）。 */
-    if (typeof PART_META !== "undefined") {
-      PART_META.forEach(function (pm) {
-        var arr = pz[pm[0]] || [];
-        if (arr.length < 2) return;
-        var nz = 0;
-        for (var i = 0; i < arr.length; i++) if (Math.abs(arr[i]) > 1e-9) nz++;
-        if (nz >= 2) all = all.concat(arr);
-      });
-    }
-    var _mm = _minMax(all), min = _mm[0], max = _mm[1];
+    /* ★ 纵轴只由 src / dst 决定，分量线一律不参与。
+     *
+     * 以前把所有分量（vgg / id / d_gan / g_gan）并进 all 一起求 min/max。后果：
+     * GAN 一旦失衡（判别器直流跑到几千），纵轴被它单方面撑开，src/dst 那两条
+     * 0.1~0.5 的曲线被压进底部 2% 的高度里，整张图看起来是「平的」—— 信息全丢了。
+     *
+     * 现在：比例尺只认 src/dst（用户真正关心的两条），分量线超出范围就**贴顶画**
+     * （见 pts/partLines 里的 y < 0 clamp）。这样一条爆掉的曲线不会毁掉整张图，
+     * 它自己的形状仍然可读（一条贴着顶边的线本身就是「它超了」的信号）。
+     */
+    var _mm = _minMax(s.concat(d)), min = _mm[0], max = _mm[1];
     var span = (max - min) || 1;
     var W = 600, H = 160;
 
@@ -1176,6 +1173,8 @@
       for (var i = 0; i < src.length; i++) {
         var x = (i / (src.length - 1 || 1)) * W;
         var y = H - ((src[i] - min) / span) * (H - 10) - 5;
+        if (y < 0) y = 0;              /* 超出上界：贴顶画，别让它跑到画布外 */
+        if (y > H) y = H;              /* 超出下界：贴底 */
         out.push(x.toFixed(1) + "," + y.toFixed(1));
       }
       return out.join(" ");
@@ -1211,11 +1210,14 @@
         var nz = 0;
         for (var i = 0; i < arr.length; i++) if (Math.abs(arr[i]) > 1e-9) nz++;
         if (nz < 2) return;
-        /* 用外层那套统一的 min / span，不再各自归一化 */
+        /* 和 src/dst 共用同一套 min/span（比例尺只由 src/dst 定，见函数开头）。
+           超出范围的贴顶/贴底画 —— 一条贴着顶边的线本身就是「它超了」的信号。 */
         var o = [];
         for (var j = 0; j < arr.length; j++) {
           var px = (j / (arr.length - 1 || 1)) * W;
           var py = H - ((arr[j] - min) / span) * (H - 10) - 5;
+          if (py < 0) py = 0;
+          if (py > H) py = H;
           o.push(px.toFixed(1) + "," + py.toFixed(1));
         }
         partLines += '<polyline fill="none" stroke="' + pm[1] + '" stroke-width="1.4"' +
