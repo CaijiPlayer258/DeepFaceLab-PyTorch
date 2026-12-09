@@ -2679,6 +2679,25 @@ class SAEHDModel(ModelBase):
 
             pred_d1, pred_d2 = self.D_src(pred_src_src_masked_opt)
             tgt_d1, tgt_d2 = self.D_src(target_src_masked_opt)
+            # ★ 判别器 logits 钳制。
+            #
+            # 背景：`BCEWithLogitsLoss` 对 logit 是 log(1+exp(-x)) 的形式，本身没错；
+            # 但判别器的 out_conv / center_out 都是无激活的 1x1 conv，输出**无界**。
+            # 实测这台机器开 GAN 后 D_gan_loss 报到 4688 —— 那正是原始 logit，说明
+            # 判别器权重已经被推爆。而此时 G 那边算的是
+            #     G_loss += gan_power * BCE(pred_d*, ones)
+            # logit=-4688 时 BCE 也是 4688，乘 0.01 仍然 +46.9（正常 G_loss 才 0.1~0.5），
+            # 梯度直接爆炸，训练卡死/发散 —— 用户看到的就是「开了 GAN 就起不来」。
+            #
+            # 钳到 ±20 不是「掩盖问题」：BCE 在 |logit|>20 时梯度已经饱和到 ~1e-9，
+            # 数值上等同于无穷，继续传下去只会把 nan 扩散到 G。钳制之后 D 的 loss
+            # 仍然反映「判别器是否失衡」（0.693 瞎猜 / →0 赢麻 / →2.7 反过来），
+            # 只是不再让一次爆炸把整条训练带走。
+            _LG = 20.0
+            pred_d1 = torch.clamp(pred_d1, -_LG, _LG)
+            pred_d2 = torch.clamp(pred_d2, -_LG, _LG)
+            tgt_d1 = torch.clamp(tgt_d1, -_LG, _LG)
+            tgt_d2 = torch.clamp(tgt_d2, -_LG, _LG)
 
             ones1 = torch.ones_like(tgt_d1)
             zeros1 = torch.zeros_like(pred_d1)
@@ -2857,6 +2876,13 @@ class SAEHDModel(ModelBase):
             pred_src_src_masked_opt = pred_src_src * target_srcm if self.masked_training else pred_src_src
             pred_d1, pred_d2 = self.D_src(pred_src_src_masked_opt)
             tgt_d1, tgt_d2 = self.D_src(target_src_masked_opt)
+            # 同 2696 行：D 自己的训练步也要钳，否则权重继续被推爆，
+            # 下一次前向又是 4688，钳制形同虚设。
+            _LG2 = 20.0
+            pred_d1 = torch.clamp(pred_d1, -_LG2, _LG2)
+            pred_d2 = torch.clamp(pred_d2, -_LG2, _LG2)
+            tgt_d1 = torch.clamp(tgt_d1, -_LG2, _LG2)
+            tgt_d2 = torch.clamp(tgt_d2, -_LG2, _LG2)
             ones1 = torch.ones_like(tgt_d1)
             zeros1 = torch.zeros_like(pred_d1)
             ones2 = torch.ones_like(tgt_d2)
