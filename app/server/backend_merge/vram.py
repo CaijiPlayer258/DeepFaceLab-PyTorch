@@ -675,6 +675,19 @@ def _vram_release_inproc(reason: str = "任务收尾") -> dict:
         pass
     for tag in freed:
         _vram_own_drop(tag)
+    # 人脸超分（GPEN）的会话也在这里一并放掉。
+    #
+    # 它以前完全没人管：`facesr._SESS` 按 256/512 分家懒建、全文件没有卸载路径，
+    # 而 eff.py 在**只读的 [eff] 状态日志**里都会调 session() —— 用户只是看一眼
+    # 超分状态，serve 进程里就常驻一份 GPEN；滑块跨过 50 再回来就是两份。
+    # 导出收尾、OOM 回滚、训练启动这三条释放路径都碰不到它。
+    try:
+        from . import facesr as _SR
+        _n_sr = _SR.unload()
+        if _n_sr:
+            freed.append("facesr:%d" % _n_sr)
+    except Exception:                                       # noqa: BLE001
+        pass
     # ★ gc + empty_cache **无条件**执行，不能放在 `if not freed: return` 后面。
     #
     # 以前是这样的：没有 _DFM_SESS 条目就直接 return，连缓存池都不还。
