@@ -2724,12 +2724,26 @@ class SAEHDModel(ModelBase):
             # 干扰，也不会二次反向。代价是多一次 D 前向（18M 参数，相对重建可忽略）。
             _d_in = pred_src_src_masked_opt.detach()
             d1f, d2f = self.D_src(_d_in)
+            # ★ 假样本这一路 **detach**，复刻 4.0 的写法（那边是 `BCE(pred_d1.detach(), 0)`）。
+            #
+            # 为什么这么做：D 的两路梯度在 z_t ≈ z_p 时精确抵消（都是 ±0.5）。
+            # 而 4.0 因为切断了假样本那一路，D 的梯度只剩 `sigmoid(z_t) − 1 ≈ −0.5`，
+            # 恒非零 —— D 能动能学。代价是方向单一（只会压低 z_t，把 D 推向
+            # 「真图也判假」），不算健康的 GAN 动力学。
+            #
+            # 但它是**唯一能让 D 从「输出恒定」的鞍点里走出来的写法**：实测我们这一版
+            # 300 步里 |z|max 从 0.0118 塌到 0.0007、|w| 只动 0.0007，完全是死的。
+            # 先按 4.0 落地，观察 D_loss 能不能离开 1.386；若起来之后发现 D 单向过强，
+            # 再回来做谱归一化 / 提高 D 的 lr 这类正经修法。
+            #
+            # 注意：`d1f` 仍然来自**独立前向**（输入 detach 过），不是复用 G 的图 ——
+            # 直接复用 pred_d1_raw 会在 G 的 backward 之后二次反向。
             D_gan_loss = 0.5 * (
                 F.binary_cross_entropy_with_logits(tgt_d1_raw, torch.ones_like(tgt_d1_raw))
-                + F.binary_cross_entropy_with_logits(d1f, torch.zeros_like(d1f))
+                + F.binary_cross_entropy_with_logits(d1f.detach(), torch.zeros_like(d1f))
             ) + 0.5 * (
                 F.binary_cross_entropy_with_logits(tgt_d2_raw, torch.ones_like(tgt_d2_raw))
-                + F.binary_cross_entropy_with_logits(d2f, torch.zeros_like(d2f))
+                + F.binary_cross_entropy_with_logits(d2f.detach(), torch.zeros_like(d2f))
             )
             # 记录用同一个数，不再重算一遍（原来那两个 try 块是纯冗余）
             D_gan_measured = D_gan_loss.detach()
