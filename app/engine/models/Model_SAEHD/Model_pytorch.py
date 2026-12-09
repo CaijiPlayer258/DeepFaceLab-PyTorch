@@ -2704,24 +2704,35 @@ class SAEHDModel(ModelBase):
             # 记录值也直接用原始 logit —— 已经没有任何地方还读钳制后的版本了。
 
 
-            # D 侧用原始 logits：必须让梯度能回来，否则判别器学不动（见上面那段注释）
+            # ★★ D 侧必须用**独立的一次前向**，输入 detach。两个理由：
+            #
+            # 1) 这里曾经写 BCE(pred_d1_raw.detach(), zeros) —— 但 detach 切断的不只是
+            #    「假样本 -> G」的梯度，**把「假样本 -> D 参数」也切断了**。于是 D 的目标只剩
+            #    单侧的 BCE(z_real, 1)，梯度 = sigmoid(z) - 1 <= 0：**只会抬高 logit，
+            #    没有任何一项把它压下来**。更糟的是 z > 17 时 sigmoid(z) 在 fp32 里精确
+            #    等于 1.0 -> 梯度恰好 0 -> 自我锁定，永远回不来。
+            #
+            #    实测（真实 GAN.pth）：当前写法 ||D.grad|| = 0.0（精确 0）；换成不 detach
+            #    的 iperov 写法立刻 29977。fresh init 模拟 400 步，logit 从 0.18 涨到 1945。
+            #
+            # 2) 不能简单把 detach 删掉：G 的 backward 在前面，会先释放 D_src(pred) 那张图，
+            #    D 的 backward 在后 -> Trying to backward through the graph a second time。
+            #    而且 pred_*_raw 在 G_loss 里没 detach，G 的 backward 会往 D 的参数里写一份
+            #    方向相反的梯度（「让假样本更像真」），污染 D 的更新。
+            #
+            # 所以：**D 单独跑一次前向，输入 detach**。图与 G 完全隔离，两条 backward 互不
+            # 干扰，也不会二次反向。代价是多一次 D 前向（18M 参数，相对重建可忽略）。
+            _d_in = pred_src_src_masked_opt.detach()
+            d1f, d2f = self.D_src(_d_in)
             D_gan_loss = 0.5 * (
                 F.binary_cross_entropy_with_logits(tgt_d1_raw, torch.ones_like(tgt_d1_raw))
-                + F.binary_cross_entropy_with_logits(pred_d1_raw.detach(), torch.zeros_like(pred_d1_raw))
+                + F.binary_cross_entropy_with_logits(d1f, torch.zeros_like(d1f))
             ) + 0.5 * (
                 F.binary_cross_entropy_with_logits(tgt_d2_raw, torch.ones_like(tgt_d2_raw))
-                + F.binary_cross_entropy_with_logits(pred_d2_raw.detach(), torch.zeros_like(pred_d2_raw))
+                + F.binary_cross_entropy_with_logits(d2f, torch.zeros_like(d2f))
             )
-            try:
-                D_gan_measured = 0.5 * (
-                    F.binary_cross_entropy_with_logits(tgt_d1_raw, torch.ones_like(tgt_d1_raw))
-                    + F.binary_cross_entropy_with_logits(pred_d1_raw.detach(), torch.zeros_like(pred_d1_raw))
-                ) + 0.5 * (
-                    F.binary_cross_entropy_with_logits(tgt_d2_raw, torch.ones_like(tgt_d2_raw))
-                    + F.binary_cross_entropy_with_logits(pred_d2_raw.detach(), torch.zeros_like(pred_d2_raw))
-                )
-            except Exception:                          # noqa: BLE001
-                D_gan_measured = D_gan_loss
+            # 记录用同一个数，不再重算一遍（原来那两个 try 块是纯冗余）
+            D_gan_measured = D_gan_loss.detach()
 
             # 生成器这一侧的 GAN loss 单独留一份。
             #
