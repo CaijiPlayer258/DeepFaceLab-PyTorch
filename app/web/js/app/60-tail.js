@@ -192,29 +192,5 @@
     });
   } catch (e2) {}
 
-  /* ★ 把前端修订号画在页面上（不只是 console）。
-     用途：改完前端到底有没有进浏览器，不用 F12 也能一眼看出来 ——
-     左下角那行小字如果不是你刚改的时间，说明拿到的是旧缓存。 */
-  (function showRev() {
-    function paint() {
-      try {
-        var rev = window.__APPJS_REV || "(无修订号)";
-        var host = document.querySelector(".sidefoot") || document.querySelector(".side") || document.body;
-        if (!host) return;
-        var el = document.getElementById("appjsRev");
-        if (!el) {
-          el = document.createElement("div");
-          el.id = "appjsRev";
-          el.style.cssText = "font:10px/1.4 ui-monospace,Consolas,monospace;opacity:.45;padding:6px 12px;word-break:break-all;";
-          host.appendChild(el);
-        }
-        el.textContent = "前端修订 " + rev;
-        el.title = "如果这个时间和你说刚改的对不上，说明加载的是旧缓存";
-      } catch (e) {}
-    }
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", paint);
-    else setTimeout(paint, 0);
-    setTimeout(paint, 800);
-  })();
 })();
 
