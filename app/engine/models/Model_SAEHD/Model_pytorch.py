@@ -2815,12 +2815,27 @@ class SAEHDModel(ModelBase):
                     # 梯度来自每一个像素，不是来自均值，所以这里必须看 |z_t - z_p| 的均值。
                     _dpix = float((tgt_d1_raw - pred_d1_raw).abs().mean().detach().cpu())
                     _dpix_max = float((tgt_d1_raw - pred_d1_raw).abs().max().detach().cpu())
+                    # kernel std 才是最直接的指标：use_wscale 的层期望 std≈1.0。
+                    # 被「重置兜底」洗成 N(0,0.02) 后会是 0.0200 —— 一眼就能看出来。
+                    # 而 |w| 对「同向小步」是盲的：实测 150 步里逐元素 |dW|rms 已到 8.9e-5，
+                    # 但 L2 范数只动了 0.0009（位移与权重向量近似正交）。
+                    _sd = -1.0
+                    try:
+                        _c0 = getattr(self.D_src, 'convs', None)
+                        if _c0:
+                            _sd = float(_c0[0].weight.detach().float().std())
+                    except Exception:                  # noqa: BLE001
+                        _sd = -1.0
+                    # dz 用 %.3e：%.5f 只分辨到 5e-6，1e-11 和 0 打印出来一样，会掩盖
+                    # 「正在变坏」还是「完全死透」。另外给出增益比 dz/dinmax。
+                    _gain = (_dpix / _din_max) if _din_max > 1e-9 else 0.0
                     _msg = ('[GAN] it=%d real=%+.4f fake=%+.4f gap=%+.4f |z|max=%.3g'
-                            ' dz=%.5f dzmax=%.4f din=%.5f dinmax=%.4f |w|=%.4f')
+                            ' dz=%.3e dzmax=%.2e din=%.5f dinmax=%.4f gain=%.2e'
+                            ' std=%.4f |w|=%.1f')
                     io.log_info(_msg % (
                         self.get_iter(), _zt, _zp, _zt - _zp,
                         float(tgt_d1_raw.abs().max().detach().cpu()),
-                        _dpix, _dpix_max, _din, _din_max, _wn))
+                        _dpix, _dpix_max, _din, _din_max, _gain, _sd, _wn))
                 except Exception:                      # noqa: BLE001
                     pass
             G_gan_loss = (
