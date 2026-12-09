@@ -2694,6 +2694,8 @@ class SAEHDModel(ModelBase):
             # 仍然反映「判别器是否失衡」（0.693 瞎猜 / →0 赢麻 / →2.7 反过来），
             # 只是不再让一次爆炸把整条训练带走。
             _LG = 20.0
+            pred_d1_raw, pred_d2_raw = pred_d1, pred_d2
+            tgt_d1_raw, tgt_d2_raw = tgt_d1, tgt_d2
             pred_d1 = torch.clamp(pred_d1, -_LG, _LG)
             pred_d2 = torch.clamp(pred_d2, -_LG, _LG)
             tgt_d1 = torch.clamp(tgt_d1, -_LG, _LG)
@@ -2704,6 +2706,9 @@ class SAEHDModel(ModelBase):
             ones2 = torch.ones_like(tgt_d2)
             zeros2 = torch.zeros_like(pred_d2)
 
+            # 训练用钳制后的值（防梯度爆），但**记录**用未钳制的原始 logit。
+            # 否则曲线永远停在 20（=BCE(-20,1)），看不出是真的 -25 还是 -4688 ——
+            # 用户会以为「GAN 稳定在 20」，实际上判别器早就躺平不动了。
             D_gan_loss = 0.5 * (
                 F.binary_cross_entropy_with_logits(tgt_d1, ones1)
                 + F.binary_cross_entropy_with_logits(pred_d1.detach(), zeros1)
@@ -2711,6 +2716,16 @@ class SAEHDModel(ModelBase):
                 F.binary_cross_entropy_with_logits(tgt_d2, ones2)
                 + F.binary_cross_entropy_with_logits(pred_d2.detach(), zeros2)
             )
+            try:
+                D_gan_measured = 0.5 * (
+                    F.binary_cross_entropy_with_logits(tgt_d1_raw, torch.ones_like(tgt_d1_raw))
+                    + F.binary_cross_entropy_with_logits(pred_d1_raw.detach(), torch.zeros_like(pred_d1_raw))
+                ) + 0.5 * (
+                    F.binary_cross_entropy_with_logits(tgt_d2_raw, torch.ones_like(tgt_d2_raw))
+                    + F.binary_cross_entropy_with_logits(pred_d2_raw.detach(), torch.zeros_like(pred_d2_raw))
+                )
+            except Exception:                          # noqa: BLE001
+                D_gan_measured = D_gan_loss
 
             # 生成器这一侧的 GAN loss 单独留一份。
             #
@@ -2722,11 +2737,11 @@ class SAEHDModel(ModelBase):
                 + F.binary_cross_entropy_with_logits(pred_d2, torch.ones_like(pred_d2))
             )
             G_loss = G_loss + self.gan_power * G_gan_loss
-            gan_loss_val = float(D_gan_loss.detach().cpu())
+            gan_loss_val = float(D_gan_measured.detach().cpu())
             # 注意：这里是 _loss_parts（_recon_losses 返回的），不是 _recon_losses
             # 内部的 _parts —— 那个是局部变量，这里取不到。
             try:
-                _loss_parts["d_gan"] = float(D_gan_loss.detach().cpu())
+                _loss_parts["d_gan"] = float(D_gan_measured.detach().cpu())
                 _loss_parts["g_gan"] = float(G_gan_loss.detach().cpu())
             except Exception:                          # noqa: BLE001
                 pass
@@ -3002,7 +3017,12 @@ class SAEHDModel(ModelBase):
         # 逐项返回：loss_history 的列数随之变长。顺序固定、新增项往后追加，
         # 不要插在中间 —— 否则老 dat 的列会错位。
         _out = [('src_loss', src_loss), ('dst_loss', dst_loss), ('gan_loss', gan_loss)]
-        for _k in ('dssim', 'mse', 'em', 'mask', 'edge', 'vgg', 'id', 'style'):
+        # ★ 这个白名单就是 loss_history 的列定义。加进 _loss_parts 但没列在这里的键
+        # 会被**静默丢弃** —— 前端按列号取，拿不到就是 undefined -> 补 0。
+        # 之前加 GAN 曲线时踩过：_loss_parts['d_gan'] 写进去了，这里没加，界面上
+        # 永远是 0.00000。新增 loss 项时**两处都要改**。
+        for _k in ('dssim', 'mse', 'em', 'mask', 'edge', 'vgg', 'id', 'style',
+                   'masked_gan', 'd_gan', 'g_gan'):
             _v = _parts.get(_k)
             if _v is None:
                 _out.append((_k, 0.0))
