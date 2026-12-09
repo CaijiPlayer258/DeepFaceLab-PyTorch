@@ -77,6 +77,23 @@ class PatchDiscriminator(nn.ModelBase):
 
 nn.PatchDiscriminator = PatchDiscriminator
 
+# ── 判别器参数的全部接口（给以后的人） ──
+#
+# ⚠ 一定要用 get_weights()，**不要**用 .parameters() / .state_dict()：
+#
+#   get_weights()      : 36 张量 / 18,323,230 元素   ← 全部
+#   .parameters()      :  8 张量 /    263,290 元素   ← 漏 28 个、98.6%
+#
+# 原因：UNetPatchDiscriminator.on_build 里 `self.convs = []` / `self.upconvs = []`
+# 是**普通 Python list**，append 进去的 Conv2D 不会进 torch 的 _modules，所以
+# .parameters() / .to() / .state_dict() / torch.save() / clip_grad_norm_(d.parameters())
+# 全都看不见它们。
+#
+# 现在没出事，只因为本仓库一律走 get_layers() / get_weights()。谁以后写
+#   torch.optim.Adam(d.parameters())
+# 就会静默冻结判别器 98.6% 的参数 —— 症状和「loss 里 detach 掉生成侧」一样：
+# d_gan 单向狂奔到几千，g_gan 恒 0，而权重统计一切正常。
+
 class UNetPatchDiscriminator(nn.ModelBase):
     """
     Inspired by https://arxiv.org/abs/2002.12655 "A U-Net Based Discriminator for Generative Adversarial Networks"
