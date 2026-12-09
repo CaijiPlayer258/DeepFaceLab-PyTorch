@@ -423,12 +423,12 @@
           var PKBASE = 4;              /* 跳过 iter / src / dst / gan */
           var hp = {};
           PKEYS.forEach(function (k) { hp[k] = []; });
-          hp.d_gan = [];      /* 判别器 loss：后端 h[3] 就是这个（gan_loss_val）*/
-          hp.g_gan = [];      /* 生成器 loss：在 h[4+] 的 g_gan 列 */
+          /* 不要在这里再 hp.d_gan = [] / push(h[3]) —— PKEYS 循环里已经有
+             d_gan 这一列（h[13]），再推一次会让它的长度变成 2N，chartSVG 的
+             px=(j/(len-1))*W 会把它横向压缩一半、和其他线错位。 */
           d.history.forEach(function (h) {
             hs.push(h[1]); hd.push(h[2]);
             var _gv = h[3];
-            hp.d_gan.push((typeof _gv === "number" && isFinite(_gv)) ? _gv : 0);
             for (var i = 0; i < PKEYS.length; i++) {
               var v = h[PKBASE + i];
               hp[PKEYS[i]].push((typeof v === "number" && isFinite(v)) ? v : 0);

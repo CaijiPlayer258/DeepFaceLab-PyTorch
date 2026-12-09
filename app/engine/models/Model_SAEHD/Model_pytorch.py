@@ -2679,42 +2679,38 @@ class SAEHDModel(ModelBase):
 
             pred_d1, pred_d2 = self.D_src(pred_src_src_masked_opt)
             tgt_d1, tgt_d2 = self.D_src(target_src_masked_opt)
-            # ★ 判别器 logits 钳制。
+            # ★ 绝不在这里 clamp。曾经写过 `pred_d1 = torch.clamp(pred_d1, ±20)`，
+            # 理由是「BCE 在 |logit|>20 时梯度饱和到 1e-9」。**那是把 loss 值当成了梯度。**
             #
-            # 背景：`BCEWithLogitsLoss` 对 logit 是 log(1+exp(-x)) 的形式，本身没错；
-            # 但判别器的 out_conv / center_out 都是无激活的 1x1 conv，输出**无界**。
-            # 实测这台机器开 GAN 后 D_gan_loss 报到 4688 —— 那正是原始 logit，说明
-            # 判别器权重已经被推爆。而此时 G 那边算的是
-            #     G_loss += gan_power * BCE(pred_d*, ones)
-            # logit=-4688 时 BCE 也是 4688，乘 0.01 仍然 +46.9（正常 G_loss 才 0.1~0.5），
-            # 梯度直接爆炸，训练卡死/发散 —— 用户看到的就是「开了 GAN 就起不来」。
+            #   BCEWithLogits 对 logit 的梯度 = sigmoid(z) - y
+            #   z = +4756, y = 0  →  梯度 = 1.000000（满额）
             #
-            # 钳到 ±20 不是「掩盖问题」：BCE 在 |logit|>20 时梯度已经饱和到 ~1e-9，
-            # 数值上等同于无穷，继续传下去只会把 nan 扩散到 G。钳制之后 D 的 loss
-            # 仍然反映「判别器是否失衡」（0.693 瞎猜 / →0 赢麻 / →2.7 反过来），
-            # 只是不再让一次爆炸把整条训练带走。
-            _LG = 20.0
+            # 而 clamp 对越界输入 backward 传的是 0。于是只要 |z| > 20，
+            # D_gan_loss.backward() 给 D_src 全部参数送去的梯度恰好为 0，opt.step() 空转 ——
+            # 判别器一步都没动过，永久停在那个巨大值上，而且**自我锁定**：
+            # 进不了 20 以内就永远出不来。实测现象就是 d_gan 恒为 4756 而 g_gan 恒为 0。
+            #
+            # PyTorch 的 BCEWithLogits 是 softplus 形式，z=4756 不会 inf/nan，梯度天然
+            # 有界（≤1），配合 clipnorm 完全够用。所以两侧都用原始 logits；
+            # 唯一需要限幅的是喂进 G_loss 的那个**标量**（见下面 torch.clamp(G_gan_loss)）。
             pred_d1_raw, pred_d2_raw = pred_d1, pred_d2
             tgt_d1_raw, tgt_d2_raw = tgt_d1, tgt_d2
-            pred_d1 = torch.clamp(pred_d1, -_LG, _LG)
-            pred_d2 = torch.clamp(pred_d2, -_LG, _LG)
-            tgt_d1 = torch.clamp(tgt_d1, -_LG, _LG)
-            tgt_d2 = torch.clamp(tgt_d2, -_LG, _LG)
 
             ones1 = torch.ones_like(tgt_d1)
             zeros1 = torch.zeros_like(pred_d1)
             ones2 = torch.ones_like(tgt_d2)
             zeros2 = torch.zeros_like(pred_d2)
 
-            # 训练用钳制后的值（防梯度爆），但**记录**用未钳制的原始 logit。
-            # 否则曲线永远停在 20（=BCE(-20,1)），看不出是真的 -25 还是 -4688 ——
-            # 用户会以为「GAN 稳定在 20」，实际上判别器早就躺平不动了。
+            # 记录值也直接用原始 logit —— 已经没有任何地方还读钳制后的版本了。
+
+
+            # D 侧用原始 logits：必须让梯度能回来，否则判别器学不动（见上面那段注释）
             D_gan_loss = 0.5 * (
-                F.binary_cross_entropy_with_logits(tgt_d1, ones1)
-                + F.binary_cross_entropy_with_logits(pred_d1.detach(), zeros1)
+                F.binary_cross_entropy_with_logits(tgt_d1_raw, torch.ones_like(tgt_d1_raw))
+                + F.binary_cross_entropy_with_logits(pred_d1_raw.detach(), torch.zeros_like(pred_d1_raw))
             ) + 0.5 * (
-                F.binary_cross_entropy_with_logits(tgt_d2, ones2)
-                + F.binary_cross_entropy_with_logits(pred_d2.detach(), zeros2)
+                F.binary_cross_entropy_with_logits(tgt_d2_raw, torch.ones_like(tgt_d2_raw))
+                + F.binary_cross_entropy_with_logits(pred_d2_raw.detach(), torch.zeros_like(pred_d2_raw))
             )
             try:
                 D_gan_measured = 0.5 * (
@@ -2732,11 +2728,14 @@ class SAEHDModel(ModelBase):
             # 判别器和生成器是**对着干**的两个数：D 想压到 0，G 想把它抬起来。
             # 只看一个数判断不了谁占上风 —— 必须两条一起看（GAN 训练的老规矩）。
             # 之前只记了 D 那一条，界面上自然只有一条线。
+            # G 侧同样用原始 logits。z 很大时梯度本来就趋近 0（sigmoid(z)-1），
+            # 钳 logit 没有帮助；真正要防的是「D 塌陷时 G 被一个巨大 loss 拖着走」，
+            # 所以只对**标量**设上限，不碰 logit。
             G_gan_loss = (
-                F.binary_cross_entropy_with_logits(pred_d1, torch.ones_like(pred_d1))
-                + F.binary_cross_entropy_with_logits(pred_d2, torch.ones_like(pred_d2))
+                F.binary_cross_entropy_with_logits(pred_d1_raw, torch.ones_like(pred_d1_raw))
+                + F.binary_cross_entropy_with_logits(pred_d2_raw, torch.ones_like(pred_d2_raw))
             )
-            G_loss = G_loss + self.gan_power * G_gan_loss
+            G_loss = G_loss + self.gan_power * torch.clamp(G_gan_loss, max=20.0)
             gan_loss_val = float(D_gan_measured.detach().cpu())
             # 注意：这里是 _loss_parts（_recon_losses 返回的），不是 _recon_losses
             # 内部的 _parts —— 那个是局部变量，这里取不到。
@@ -2906,11 +2905,11 @@ class SAEHDModel(ModelBase):
             tgt_d1, tgt_d2 = self.D_src(target_src_masked_opt)
             # 同 2696 行：D 自己的训练步也要钳，否则权重继续被推爆，
             # 下一次前向又是 4688，钳制形同虚设。
-            _LG2 = 20.0
-            pred_d1 = torch.clamp(pred_d1, -_LG2, _LG2)
-            pred_d2 = torch.clamp(pred_d2, -_LG2, _LG2)
-            tgt_d1 = torch.clamp(tgt_d1, -_LG2, _LG2)
-            tgt_d2 = torch.clamp(tgt_d2, -_LG2, _LG2)
+
+            # 同 train_one_step：D 侧绝不 clamp（会把梯度清成 0，判别器学不动）
+
+
+
             ones1 = torch.ones_like(tgt_d1)
             zeros1 = torch.zeros_like(pred_d1)
             ones2 = torch.ones_like(tgt_d2)
