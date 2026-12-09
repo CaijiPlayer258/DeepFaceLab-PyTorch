@@ -149,6 +149,28 @@ def install():
     except Exception:
         pass
 
+def push(text: str) -> None:
+    """外部往回显里塞一行（训练进程的 stdout 走这条）。
+
+    为什么需要：训练进程是独立子进程，它的 stdout 由 runctl 用 PIPE 逐行读走，
+    根本不经过本模块对 sys.stdout 装的 tee —— 于是「输出」页只能看到 serve 自己的
+    日志，看不到训练在跑什么。训练出问题时用户手上还是没有可看的东西。
+
+    和 write() 走同一份环形缓冲 + 同一个落盘文件，所以前端不需要改：
+    /api/output/tail 按 seq 增量取，两条来源自然合并成一条时间线。
+    """
+    global _seq
+    try:
+        if not text:
+            return
+        line = str(text).rstrip("\r\n")
+        with _lock:
+            _seq += 1
+            _buf.append((_seq, line))
+        _append_file(line + "\n")
+    except Exception:
+        pass
+
 
 def tail(since: int = 0, limit: int = 3000) -> dict:
     """返回 since 之后的行。since=0 表示「给我最后 limit 行」。

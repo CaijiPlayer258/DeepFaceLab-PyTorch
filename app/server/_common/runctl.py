@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from .. import _load_events
+from . import output_log
 from .bootstrap import _NO_WINDOW
 from .model_info import _engine_has_flag, _engine_supports_cpu_only, _gpu_list, _model_dat
 from .paths import WORKSPACE, _DFL_PY, _DFL_ROOT, _DFL_TOOL, engine_python as _engine_python
@@ -614,6 +615,14 @@ def _train_worker(name: str, cpu_only: bool):
                     _train_logf.write(line + "\n")
                 except Exception:                          # noqa: BLE001
                     pass
+            # ★ 同时往「输出」页的回显里塞一行。
+            #
+            # 训练进程是独立子进程，它的 stdout 由这里用 PIPE 读走 —— 根本不经过
+            # output_log 对 sys.stdout 装的 tee。所以以前「输出」页只看得到 serve
+            # 自己的日志，训练在跑什么完全看不见；出问题时用户手上还是没有可看的东西。
+            # push() 和 tee 共用同一个环形缓冲 + 同一个落盘文件，前端按 seq 增量取，
+            # 两条来源自然合并成一条时间线，前端不需要任何改动。
+            output_log.push(line)
             _lev = _load_events.parse_line(line)
             m = ITER_RE.match(line)
             with _train_job_lock:
