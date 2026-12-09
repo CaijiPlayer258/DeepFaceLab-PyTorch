@@ -349,6 +349,18 @@ class _PreviewWorker:
                     pass
             if p.poll() is None:
                 _kill_proc_tree(p)
+                # ★ 树杀之后必须再等它真的落地。
+                #
+                # `_kill_proc_tree` 只对**子**进程 wait，自己那个 `proc.wait()` 没做
+                # （见 _common/proc.py:14-53，最后只 wait children）。而这里 p 是
+                # worker 本体。不等的话，close() 返回到 `self._proc = None` 之后，
+                # `alive()` 立刻是 False —— 下一次 call() 就会 `_spawn()` 起**第二个**
+                # worker，而旧的那个还在 dying。WDDM 上它几秒内仍攥着 1~2 GB 显存，
+                # 于是新 worker 一加载就 OOM 或被迫降档。超时路径最容易踩。
+                try:
+                    p.wait(timeout=8)
+                except Exception:                      # noqa: BLE001
+                    pass
         except Exception:
             pass
         try:

@@ -296,19 +296,53 @@ _VRAM_OWN_PENDING = {}  # tag -> 起始空闲（量到一半的，防并发重�
 
 
 def _vram_own_note(tag: str, mb: float):
-    """记一笔「本进程里这个东西吃掉了多少显存」（MB，实测增量）。"""
+    """记一笔「本进程里这个东西吃掉了多少显存」（MB，实测增量）。
+
+    **直接覆盖，不取 max。** 以前是 `_VRAM_OWN[tag] = max(mb, 旧值)` —— 于是同一
+    个 tag 永远停在历史峰值：一份会话从 2.3GB 缩到 0.5GB、或者已经被放掉，账上还
+    挂着 2.3GB。后果不是「显示不好看」，是把下一步决策带偏：`_vram_owners()` 里
+    `other = total − free − own`，own 虚高就把「其它程序」压到 0，用户看到
+    「其它程序 0.00 GB · 本程序 3.2 GB」，实际上本进程早放空了、卡是被浏览器占着
+    —— 接下来该关谁、该不该降档，全判反。
+
+    覆盖式语义才对应事实：这个数描述的是「上一次实测时它占多少」，会降也会升。
+    抖动由调用方每次重新 measure 消化，不靠这里取 max。
+    """
     tag = str(tag or "")
     mb = max(0.0, float(mb or 0.0))
-    if not tag or mb <= 0:
+    if not tag:
         return
     with _VRAM_OWN_LOCK:
-        _VRAM_OWN[tag] = round(max(mb, float(_VRAM_OWN.get(tag) or 0.0)), 1)
+        if mb <= 0:
+            _VRAM_OWN.pop(tag, None)
+        else:
+            _VRAM_OWN[tag] = round(mb, 1)
 
 
 def _vram_own_drop(tag: str):
-    """这个东西被放掉了（session 关了/切了 CPU）—— 从本进程的账上划掉。"""
+    """这个东西被放掉了（session 关了/切了 CPU）—— 从本进程的账上划掉。
+
+    支持**前缀**匹配：传 "dfm:" 会清掉所有 dfm 开头的 tag。
+
+    为什么需要：生产代码写的 tag 有三种形状，而释放路径以前只认死板的两条
+    （dfm:<文件名> 与 xseg:<文件名>），于是这三种永远删不掉、一直挂在账上：
+
+        pipeline_stages.py   dfm:<name>|lane%d     多 GPU 车道，带 lane 后缀
+        pipeline_project.py  dfm:proj_pipe         项目导出
+        compose.py           detector:<key>        检测器
+
+    传完整 tag 仍然精确匹配，行为不变。
+    """
+    t = str(tag or "")
+    if not t:
+        return
     with _VRAM_OWN_LOCK:
-        _VRAM_OWN.pop(str(tag or ""), None)
+        if t in _VRAM_OWN:
+            _VRAM_OWN.pop(t, None)
+            return
+        if t.endswith(":") or t.endswith("|"):
+            for k in [x for x in _VRAM_OWN if str(x).startswith(t)]:
+                _VRAM_OWN.pop(k, None)
 
 
 def _vram_own_detail() -> dict:
@@ -2609,6 +2643,13 @@ def _det_ep_clear() -> int:
     提取用，这边按 (name, ep) 给导出/预览的检测器选型用。两边都得清，不然
     一次导出之后 CPU/GPU 那两份还会各自常驻。
     """
+    # compose.py 那一路用 detector:<key> 往本进程账上记账，而释放路径以前从没
+    # 清过这一支 —— 加载过一次检测器，那笔数就永远挂在「本程序占」上。
+    # 这里用前缀匹配一次性清干净。
+    try:
+        _vram_own_drop("detector:")
+    except Exception:                                       # noqa: BLE001
+        pass
     n = len(_DET_EP)
     if n:
         _DET_EP.clear()
