@@ -29,7 +29,7 @@ function startBackend() {
     const out = fs.openSync(logFile, "w");
     pyProc = spawn(PY, [SERVE], {
       cwd: path.join(ROOT, "app"),
-      env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONIOENCODING: "utf-8" },
+      env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONIOENCODING: "utf-8", DFL_LAUNCH_MODE: "gui" },
       stdio: ["ignore", out, out],
       windowsHide: true
     });
@@ -192,12 +192,29 @@ app.whenReady().then(async () => {
 });
 
 function killBackend() {
-  if (pyProc && !pyProc.killed) {
-    try {
-      pyProc.kill();
-    } catch (e) {}
-    pyProc = null;
+  if (!pyProc || pyProc.killed) { pyProc = null; return; }
+  const pid = pyProc.pid;
+  /* ★ 必须杀**整棵树**，不能只 kill 直接子进程。
+   *
+   * serve.py 会再拉起训练进程（引擎 main.py），训练又拉起 SampleLoaderV4 的
+   * prefetch worker。Windows 上父进程退出**不会**带走子进程，所以以前关掉 GUI
+   * 之后：训练进程带着它的 worker 变成孤儿，一直占着 7 GB 显存不放。
+   * 用户再开 GUI 点「开始训练」→ 新进程分配不到显存 → 起不来。
+   * 现场见过三次（训练进程 PID 53560 的父 20924 已退出、worker 45800/50588
+   * 的父 53560 又退出，全都只能手动 taskkill）。
+   *
+   * taskkill /T 是 Windows 上杀进程树的可靠办法（`/T` = 连同子进程）。
+   */
+  try {
+    if (process.platform === "win32") {
+      spawn("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true });
+    } else {
+      pyProc.kill("SIGTERM");
+    }
+  } catch (e) {
+    try { pyProc.kill(); } catch (e2) {}
   }
+  pyProc = null;
 }
 
 app.on("window-all-closed", () => {
