@@ -90,7 +90,11 @@ def _read_dat_info(dat_path: Path):
 
 # loss_history 的列顺序（由 Model_SAEHD.onTrainOneIter 决定）。
 # 新增项一律往后追加，不要插在中间 —— 否则老 dat 的列会错位。
-_LOSS_PART_KEYS = ("dssim", "mse", "em", "mask", "edge", "vgg", "id", "style")
+# ⚠ 这个元组必须和 Model_SAEHD.onTrainOneIter 的 _out 列表逐项一致（那 3 个主列除外）。
+# 少一项 = 那一列在「静态路径」（刷新页面 / 模型页）上查不到，曲线凭空消失；
+# 因为实时路径读的是 runctl 的完整 15 列，两条路的数据源不同，很容易只改一边。
+_LOSS_PART_KEYS = ("dssim", "mse", "em", "mask", "edge", "vgg", "id", "style",
+                   "masked_gan", "d_gan", "g_gan")
 _LOSS_PART_BASE = 3      # 前 3 列是 src_loss / dst_loss / gan_loss
 
 
