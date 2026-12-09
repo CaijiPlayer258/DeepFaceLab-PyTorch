@@ -1125,6 +1125,21 @@
     go("run");
   }
 
+  /* 安全版 min/max：`Math.min.apply(null, arr)` 在元素上万时会抛
+     RangeError: Maximum call stack size exceeded —— 参数是逐个压栈传的。
+     训练 history 长起来之后曲线整个不画，表现为「界面卡死」。这里用一次遍历代替。 */
+  function _minMax(arr) {
+    var lo = Infinity, hi = -Infinity;
+    for (var i = 0; i < arr.length; i++) {
+      var v = arr[i];
+      if (typeof v !== "number" || !isFinite(v)) continue;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    if (lo === Infinity) { lo = 0; hi = 1; }
+    return [lo, hi];
+  }
+
   function chartSVG(spark) {
     var s = (spark && spark.src) || [], d = (spark && spark.dst) || [];
     var pz = (spark && spark.parts) || {};
@@ -1142,7 +1157,7 @@
         if (nz >= 2) all = all.concat(arr);
       });
     }
-    var min = Math.min.apply(null, all), max = Math.max.apply(null, all);
+    var _mm = _minMax(all), min = _mm[0], max = _mm[1];
     var span = (max - min) || 1;
     var W = 600, H = 160;
 
@@ -1248,7 +1263,7 @@
     var g = (spark && spark.gan) || [];
     var nz = g.filter(function (v) { return v > 0; });
     if (nz.length < 2) return "";                 // GAN 没开 = 全是 0，不占地方
-    var min = Math.min.apply(null, nz), max = Math.max.apply(null, nz);
+    var _mm2 = _minMax(nz), min = _mm2[0], max = _mm2[1];
     if (max - min < 1e-6) { min -= 0.01; max += 0.01; }
     /* D_gan_loss 是两组 BCE 的和（真/假各一组），所以瞎猜的基准是 2*ln2 = 1.386，
        不是单组 BCE 的 0.693 —— 实测刚开 GAN 时它就从 1.386 起步。 */
