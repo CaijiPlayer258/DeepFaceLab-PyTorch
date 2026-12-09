@@ -9,6 +9,17 @@ import socket
 import sys
 from pathlib import Path
 
+# ── 显存分配器配置：这里**故意不设** PYTORCH_CUDA_ALLOC_CONF ──
+#
+# 试过 `expandable_segments:True` —— PyTorch 在 Windows 上直接告警
+#   UserWarning: expandable_segments not supported on this platform
+# 设了等于没设。
+#
+# `garbage_collection_threshold` / `max_split_size_mb` 在本机实测（8 轮不同尺寸
+# 反复分配 + empty_cache）与不设完全一致：碎片 0 MB、空闲 6999 MB、峰值 1736 MB、0 次 OOM。
+# 也就是说当前负载下没有可观测收益，加了只是多一层没人验证的开关，所以不加。
+#
+# 真正该做的不是调分配器参数，而是**确保该调 empty_cache 的地方真的调了、且进程真的退出**。
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
