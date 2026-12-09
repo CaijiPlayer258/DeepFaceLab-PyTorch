@@ -65,6 +65,38 @@ def main() -> int:
     except Exception as _e:
         print('[output] tee 安装失败（不影响使用）：%s' % _e, flush=True)
 
+    # ★ 让 requests 能验证系统证书链。
+    #
+    # 背景：certifi 自带的 cacert.pem 在装了中间人代理（企业代理 / 杀软 HTTPS 扫描）
+    # 的机器上验证不了部分站点。实测 download.pytorch.org（VGG16 权重的下载源）报
+    #   SSLError: CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate
+    # 而 PowerShell 能拿到 200 —— 因为它用 Windows 证书存储，那里有代理的私有根证书。
+    # 结果就是界面上点「下载权重」永远 0 MB / 0 MB。
+    #
+    # 这里在启动时把系统证书导成 PEM 并设 REQUESTS_CA_BUNDLE，
+    # 影响本进程内所有 requests 调用（VGG 权重下载就是其中之一）。
+    try:
+        import ssl as _ssl
+        import base64 as _b64
+        from pathlib import Path as _Path
+        _ca = _Path(__file__).resolve().parent.parent / "runtime" / "ca-bundle-system.pem"
+        if not _ca.is_file():
+            _ctx = _ssl.create_default_context()
+            _ctx.load_default_certs()
+            _ders = _ctx.get_ca_certs(binary_form=True)
+            if _ders:
+                _parts = []
+                for _d in _ders:
+                    _b = _b64.encodebytes(_d).decode().replace("\n", "")
+                    _parts.append("-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n" % _b)
+                _ca.parent.mkdir(parents=True, exist_ok=True)
+                _ca.write_text("".join(_parts), encoding="ascii")
+        if _ca.is_file():
+            os.environ.setdefault("REQUESTS_CA_BUNDLE", str(_ca))
+            os.environ.setdefault("SSL_CERT_FILE", str(_ca))
+            print("[tls] 使用系统证书链（%d KB）：%s" % (_ca.stat().st_size // 1024, _ca.name), flush=True)
+    except Exception as _e:
+        print("[tls] 系统证书链准备失败（不影响其它功能）：%s" % _e, flush=True)
     # ★ 把本进程绑进 KILL_ON_JOB_CLOSE 的 Job Object（仅 Windows）。
     #
     # 这一条堵死「serve 一死，子进程全变孤儿继续占显存」的三条路：

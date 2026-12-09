@@ -178,8 +178,21 @@
      force 上（对象是 truthy），于是每次点击/滚动都走了 force=true 那条路，
      把「钉住的提示」一并收掉 —— 这正是「点了就消失」的第二层原因。 */
   document.addEventListener("mousedown", function () { hide(); }, true);
-  window.addEventListener("scroll", function () { hide(); }, true);
-  window.addEventListener("resize", function () { hide(); });
+  /* ★ 滚动时除了收提示，还要给「钉住的那条」重新定位。
+     
+     浮层是 position:fixed（left/top 是 viewport 坐标），滚动时它相对视口不动，
+     而它指向的控件会随页面移开 —— 不重算就会看到浮层和控件脱节，滚完才跳回去。
+     被 data-tip-pin="1" 钉住的提示（VGG 权重下载进度就是这样）不会因滚动消失，
+     所以这条路径是它唯一的跟随机会。place() 内部用 getBoundingClientRect()
+     取新位置，follow 模式用最新鼠标坐标，两种模式都对。 */
+  window.addEventListener("scroll", function () {
+    hide();
+    if (cur) place();
+  }, true);
+  window.addEventListener("resize", function () {
+    hide();
+    if (cur) place();
+  });
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot);
