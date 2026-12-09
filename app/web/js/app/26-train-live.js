@@ -415,15 +415,20 @@
               依次接到 iter/src/dst 后面，第一个就是 gan）
              老后端只给 3 列，h[4+] 全是 undefined，下面统一补 0 ——
              chartSVG 对全 0 的项会自动跳过，不会画空线。 */
-          var PKEYS = ["dssim", "mse", "em", "mask", "edge", "vgg", "id", "style"];
+          /* 必须和后端 _loss_parts 的插入顺序**逐字对齐**（Model_pytorch.py 里
+             _p(...) / _parts[...] 的书写顺序），错一个就整体错位到后面的列。
+             当前后端顺序：dssim mse em mask edge vgg id style masked_gan d_gan g_gan */
+          var PKEYS = ["dssim", "mse", "em", "mask", "edge", "vgg", "id", "style",
+                       "masked_gan", "d_gan", "g_gan"];
           var PKBASE = 4;              /* 跳过 iter / src / dst / gan */
           var hp = {};
           PKEYS.forEach(function (k) { hp[k] = []; });
-          hp.gan = [];        /* h[3]，【统一纵轴】和其他损失画在同一张图 */
+          hp.d_gan = [];      /* 判别器 loss：后端 h[3] 就是这个（gan_loss_val）*/
+          hp.g_gan = [];      /* 生成器 loss：在 h[4+] 的 g_gan 列 */
           d.history.forEach(function (h) {
             hs.push(h[1]); hd.push(h[2]);
             var _gv = h[3];
-            hp.gan.push((typeof _gv === "number" && isFinite(_gv)) ? _gv : 0);
+            hp.d_gan.push((typeof _gv === "number" && isFinite(_gv)) ? _gv : 0);
             for (var i = 0; i < PKEYS.length; i++) {
               var v = h[PKBASE + i];
               hp[PKEYS[i]].push((typeof v === "number" && isFinite(v)) ? v : 0);
@@ -432,7 +437,7 @@
           var box = document.getElementById("chartBox");
           var _last = d.history[d.history.length - 1] || [];
           var sig = hs.length + ":" + hs[hs.length - 1] + ":" + hd[hd.length - 1] +
-                    ":" + _last.length + ":" + (hp.gan[hp.gan.length - 1] || 0);
+                    ":" + _last.length + ":" + (hp.d_gan[hp.d_gan.length - 1] || 0);
           if (box && sig !== window.__chartSig) {
             window.__chartSig = sig;
             window.__chartLive = true;
@@ -1269,9 +1274,9 @@
    *   · 加一行 [键名, 颜色] 即可，键名要和 spark.parts 里的键一致
    */
   var PART_META = [
-    ["vgg", "#e07f9f"], ["id", "#ff6b6b"], ["gan", "#f0b45a"]
+    ["vgg", "#e07f9f"], ["id", "#ff6b6b"], ["d_gan", "#f0b45a"], ["g_gan", "#7fd1f0"]
   ];
-  var PART_LABEL = { vgg: "VGG", id: "ID", gan: "GAN" };
+  var PART_LABEL = { vgg: "VGG", id: "ID", d_gan: "D_gan", g_gan: "G_gan" };
 
   function movingAvg(arr, n) {
     var out = [], sum = 0;

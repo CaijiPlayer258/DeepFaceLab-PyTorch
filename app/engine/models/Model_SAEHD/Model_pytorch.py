@@ -2712,11 +2712,24 @@ class SAEHDModel(ModelBase):
                 + F.binary_cross_entropy_with_logits(pred_d2.detach(), zeros2)
             )
 
-            G_loss = G_loss + self.gan_power * (
+            # 生成器这一侧的 GAN loss 单独留一份。
+            #
+            # 判别器和生成器是**对着干**的两个数：D 想压到 0，G 想把它抬起来。
+            # 只看一个数判断不了谁占上风 —— 必须两条一起看（GAN 训练的老规矩）。
+            # 之前只记了 D 那一条，界面上自然只有一条线。
+            G_gan_loss = (
                 F.binary_cross_entropy_with_logits(pred_d1, torch.ones_like(pred_d1))
                 + F.binary_cross_entropy_with_logits(pred_d2, torch.ones_like(pred_d2))
             )
+            G_loss = G_loss + self.gan_power * G_gan_loss
             gan_loss_val = float(D_gan_loss.detach().cpu())
+            # 注意：这里是 _loss_parts（_recon_losses 返回的），不是 _recon_losses
+            # 内部的 _parts —— 那个是局部变量，这里取不到。
+            try:
+                _loss_parts["d_gan"] = float(D_gan_loss.detach().cpu())
+                _loss_parts["g_gan"] = float(G_gan_loss.detach().cpu())
+            except Exception:                          # noqa: BLE001
+                pass
 
         # ---- 梯度累积：等效批次 = batch_size x accum_steps ----
         # 移植自我们自己的 4.0（DeepFaceLab-PyTorch/models/Model_SAEHD/Model_pytorch.py:2064）。
