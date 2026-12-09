@@ -107,7 +107,12 @@
       toast("开始排序", byName + " · 已开始，进度在下方", "info");
       fetch("/api/dataset/sort/start", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ by: by, dir: "data_src" })
+        /* ★ dir 必须跟着上方路径框走。以前写死 "data_src"，于是不管你在路径框里
+           选的是 data_src/1 还是 data_dst，排序永远去动 data_src/aligned ——
+           界面上「当前数据集」显示 A，实际被改名的是 B。
+           后端 /api/dataset/sort/start 一直是认 dir 的（_norm_target(payload["dir"])），
+           只是前端没传。 */
+        body: JSON.stringify({ by: by, dir: dsDirArg() || "data_src" })
       }).then(function (r) { return r.json(); }).then(function (d) {
         if (!d || !d.ok) {
           toast("排序没起来", (d && d.msg) || "后端拒绝", "error");
