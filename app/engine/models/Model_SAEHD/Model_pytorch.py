@@ -2724,26 +2724,26 @@ class SAEHDModel(ModelBase):
             # 干扰，也不会二次反向。代价是多一次 D 前向（18M 参数，相对重建可忽略）。
             _d_in = pred_src_src_masked_opt.detach()
             d1f, d2f = self.D_src(_d_in)
-            # ★ 假样本这一路 **detach**，复刻 4.0 的写法（那边是 `BCE(pred_d1.detach(), 0)`）。
+            # 两路都保留梯度：D 必须同时学「真图→1」和「假图→0」。
             #
-            # 为什么这么做：D 的两路梯度在 z_t ≈ z_p 时精确抵消（都是 ±0.5）。
-            # 而 4.0 因为切断了假样本那一路，D 的梯度只剩 `sigmoid(z_t) − 1 ≈ −0.5`，
-            # 恒非零 —— D 能动能学。代价是方向单一（只会压低 z_t，把 D 推向
-            # 「真图也判假」），不算健康的 GAN 动力学。
+            # 曾经试过复刻 4.0 的写法（`BCE(d1f.detach(), 0)`，切断假样本那一路），
+            # 实测 250 步内 D 就把 real/fake 一起推到 +126、D_gan 冲到 262 —— 因为梯度
+            # 只剩 `sigmoid(z_t) − 1`，D 只会把所有输入都判成「真」，是单向膨胀不是学习。
             #
-            # 但它是**唯一能让 D 从「输出恒定」的鞍点里走出来的写法**：实测我们这一版
-            # 300 步里 |z|max 从 0.0118 塌到 0.0007、|w| 只动 0.0007，完全是死的。
-            # 先按 4.0 落地，观察 D_loss 能不能离开 1.386；若起来之后发现 D 单向过强，
-            # 再回来做谱归一化 / 提高 D 的 lr 这类正经修法。
+            # 两路都有梯度时 D 的梯度是 `(sigmoid(z_t) − 1) + (sigmoid(z_p) − 0)`，
+            # 在 z_t ≈ z_p 处精确抵消 —— 那个鞍点的成因是 D 对输入几乎不敏感
+            # （实测 dinmax=0.30 的输入差异只换来 |z|max=0.0009 的输出差异，增益 0.003），
+            # 根子在 8 层 LeakyReLU(0.2) 的增益衰减。解法是给所有 conv 开 use_wscale，
+            # 让每层用 He 缩放保持输出方差（见 core/leras/models/PatchDiscriminator.py）。
             #
-            # 注意：`d1f` 仍然来自**独立前向**（输入 detach 过），不是复用 G 的图 ——
+            # 注意：`d1f` 来自**独立前向**（输入 detach 过），不是复用 G 的图 ——
             # 直接复用 pred_d1_raw 会在 G 的 backward 之后二次反向。
             D_gan_loss = 0.5 * (
                 F.binary_cross_entropy_with_logits(tgt_d1_raw, torch.ones_like(tgt_d1_raw))
-                + F.binary_cross_entropy_with_logits(d1f.detach(), torch.zeros_like(d1f))
+                + F.binary_cross_entropy_with_logits(d1f, torch.zeros_like(d1f))
             ) + 0.5 * (
                 F.binary_cross_entropy_with_logits(tgt_d2_raw, torch.ones_like(tgt_d2_raw))
-                + F.binary_cross_entropy_with_logits(d2f.detach(), torch.zeros_like(d2f))
+                + F.binary_cross_entropy_with_logits(d2f, torch.zeros_like(d2f))
             )
             # 记录用同一个数，不再重算一遍（原来那两个 try 块是纯冗余）
             D_gan_measured = D_gan_loss.detach()
@@ -2783,12 +2783,20 @@ class SAEHDModel(ModelBase):
                             p.detach().pow(2).sum() for p in self.D_src.get_weights())))
                     except Exception:                  # noqa: BLE001
                         _wn = -1.0
+                    # ★ 关键：逐像素的 logit 差。
+                    #
+                    # 上面那个 gap（两个 mean 相减）会严重低估判别器的分辨力：
+                    # 实测输入 dinmax=0.22 时，输出 |z|max 有 0.535，但两个 mean 只差
+                    # 0.0009 —— 因为差异分散在正负两侧，求均值正好抵掉。
+                    # 梯度来自每一个像素，不是来自均值，所以这里必须看 |z_t - z_p| 的均值。
+                    _dpix = float((tgt_d1_raw - pred_d1_raw).abs().mean().detach().cpu())
+                    _dpix_max = float((tgt_d1_raw - pred_d1_raw).abs().max().detach().cpu())
                     _msg = ('[GAN] it=%d real=%+.4f fake=%+.4f gap=%+.4f |z|max=%.3g'
-                            ' din=%.5f dinmax=%.4f |w|=%.4f')
+                            ' dz=%.5f dzmax=%.4f din=%.5f dinmax=%.4f |w|=%.4f')
                     io.log_info(_msg % (
                         self.get_iter(), _zt, _zp, _zt - _zp,
                         float(tgt_d1_raw.abs().max().detach().cpu()),
-                        _din, _din_max, _wn))
+                        _dpix, _dpix_max, _din, _din_max, _wn))
                 except Exception:                      # noqa: BLE001
                     pass
             G_gan_loss = (
