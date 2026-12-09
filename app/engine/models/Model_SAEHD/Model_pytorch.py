@@ -2742,6 +2742,24 @@ class SAEHDModel(ModelBase):
             # G 侧同样用原始 logits。z 很大时梯度本来就趋近 0（sigmoid(z)-1），
             # 钳 logit 没有帮助；真正要防的是「D 塌陷时 G 被一个巨大 loss 拖着走」，
             # 所以只对**标量**设上限，不碰 logit。
+            # ★ GAN 健康度诊断：loss 分不出「真平衡」和「判别器死了」。
+            #
+            # d_gan ≈ 1.386 (2·ln2) 有两种成因：
+            #   (a) 判别器真的分辨不出真假  → GAN 在纳什平衡，健康
+            #   (b) 判别器输出恒为 0（死了）→ 同样得到 1.386，但是坏的
+            # 唯一能把两者分开的数就是 real 与 fake 的 logit 差：
+            #   gap 稳定在 0.5~2 且会周期性拉开 → 健康
+            #   gap 恒等于 0.00x               → 判别器输出与输入无关
+            # 每 50 步打一行，跟着 _train_last.log 一起落盘，界面「输出」页也能看到。
+            if self.get_iter() % 50 == 0:
+                try:
+                    _zt = float(tgt_d1_raw.mean().detach().cpu())
+                    _zp = float(pred_d1_raw.mean().detach().cpu())
+                    io.log_info('[GAN] it=%d real=%+.4f fake=%+.4f gap=%+.4f |z|max=%.3g' % (
+                        self.get_iter(), _zt, _zp, _zt - _zp,
+                        float(tgt_d1_raw.abs().max().detach().cpu())))
+                except Exception:                      # noqa: BLE001
+                    pass
             G_gan_loss = (
                 F.binary_cross_entropy_with_logits(pred_d1_raw, torch.ones_like(pred_d1_raw))
                 + F.binary_cross_entropy_with_logits(pred_d2_raw, torch.ones_like(pred_d2_raw))
