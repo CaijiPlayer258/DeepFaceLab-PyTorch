@@ -618,10 +618,36 @@ def _train_worker(name: str, cpu_only: bool):
                       "开 GAN 约 7535 MB）。" % _free_mb, flush=True)
                 print("[vram]   继续跑不会报错，但 PyTorch 会退到 host 内存 —— "
                       "日志停在 SampleLoaderV4 之后不再出迭代。", flush=True)
-                print("[vram]   建议先做一件：", flush=True)
+                print("[vram]   建议按顺序试（省得越多越靠前）：", flush=True)
                 print("[vram]     1) 关掉占显卡的程序（浏览器硬件加速 / 游戏 / 另一个导出）", flush=True)
-                print("[vram]     2) batch_size 从 2 降到 1（激活 3552 -> 1776 MB）", flush=True)
-                print("[vram]     3) 打开 gradient_checkpointing（激活减半，保住 batch=2）", flush=True)
+                print("[vram]     2) 打开 opt_m_bf16「优化器一阶矩 BF16」—— 省 1/4 优化器显存，", flush=True)
+                print("[vram]        约 384 MB，速度无变化（docs/47 实测 -0.76 GB@更大模型）", flush=True)
+                print("[vram]     3) batch_size 从 2 降到 1（激活 3552 -> 1776 MB）", flush=True)
+                print("[vram]     4) 打开 gradient_checkpointing（激活减半，保住 batch=2）", flush=True)
+                # 把账直接算出来：开 GAN 时差的那几百兆，opt_m_bf16 一项就够
+                try:
+                    from .model_info import _model_dat as _md
+                    _dp = _md(str(_train_job.get("name") or ""))
+                    _opts = None
+                    if _dp is not None:
+                        import pickle as _pk
+                        _opts = (_pk.loads(_dp.read_bytes()) or {}).get("options") or {}
+                    if _opts is not None:
+                        _bs = int(_opts.get("batch_size") or 1)
+                        _gan = float(_opts.get("gan_power") or 0.0)
+                        _mb = bool(_opts.get("opt_m_bf16"))
+                        _gc = bool(_opts.get("gradient_checkpointing"))
+                        print("[vram]   当前配置：batch_size=%d  gan_power=%.3g  opt_m_bf16=%s  "
+                              "gradient_checkpointing=%s" % (
+                                  _bs, _gan, "on" if _mb else "off", "on" if _gc else "off"),
+                              flush=True)
+                        # 粗略账：优化器 = 参数 x 8B（m+v），m 换 BF16 后是 x6B
+                        _p = 201524124 if _gan else 183200894
+                        _opt = _p * (6 if _mb else 8) / 1048576.0
+                        print("[vram]   （仅优化器一项：%.0f MB；打开 opt_m_bf16 后约省 %.0f MB）"
+                              % (_opt, _p * 2 / 1048576.0), flush=True)
+                except Exception:                              # noqa: BLE001
+                    pass
     except Exception:                                      # noqa: BLE001
         pass
 
