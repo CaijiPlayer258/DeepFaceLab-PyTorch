@@ -408,7 +408,7 @@
         }
         if (d.history && d.history.length) {
           /* 实时曲线：每个轮询（2 秒）重画一次，曲线才会跟着走 */
-          var hs = [], hd = [];
+          var hs = [], hd = [], hg = [];   /* hg = 判别器 loss（h[3]） */
           /* 逐项损失在 history 的第 4 列起：
                h[0]=iter  h[1]=src  h[2]=dst  h[3]=gan  h[4]=dssim  h[5]=mse …
              （runctl 的 ITER_RE 把日志行 [#iter][ms][lr][src][dst] 之后的所有 [x]
@@ -421,6 +421,8 @@
           PKEYS.forEach(function (k) { hp[k] = []; });
           d.history.forEach(function (h) {
             hs.push(h[1]); hd.push(h[2]);
+            var _gv = h[3];
+            hg.push((typeof _gv === "number" && isFinite(_gv)) ? _gv : 0);
             for (var i = 0; i < PKEYS.length; i++) {
               var v = h[PKBASE + i];
               hp[PKEYS[i]].push((typeof v === "number" && isFinite(v)) ? v : 0);
@@ -429,11 +431,14 @@
           var box = document.getElementById("chartBox");
           var _last = d.history[d.history.length - 1] || [];
           var sig = hs.length + ":" + hs[hs.length - 1] + ":" + hd[hd.length - 1] +
-                    ":" + _last.length;
+                    ":" + _last.length + ":" + (hg[hg.length - 1] || 0);
           if (box && sig !== window.__chartSig) {
             window.__chartSig = sig;
             window.__chartLive = true;
-            box.innerHTML = chartSVG({ src: hs, dst: hd, parts: hp });
+            /* ★ 实时也要画 GAN：以前这里只调 chartSVG，静态刷新那条路（1112 行）
+               却有 ganChartSVG —— 于是「训练中看实时曲线没有 gan，切页再回来就有了」。 */
+            box.innerHTML = chartSVG({ src: hs, dst: hd, parts: hp }) +
+                            ganChartSVG({ gan: hg });
             var _cfp = document.getElementById("cfParts");
             if (_cfp) _cfp.innerHTML = partsLegendHtml({ parts: hp });
             if ($("chartHint")) $("chartHint").textContent = "最近 " + hs.length + " iter（实时）";
