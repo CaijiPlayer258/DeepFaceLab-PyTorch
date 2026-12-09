@@ -2755,9 +2755,26 @@ class SAEHDModel(ModelBase):
                 try:
                     _zt = float(tgt_d1_raw.mean().detach().cpu())
                     _zp = float(pred_d1_raw.mean().detach().cpu())
-                    io.log_info('[GAN] it=%d real=%+.4f fake=%+.4f gap=%+.4f |z|max=%.3g' % (
+                    # ★ 关键：D 的两个**输入**差多少。
+                    #
+                    # gap 恒为 0.0000 时只有两种可能：D 对任何输入都输出常数（死了），
+                    # 或者真假输入本来就几乎一样（梯度正负抵消）。这个数能分开它们：
+                    #   输入差 ≈ 0         → 同一张图 / mask 把差异抹平了
+                    #   输入差 0.0x~0.1x   → D 该能分辨，分辨不出说明 D 自身有问题
+                    _dd = (pred_src_src_masked_opt - target_src_masked_opt).abs()
+                    _din = float(_dd.mean().detach().cpu())
+                    _din_max = float(_dd.max().detach().cpu())
+                    try:
+                        _wn = float(torch.sqrt(sum(
+                            p.detach().pow(2).sum() for p in self.D_src.get_weights())))
+                    except Exception:                  # noqa: BLE001
+                        _wn = -1.0
+                    _msg = ('[GAN] it=%d real=%+.4f fake=%+.4f gap=%+.4f |z|max=%.3g'
+                            ' din=%.5f dinmax=%.4f |w|=%.4f')
+                    io.log_info(_msg % (
                         self.get_iter(), _zt, _zp, _zt - _zp,
-                        float(tgt_d1_raw.abs().max().detach().cpu())))
+                        float(tgt_d1_raw.abs().max().detach().cpu()),
+                        _din, _din_max, _wn))
                 except Exception:                      # noqa: BLE001
                     pass
             G_gan_loss = (
@@ -2821,7 +2838,41 @@ class SAEHDModel(ModelBase):
                         '请从最近的备份恢复。' % (self.get_iter(), self._bad_weight_hits))
             else:
                 self._bad_weight_hits = 0
-        if self._prec.scale_backward(G_loss):
+        # ★★ 关键：G 的 backward 期间必须关掉判别器参数的 requires_grad。
+        #
+        # 为什么：G_loss 里有 `gan_power * BCE(D_src(pred), 1)` 这一项 —— 它要求判别器
+        # **把假图判成真**，梯度会一路回传到 D_src 的 36 个张量上。
+        #
+        # 而 D 自己的 loss 要的是反方向（认出假图）。两股力正负抵消。
+        #
+        # 更糟的是梯度累积下这个污染会被**攒进 D 的更新**：清零只发生在 `_first`
+        # （窗口第一步），而 `_acc=2` 时：
+        #
+        #   步1 (_first=True)  : G.backward() 写污染 → D.zero_grad() 清掉 ✓ → D_gan 累积 grad1
+        #   步2 (_first=False) : G.backward() 又写污染 → **不清零** ✗ → D_gan 累积 grad2
+        #                        → D.step() 用 (grad1 + 污染 + grad2) 更新
+        #
+        # 于是 D 每两轮就被自己的敌人推一把，学习信号被抵消 —— 实测现象就是
+        # `gap` 恒为 0.0000、1100 步一步不动，`|z|max` 从 0.017 慢慢滑向 0.013（往中性收敛）。
+        #
+        # 关掉 requires_grad 之后，G 只更新它自己的参数，D 的 grad 里只剩 D_gan_loss。
+        # 代价是每步多遍历 36 个张量，几十微秒。
+        _d_params_for_g = []
+        try:
+            _d_params_for_g = list(self.D_src.get_weights())
+            for _p in _d_params_for_g:
+                _p.requires_grad_(False)
+        except Exception:                                   # noqa: BLE001
+            _d_params_for_g = []
+        try:
+            _g_backward_ok = self._prec.scale_backward(G_loss)
+        finally:
+            for _p in _d_params_for_g:
+                try:
+                    _p.requires_grad_(True)
+                except Exception:                           # noqa: BLE001
+                    pass
+        if _g_backward_ok:
             if _do_step:
                 _g_ok = self._prec.step(self.src_dst_opt, params=self._src_dst_params())
                 self._prec.update()
