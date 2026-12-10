@@ -306,7 +306,14 @@ class Adam(nn.OptimizerBase):
             return self.eps
         return float(np.finfo(_torch_to_numpy_dtype(p.dtype)).resolution)
 
-    def zero_grad(self, set_to_none=True):
+    def zero_grad(self, set_to_none=None):
+        """清零梯度。set_to_none 默认读环境变量 DFL_SET_TO_NONE（缺省 1）。
+
+        环境变量只是为了做 A/B 基准测试 —— 正常训练不需要碰它。
+        """
+        if set_to_none is None:
+            import os as _os
+            set_to_none = _os.environ.get('DFL_SET_TO_NONE', '1').strip() not in ('0', 'false', 'no')
         """清零梯度。
 
         set_to_none=True（默认）：直接把 .grad 置 None，**不写显存**。
