@@ -230,9 +230,22 @@ def _load_one_pak_sample(sample, resolution):
         return None
 
 
-def _prefetch_process_main(queue, stop_event, cmd_queue, file_paths,
+def _prefetch_process_main(queue, stop_event, cmd_queue, shard_spec,
                            resolution, batch_size, use_yaw_sampling,
                            pak_samples=None):
+    """预取子进程入口。
+
+    ★ shard_spec 不再直接传 4561 个路径，而是 (json 文件路径, idx, n)。
+
+    原因（实测）：Windows 的 spawn 用一根约 64 KB 的管道把 process_obj pickle
+    过去。args 里塞 4561 个路径字符串（200+ KB）会写满管道 → 父进程在
+    reduction.dump() 里阻塞 → 等子进程读。而子进程要先 import __mp_main__
+    (main.py) 再 import 本模块（连带 cv2/numpy/DFLIMG/facelib），几十秒才起得来。
+    表现就是训练卡在「预取进程决策」之后就没了 —— 栈里能看到卡在
+    multiprocessing/reduction.py:60 dump()。
+
+    改成路径清单落一个 json 文件、args 只带 (文件, 索引, 份数)，管道里就几十字节。
+    """
     """
     预加载子进程入口。
 
@@ -251,7 +264,12 @@ def _prefetch_process_main(queue, stop_event, cmd_queue, file_paths,
         indices = list(range(total))
         shuffled = list(indices)
     else:
-        valid_paths = list(file_paths)
+        # shard_spec = (路径清单 json, 本进程索引 idx, 总份数 n)
+        _json_path, _idx, _n = shard_spec
+        import json as _json
+        with open(_json_path, 'r', encoding='utf-8') as _f:
+            _all = _json.load(_f)
+        valid_paths = _all[_idx::_n] if _n > 0 else list(_all)
         if not valid_paths:
             return
         total = len(valid_paths)
@@ -574,22 +592,44 @@ class SampleLoaderV4:
         all_paths = list(self.file_paths)
         all_pak = self.pak_samples if self.is_pak else None
 
+        # ★ 路径清单落一次盘，args 里只带 (文件, idx, n)。
+        # 详见 _prefetch_process_main 的 docstring：直接塞 4561 个路径会把
+        # spawn 的 64 KB 管道写满，父进程卡在 reduction.dump()。
+        import json as _json, tempfile as _tempfile
+        _shard_json = os.path.join(
+            _tempfile.gettempdir(),
+            'dfl_shard_%d_%d.json' % (os.getpid(), id(self)))
+        try:
+            with open(_shard_json, 'w', encoding='utf-8') as _f:
+                _json.dump(all_paths, _f)
+        except Exception:
+            _shard_json = None
+
         # 交错分片：paths[0::N] / paths[1::N] / ... —— 每个 shard 覆盖全数据集，
         # 不是「前 1/N 张」。否则一个进程拿到的全是同一段视频的相邻帧。
         n = min(n, max(1, len(all_paths)))
+        import sys as _sys_dbg, time as _t_dbg
+        _dbg = bool(os.environ.get('DFL_DBG_LOADER'))
         for i in range(n):
             shard = all_paths[i::n]
             pak_shard = all_pak[i::n] if all_pak is not None else None
+            _spec = (_shard_json, i, n)
             args = (
                 self.prefetch_queue,
                 self.stop_event,
                 self.cmd_queue,
-                shard,
+                _spec,                      # ← 只传 (json, idx, n)，不传路径本身
                 resolution, batch_size, use_yaw_sampling,
                 pak_shard,
             )
+            if _dbg:
+                print('[DBG] shard %d/%d  %d files  准备 start()' % (i + 1, n, len(shard)), flush=True)
+                _t0 = _t_dbg.perf_counter()
             p = mp.Process(target=_prefetch_process_main, args=args, daemon=True)
             p.start()
+            if _dbg:
+                print('[DBG] shard %d start() 返回，耗时 %.2f s'
+                      % (i + 1, _t_dbg.perf_counter() - _t0), flush=True)
             self.prefetch_processes.append(p)
 
         # ★ 注册退出钩子。Trainer 里**从来没有**调过 close()，之前全靠
