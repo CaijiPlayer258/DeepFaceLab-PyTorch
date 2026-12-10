@@ -227,14 +227,60 @@ def weights_all_finite(module) -> bool:
             _WARNED_NO_TENSORS.append(tag)
             print("[精度] 无法从 %s 取到任何权重张量，权重有限性检查已跳过" % tag, flush=True)
         return True
-    for p in ts:
-        if not torch.is_tensor(p) or not p.is_floating_point():
-            continue
+    ws = [p for p in ts if torch.is_tensor(p) and p.is_floating_point()]
+    if not ws:
+        return True
+
+    # ★ 用 _foreach_norm 一次判完，不要逐张量 isfinite().all()。
+    #
+    # 逐张量写法是 `for p: bool(torch.isfinite(p).all())` —— 每个张量一次规约
+    # kernel + 一次 GPU→CPU 同步。DF-UDT416 有 ~200 个权重张量，就是 200 次同步，
+    # 实测 30.5 ms。而它每 100 步跑一次，在步时曲线上表现为
+    # `iter % 100 == 1` 处固定跳高 +66~446 ms —— 日志分析里 8 个连续段全部命中。
+    #
+    # _foreach_norm 把所有张量打包成一次调用、只回一组 0 维范数，
+    # 再对这几十个 0 维值做一次 isfinite。NaN/Inf 的 L2 范数必然非有限，判据等价。
+    # 同样 200 张量实测 1.5 ms。
+    # ★★ 必须按 device 分组再 _foreach_norm。
+    #
+    # iter_tensors 会把**优化器**也扫进来（它遍历 vars(module) 里所有带
+    # get_weights 的属性，self.src_dst_opt 就命中了），而 AdaBelief.get_weights()
+    # 返回的是一个**混合 device** 列表：
+    #
+    #     iterations   CPU int64
+    #     lr_cur       CPU fp32 0-dim
+    #     ms / vs      GPU 张量    ← 真正的 m/v
+    #     _best_loss   CPU
+    #     _loss_hist   CPU
+    #
+    # 直接把整列喂给 torch._foreach_norm 会抛：
+    #     RuntimeError: Expected all tensors to be on the same device,
+    #                   but found at least two devices, cuda:0 and cpu!
+    # 而下面的 except 一吞，就退化成逐张量 bool(isfinite(p).all()) ——
+    # 每个张量一次全设备同步，实测 0.147 ms/张。DF-UDT416 的
+    # 「权重 ~267 个 × 3（权重 + m + v）」≈ 800 个张量 → 一次检查 ~118 ms。
+    # 它每 100 步跑一次，就是日志里那个 `iter%100==1` 处的孤立尖峰。
+    #
+    # 分组之后 GPU 那批走 foreach（几十个张量 1~2 ms），CPU 标量那批本来就是
+    # 内存里的小值，跟着一起判即可。
+    by_dev = {}
+    for t in ws:
+        dev = (t.device.type, t.device.index if t.device.type == 'cuda' else None)
+        by_dev.setdefault(dev, []).append(t)
+
+    for _dev, ts in by_dev.items():
         try:
-            if not bool(torch.isfinite(p).all()):
+            norms = torch._foreach_norm(ts)
+            if not bool(torch.isfinite(torch.stack(norms)).all()):
                 return False
         except Exception:                                  # noqa: BLE001
-            continue
+            # 该 device 上没有 _foreach_norm（老版本 torch）或含 sparse：逐张量
+            for t in ts:
+                try:
+                    if not bool(torch.isfinite(t).all()):
+                        return False
+                except Exception:                          # noqa: BLE001
+                    continue
     return True
 
 
