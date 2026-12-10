@@ -1153,6 +1153,37 @@
       pz = Object.assign({}, pz, { gan: spark.gan });
     }
     if (!s.length && !d.length) return "";
+
+    /* ★★ 抽稀到「画布宽度」级别。
+     *
+     * 画布只有 W=600 像素宽，而后端 _spark() 给 2500 个点 —— 每个像素上堆了
+     * 4 个点。更糟的是这张图一次要画 6 条主线（src/dst 各两版：原始 + 平滑）
+     * 外加最多 11 条分量线，合计约 37,500 个 SVG 顶点，每 2 秒整体重建一次。
+     *
+     * 实测（GPU Engine 计数器）：
+     *     训练页标签页开着   → GPU 3D 引擎占用 91.5%，训练步时 269 → 572 ms
+     *     关掉那个标签页     → GPU 3D 引擎占用  8.2%
+     * 也就是说一个折线图把显卡抢走了九成 —— 这不是「画得慢」，是几万个矢量
+     * 顶点的光栅化把训练要用的算力吃掉了。
+     *
+     * 抽稀到 600 点（= 1 点/像素）后形状肉眼无差别，顶点数降到 1/4 以下。
+     */
+    var _VW = 600;
+    function _thin(arr) {
+      if (!arr || arr.length <= _VW) return arr;
+      var step = arr.length / _VW, out = new Array(_VW);
+      for (var _i = 0; _i < _VW; _i++) out[_i] = arr[Math.floor(_i * step)];
+      out[_VW - 1] = arr[arr.length - 1];   /* 保最后一个，曲线尾部才对得上 */
+      return out;
+    }
+    s = _thin(s);
+    d = _thin(d);
+    if (pz) {
+      var _pz2 = {};
+      for (var _k in pz) _pz2[_k] = _thin(pz[_k]);
+      pz = _pz2;
+    }
+
     /* ★ 纵轴只由 src / dst 决定，分量线一律不参与。
      *
      * 以前把所有分量（vgg / id / d_gan / g_gan）并进 all 一起求 min/max。后果：
