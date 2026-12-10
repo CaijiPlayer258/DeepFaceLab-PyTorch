@@ -255,6 +255,40 @@ def _prefetch_process_main(queue, stop_event, cmd_queue, shard_spec,
     """
     import random
 
+    # 不要关 cv2 的线程池。
+    #
+    # 见过「worker 进程里 cv2.setNumThreads(0)」的做法，理由是「进程级并行已经
+    # 够了，进程内再开线程只会互抢」。那个前提是**十几个 worker 进程** ——
+    # 16 进程 × 32 线程 = 512 条线程抢 32 个核，确实超订。
+    #
+    # 本项目默认 DFL_PREFETCH_WORKERS=1（实测多进程反而慢，见 _start_prefetch_workers
+    # 的注释），1 × 32 = 32 条线程正好吃满 32 核，不存在超订。
+    # 而且 setNumThreads(0) 的语义是**禁用内部并行、串行执行**，不是「不抢核」；
+    # 对多核但单核弱的机器（比如笔记本 U 系列）等于把唯一的并行手段关掉，
+    # resize/warpAffine/GaussianBlur 全变单线程，更慢。
+    #
+    # 正确做法是「worker 数 × 每 worker 的 cv2 线程数」别超订。
+    #
+    # 实测（32 核 / 256 分辨率 / bs2 / 25 步取数）：
+    #   cv2 线程  2→68.5ms   4→67.7   6→71.1   8→71.7   10→68.0   12→68.2
+    #             16→73.6   **默认(=32)→80.2**
+    # 2~12 之间差异在噪声内，超过 12 退化，默认值（等于核数）最差 ——
+    # 因为 cv2 每个算子都按核数 fork，32 条线程的创建/同步开销盖过了并行收益。
+    #
+    # 缺省取 min(8, cpu//4)：32 核 → 8；8 核 → 2；4 核 → 1。
+    # 覆盖：DFL_PREFETCH_CV2_THREADS=N（0 表示保持 cv2 默认，不要传 0 给 cv2 本身，
+    # 那会禁用并行）。
+    _cv2_thr = os.environ.get('DFL_PREFETCH_CV2_THREADS')
+    try:
+        if _cv2_thr is not None:
+            _n_thr = int(_cv2_thr)
+        else:
+            _n_thr = min(8, max(1, (os.cpu_count() or 4) // 4))
+        if _n_thr > 0:
+            import cv2 as _cv2
+            _cv2.setNumThreads(_n_thr)
+    except Exception:
+        pass
     is_pak = pak_samples is not None
 
     if is_pak:
