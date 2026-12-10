@@ -2251,8 +2251,7 @@ class SAEHDModel(ModelBase):
             b = self._arc_embed(ref)
         return (1.0 - (a * b).sum(dim=1)).mean()
 
-    @staticmethod
-    def _em_split(em):
+    def _em_split(self, em):
         """把「眼睛+嘴巴」合并掩码切成 (eyes, mouth)。
 
         对齐空间是按 landmarks 归一化的，所以上下两团之间必然有一段"谷"，
@@ -2261,10 +2260,26 @@ class SAEHDModel(ModelBase):
         # 对齐空间里 眼睛≈0.36~0.46 / 嘴巴≈0.66~0.78，真正的"谷"在 0.46~0.66
         # 搜索区间必须收窄到这里；用 0.35 起搜会落到眼睛上缘，
         # 于是眼睛被划进下半区 -> 被当成嘴巴（这正是"眼睛显示成蓝色"的原因）。
-        prof = em.sum(dim=(0, 1, 3))            # (H,) 每行的量
         Hh = int(em.shape[-2])
         lo, hi = int(Hh * 0.50), max(int(Hh * 0.50) + 1, int(Hh * 0.70))
-        cut = lo + int(torch.argmin(prof[lo:hi]).item())
+        #
+        # ★ 切点**不再每步都算**。
+        #
+        # 原来这里每步对 src 和 dst 各做一次 torch.argmin(...).item()，
+        # 那是 GPU→CPU 强制同步：要等前面所有 kernel 跑完才拿得到那个整数。
+        # 416/bs2 上同步一次几十 ms，两步就是 40~60 ms —— 实测关掉
+        # eyes_mouth_prio 能省 100 ms 左右，主要就是它（外加两次 em.clone 和一个额外 L1）。
+        #
+        # 而 cut 在对齐空间里几乎是常数（眼≈0.36~0.46，嘴≈0.66~0.78，谷在 0.5~0.7），
+        # 每步用不同样本重算是没有意义的精度。改成每 50 步取一次，其它步用缓存值。
+        _ec = getattr(self, '_em_cut_cache', None)
+        _et = getattr(self, '_em_cut_tick', 0) + 1
+        self._em_cut_tick = _et
+        if _ec is None or (_et % 50) == 1:
+            prof = em.sum(dim=(0, 1, 3))
+            _ec = lo + int(torch.argmin(prof[lo:hi]).item())
+            self._em_cut_cache = _ec
+        cut = _ec
         eyes = em.clone();  eyes[:, :, cut:, :] = 0
         mouth = em.clone(); mouth[:, :, :cut, :] = 0
         return eyes, mouth, cut
