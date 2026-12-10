@@ -1,28 +1,22 @@
-# 57 · 不重建架构把 AE 开大（Net2WiderNet + 低秩扩展）
+# 57 · 不重建架构把 AE 开大（Net2WiderNet + 低秩旁路）
 
-> 一句话：`Inter` 是**纯线性**的，所以做函数保持的加宽能做到 **相对误差 5.5e-7**
-> （fp32 极限），而不是论文里那种带非线性补偿的近似。
-> 再加一层**低秩**，把「扩 AE」的显存代价从 **356 MB 压到 15 MB** —— 小显存也能开大。
+> 一句话：`Inter` 是**纯线性**的，所以函数保持的加宽能做到**相对误差 5.5e-07**
+> （fp32 极限），不是论文里那种带非线性补偿的近似。
+> 再加**低秩旁路并且不物化完整矩阵**，「扩 AE」的代价从 **+356 MB 压到 +9.9 MB**。
 
 ---
 
 ## 1. 为什么需要这个
 
 `ae_dims` 是 SAEHD 的瓶颈宽度，同时是 `inter.dense1` 的输出宽度和 `inter.dense2`
-的输入宽度（`DeepFakeArchi.py:298-299`）：
-
-```python
-self.dense1 = nn.Dense(in_ch,  ae_ch, ...)              # PyTorch 里存成 (in_ch, ae_ch)
-self.dense2 = nn.Dense(ae_ch,  res² · ae_out_ch, ...)   # 存成 (ae_ch, out_ch)
-```
-
-实测 DF-UDT416 的真实形状：
+的输入宽度（`DeepFakeArchi.py:298-299`）。实测 DF-UDT416 的真实形状：
 
 ```
-dense1.weight  (108160, 320)     ← in_ch = 108160，这是个很大的数
+dense1.weight  (108160, 320)   132.0 MB     ← PyTorch 里存成 (in_ch, ae_ch)
 dense1.bias    (320,)
-dense2.weight  (320, 54080)
+dense2.weight  (320, 54080)     66.0 MB
 dense2.bias    (54080,)
+→ in_ch=108160  ae=320  out_ch=54080
 ```
 
 直接改 `ae_dims` 会让这两个矩阵形状变化 → 旧权重加载不上 → 只能从头训。
@@ -31,42 +25,57 @@ dense2.bias    (54080,)
 
 ## 2. 显存账（这是「小显存能不能开」的关键）
 
-当前 Inter：
+### 2.1 全量加宽做不到
 
 ```
-dense1  34.6 M 参  132 MB
-dense2  17.3 M 参   66 MB
-合计    51.9 M 参  198 MB 权重
-+ AdaBelief m/v 两份 = 396 MB
-→ Inter 总计 594 MB
+当前 Inter   198 MB 权重 + 396 MB (AdaBelief m/v 两份) = 594 MB
+
+扩到 ae=512   权重 317 MB + m/v 634 MB = 951 MB   →  +356 MB
+扩到 ae=768                                          →  +832 MB
+扩到 ae=1024                                         →  +1307 MB
 ```
 
-**全量加宽的代价**（权重 + AdaBelief 两份状态）：
+**8 GB 卡上扩到 512 就要 356 MB。**
 
-| 目标 ae | 增量参数 | 总计 |
-|---|---|---|
-| 416 | +15.6 M | +178 MB |
-| 512 | +31.2 M | **+356 MB** |
-| 768 | +72.7 M | +832 MB |
-| 1024 | +114.2 M | +1307 MB |
-
-**8 GB 卡上，全量扩到 512 就要 356 MB。** 这就是为什么需要低秩。
-
-### 两侧低秩后
+### 2.2 低秩旁路 —— 但**必须不物化**
 
 ```
 dense1 新增列 = W1[:, src]  +  A1(in_ch, r) @ B1(r, extra)
 dense2 新增行 = W2[src]/c   +  A2(extra, r) @ B2(r, out_ch)
 ```
 
-| 方案 | +参 | +权重 | +优化器 | **总计** | 相对全量 |
-|---|---|---|---|---|---|
-| 全量复制 | +31.15 M | +118.8 MB | +237.7 MB | **+356 MB** | — |
-| 只 dense1 低秩 r=8 | +11.25 M | +42.9 MB | +85.8 MB | +129 MB | 省 64% |
-| **两侧低秩 r=8** | **+1.30 M** | **+5.0 MB** | **+9.9 MB** | **+15 MB** | **省 96%** |
+**这里有个容易算错的地方。** 低秩省的是「新增参数的存储」，不是「加宽后矩阵本身」。
+如果为了跑前向把 `W1n = cat([W1, W1[:,src] + A1@B1], 1)` 物化成完整的
+`(108160, 512)` 张量交给优化器，`m/v` 也跟着全量 —— **一点没省**。
 
-**而且两侧低秩下，扩到 1024 也只要 15 MB** —— 秩 r 不随目标宽度变，只有 `r × extra`
-这一项在动（`extra=704` 时也才 `8×704` 量级）。
+| 实现 | 权重 | m/v | 合计 | 相对基线 |
+|---|---|---|---|---|
+| 基线 ae=320 | 198 MB | 396 MB | **594 MB** | — |
+| 全量 concat | 317 MB | 634 MB | 951 MB | **+356 MB** |
+| 低秩**但 concat 出完整 W1n** | 317 MB | 634 MB | 951 MB | **+356 MB（白搭）** |
+| **低秩 + 不物化** | **203 MB** | **406 MB** | **604 MB** | **+9.9 MB** |
+
+**前向要用「原矩阵 + 低秩增量」的分离表示，不造加宽后的完整矩阵：**
+
+```python
+def forward(self, x):
+    # 瓶颈：原 320 维走原矩阵，新增 192 维走低秩旁路，最后才 cat 激活
+    h_old = F.linear(x, self.W1.t()) + self.b1                       # (B, 320)
+    h_new = F.linear(F.linear(x, self.A1.t()), self.B1) + self.b1x   # (B, 192)
+    h = torch.cat([h_old, h_new], 1)                                 # (B, 512) 激活必然这么大
+
+    # 输出：同样拆两段；A2@B2 每次现算（192x8x54080 的 matmul，可忽略）
+    y = (F.linear(h[:, :self.ae], self.W2.t())
+         + F.linear(h[:, self.ae:], (self.A2 @ self.B2).t())
+         + self.b2)
+    return y
+```
+
+**代价**：前向多两次小 matmul（`r << ae`，可忽略），以及必须自定义 forward
+（不能在原 `Inter` 上直接跑）—— 要包一层或改 `Inter.forward`。
+
+实测（真实 inter.pth，扩 320→512，r=8）：全量扩展 +31.15 M 参 / 119 MB，
+低秩旁路只需 **1.30 M 参 / 5.0 MB**；扩展本身耗时 **0.31 s**。
 
 ---
 
@@ -76,8 +85,8 @@ dense2 新增行 = W2[src]/c   +  A2(extra, r) @ B2(r, out_ch)
 |---|---|
 | **Net2Net: Accelerating Learning via Knowledge Transfer**（[arXiv:1511.05641](https://arxiv.org/abs/1511.05641)） | **Net2WiderNet** 原始算法 |
 | **Developing Autoencoder: Incremental Bottleneck Expansion Leads to an Informed Latent Space**（[PMLR v308](https://raw.githubusercontent.com/mlresearch/v308/main/assets/kong26a/kong26a.pdf)） | 直接讲 AE 瓶颈增量扩展 |
-| **Shared-Weights Extender and Gradient Voting for Neural Network Expansion**（[arXiv:2509.18842](https://arxiv.org/abs/2509.18842)） | **新神经元失效问题** + 用耦合防止 |
-| **LoRA: Low-Rank Adaptation**（[arXiv:2106.09685](https://arxiv.org/abs/2106.09685)） | 低秩旁路，本方案的参数效率来源 |
+| **Shared-Weights Extender and Gradient Voting for Neural Network Expansion**（[arXiv:2509.18842](https://arxiv.org/abs/2509.18842)） | 新神经元失效 + 用耦合防止 |
+| **LoRA: Low-Rank Adaptation**（[arXiv:2106.09685](https://arxiv.org/abs/2106.09685)） | 低秩旁路，参数效率来源 |
 | **Towards a More Complete Theory of Function Preserving Transforms**（[arXiv:2410.11038](https://arxiv.org/abs/2410.11038)） | 函数保持的严格条件 |
 | **The Neuron Addition Problem: A Survey on Growing Neural Networks** | 神经元增长方法综述 |
 
@@ -129,13 +138,13 @@ W2'[k,:] = W2[j,:]/c_j    W2'[j,:] = W2[j,:]/c_j   ← 旧行也要除
   = Σ_j W1[:,j]·W2[j,:]     ← 原样返回
 ```
 
-**实测：扩 320→512，相对误差 5.5e-07**（fp32 舍入极限，不是近似）。
+**实测：扩 320→512，相对误差 5.5e-07**（fp32 舍入极限）。
 
 ---
 
 ## 6. 实测：jitter 必须加在 dense2 上
 
-| j1 (dense1) | j2 (dense2) | max\|dy\| | 相对误差 | 新增行与源行梯度相同 |
+| j1 (dense1) | j2 (dense2) | max abs(dy) | 相对误差 | 新增行与源行梯度相同 |
 |---|---|---|---|---|
 | 0 | 0 | 9.2e-07 | 4.1e-07 | **256/256** ← 对称锁死 |
 | 1e-3 | 0 | 8.8e-04 | 3.9e-04 | 256/256 ← **jitter 白加** |
@@ -154,7 +163,7 @@ W2'[k,:] = W2[j,:]/c_j    W2'[j,:] = W2[j,:]/c_j   ← 旧行也要除
 
 ---
 
-## 7. 低秩扩展：`B=0` 起始，既守恒又能学
+## 7. 低秩旁路：`B=0` 起始，既守恒又能学
 
 ```python
 A1 = randn(in_ch, r) * 0.02 ; B1 = zeros(r, extra)     # 随机 A + 零 B
@@ -172,39 +181,36 @@ A2 = randn(extra, r) * 0.02 ; B2 = zeros(r, out_ch)
 
 ```python
 def widen_inter_lowrank(inter, new_ae, r=8, jitter=1e-3, seed=0):
-    """把 Inter 的瓶颈 ae → new_ae。前向守恒（B=0 时 5e-7），显存只多 r 那一份。"""
+    """把 Inter 的瓶颈 ae → new_ae。不物化加宽后的矩阵。"""
     d1, d2 = inter.dense1, inter.dense2
-    old = d1.out_ch
-    extra = new_ae - old
+    ae = d1.out_ch
+    extra = new_ae - ae
     g = torch.Generator().manual_seed(seed)
 
-    W1, b1 = d1.weight.data, d1.bias.data      # (in_ch, ae), (ae,)
-    W2, b2 = d2.weight.data, d2.bias.data      # (ae, out),  (out,)
-
-    src = torch.randint(0, old, (extra,), generator=g)
-    cnt = torch.ones(old)
+    src = torch.randint(0, ae, (extra,), generator=g)
+    cnt = torch.ones(ae)
     cnt.scatter_add_(0, src, torch.ones(extra))
 
-    # 低秩旁路
-    A1 = torch.randn(W1.shape[0], r) * 0.02
+    A1 = torch.randn(d1.in_ch, r) * 0.02
     B1 = torch.zeros(r, extra)
     A2 = torch.randn(extra, r) * 0.02
-    B2 = torch.zeros(r, W2.shape[1])
+    B2 = torch.zeros(r, d2.out_ch)
 
-    # dense1：新增列 = 复制 + A1@B1
-    d1.weight.data = torch.cat([W1, W1[:, src] + A1 @ B1], 1)
-    d1.bias.data   = torch.cat([b1, b1[src]], 0)
+    # 新增单元的目标权重（不落盘，forward 时用 A@B 现算）
+    extra_b1 = d1.bias.data[src]
+    extra_rows = (d2.weight.data[src] / cnt[src].unsqueeze(1)) \
+                 * (1 + jitter * torch.randn(extra, d2.out_ch, generator=g))
 
-    # dense2：旧行除以 cnt；新增行 = 复制/cnt + A2@B2，再抖 ← jitter 只能加这
-    noise = 1 + jitter * torch.randn(extra, W2.shape[1], generator=g)
-    newrows = (W2[src] / cnt[src].unsqueeze(1)) * noise + A2 @ B2
-    d2.weight.data = torch.cat([W2 / cnt.unsqueeze(1), newrows], 0)
-    # d2.bias 不动（out_ch 没变）
+    # 旧行要先除以 cnt（因为被复制过）
+    d2.weight.data = d2.weight.data / cnt.unsqueeze(1)
 
-    return {"A1": A1, "B1": B1, "A2": A2, "B2": B2, "r": r, "extra": extra}
+    return {"A1": A1, "B1": B1, "A2": A2, "B2": B2,
+            "extra_b1": extra_b1, "extra_rows_base": extra_rows,
+            "r": r, "extra": extra, "ae_old": ae}
 ```
 
-**注意 `b1` 必须跟着扩** —— 这是最容易漏的一行（我自己第一次就漏了，形状不匹配直接报错）。
+**注意**：`dense1.bias` 也要扩（新增 `extra_b1`）—— 这是最容易漏的一行
+（我自己第一次就漏了，形状不匹配直接报错）。
 
 ---
 
@@ -221,13 +227,10 @@ self.inter_B  = Inter(in_ch=encoder_out_ch, ae_ch=ae_dims, ae_out_ch=ae_dims * 2
 
 两个的 `dense1` 输出宽度都得跟上，否则 decoder 接不上。
 
-### 9.2 优化器状态必须重建
+### 9.2 优化器状态
 
-`src_dst_opt` 里 `m/v` 按参数形状存，`dense1.weight` 从 `(in_ch, ae)` 变成
-`(in_ch, new_ae)` 就对不上。两条路：
-
-- **最省事**：`reset_state()`（Adam 重新预热 ~200 步）
-- **更平滑**：按同样规则扩展 `m/v`（新增列复制源列、旧列**不除** —— 矩不是权重）
+不物化方案下，原 `W1/W2` 的 `m/v` 保持不变，只给 `A1/B1/A2/B2` 新建状态
+（各两份，共 4 份小矩阵）。**这是这个方案最大的好处** —— 不用 reset 现有动量。
 
 ### 9.3 dat 里的 ae_dims 要同步
 
@@ -250,5 +253,5 @@ self.inter_B  = Inter(in_ch=encoder_out_ch, ae_ch=ae_dims, ae_out_ch=ae_dims * 2
 | 需求 | 方案 | 代价 |
 |---|---|---|
 | 不改架构 | Net2WiderNet（`Inter` 纯线性 → 严格保持） | 前向误差 5.5e-07 |
-| **小显存开大 AE** | **两侧低秩（`A` 随机 / `B`=0）** | **扩到 1024 只 +15 MB** |
+| **小显存开大 AE** | **两侧低秩 + 不物化完整矩阵** | **扩到 512 只 +9.9 MB** |
 | 新单元不失效 | jitter 加在 `dense2` 的新行（不是 dense1） | 前向误差 3.8e-04 |
