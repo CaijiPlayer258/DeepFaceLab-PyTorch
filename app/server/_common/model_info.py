@@ -102,7 +102,7 @@ _LOSS_PART_KEYS = ("dssim", "mse", "em", "mask", "edge", "vgg", "id", "style",
 _LOSS_PART_BASE = 3      # 前 3 列是 src_loss / dst_loss / gan_loss
 
 
-def _spark(loss_history, n=2500):
+def _spark(loss_history, n=800):
     """取最后 n 次迭代，拆成 src / dst / gan 三条主曲线 + 各损失分量。
 
     gan 是 GAN 判别器的 BCE loss（0.693 = 在瞎猜）。GAN 关着时恒 0，
@@ -111,6 +111,15 @@ def _spark(loss_history, n=2500):
     parts 是逐项损失（dssim / mse / em / mask / edge / vgg / id / style），
     只有新版本的 dat 才有这些列；老 dat 每行只有 3 列，parts 全为空数组，
     前端据此不画分量图。
+
+    ★ n 从 2500 降到 800。
+
+    前端那块画布只有 600 像素宽 —— 2500 个点在每个像素上堆 4 个，画不出
+    任何额外细节，只是让浏览器多画 3 倍顶点。实测训练页那个标签页会占掉
+    91.5% 的 GPU 3D 引擎（关掉就回到 8.2%），训练步时 269 → 572 ms。
+
+    2500 → 800 之后单次传输的 JSON 也小 68%，配合前端的抽稀一起用。
+    老调用方如果显式传 n 不受影响。
     """
     tail = loss_history[-n:] if len(loss_history) > n else loss_history
     src, dst, gan = [], [], []
