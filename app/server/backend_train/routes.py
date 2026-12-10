@@ -320,12 +320,22 @@ def train_preview(wait: float = 0.0):
                         media_type="application/json",
                         headers={"Cache-Control": "no-store"})
 
-    deadline = time.time() + max(0.0, min(float(wait or 0.0), 25.0))
+    _wait_s = max(0.0, min(float(wait or 0.0), 25.0))
+    deadline = time.time() + _wait_s
     requested = False
     raw = None
 
+    # ★ 只有调用方明确要「新图」（wait > 0）时才去 POST /request-preview。
+    #
+    # 以前是无条件 POST：哪怕只是带 wait=0 来读缓存，也会让训练进程多做一次
+    # 完整前向（send_preview → onGetPreview → encoder+inter+双解码器），
+    # 416/bs2 实测让那一步多花 98 ms，256/ae320 多花 161 ms。
+    # 而前端进训练页会自动拉一次、失败还每 6 秒重试最多 15 次 ——
+    # 每次重试都在白跑一次前向。
+    _want_new = _wait_s > 0.0
+
     while True:
-        if not requested:
+        if not requested and _want_new:
             try:
                 # ★ 必须 POST + 密码：引擎侧 train_control.py 的 /request-preview
                 #   只写在 do_POST 里，GET 走的是「unknown path」404。
