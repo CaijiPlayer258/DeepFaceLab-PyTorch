@@ -891,8 +891,8 @@
     "名字": "Name",
     "模型目录名，建完就固定": "Model folder name — fixed once created",
     "架构": "Architecture",
-    "DF：双解码器　LIAE：双 inter。Lite 版换掉 5×5 稠密卷积":
-      "DF: two decoders　LIAE: two inters. Lite swaps the 5×5 dense convs",
+    "DF：双解码器　LIAE：双 inter":
+      "DF: two decoders　LIAE: two inters",
     "子分支": "Sub-branch",
     "u = 像素归一化　d = 可学习上采样　t = 编码器多一次下采样":
       "u = pixel norm　d = learnable upsample　t = one more encoder downsample",

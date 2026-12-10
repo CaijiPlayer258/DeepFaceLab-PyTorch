@@ -31,9 +31,15 @@ POST /api/models/create
 {
   "name": "OMG2",
   "spec": {
-    "archi_display": "DF",        // DF / LIAE / DF Lite / LIAE Lite
+    "archi_display": "DF",        // DF / LIAE（Lite 与 AMP 前端已隐藏）
     "subarchi": "-udt",           // -u / -ud / -ut / -udt / -d / -dt / -t
-    "kernel_label": "dw5",        // 算子（Lite 架构才有意义）
+    // kernel_label 现在**不用传**（省略或空串都行）。
+    // DF / LIAE 用的是 iperov 原版 5x5 稠密卷积，本来就没有可选项；
+    // 后端 routes.py 的 `or spec.default_kernel_label()` 会落到默认算子。
+    // 只有 Lite 架构才需要它（把 archi 串第三段写成 -l / -l3 / -l5 等），
+    // 而 Lite 已随 HIDDEN_ARCHI 从前端隐藏。
+    // 恢复 Lite 时必须把「算子」行和 kernel_label 一起加回来：
+    //   kernel_mod_for(空串) 会回退成 l，只恢复架构会静默拿到 dw5。
     "face_type": "wf",            // h / mf / f / wf / head
     "resolution": 640,
     "ae_dims": 512, "e_dims": 128, "d_dims": 128, "d_mask_dims": 32

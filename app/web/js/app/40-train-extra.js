@@ -46,7 +46,10 @@
   }
 
   var SPEC_FALLBACK = {
-    archi: [{ name: "DF" }, { name: "LIAE" }, { name: "AMP" }],
+    /* 和 HIDDEN_ARCHI 保持一致：fallback 窗口（70~200ms，或 /api/model_spec 失败
+       时永久）里也不能出现被隐藏的架构 —— 用户在这段时间选到它的话，后端数据
+       回来重画后下拉会变空白，提交时 archi_display 是空串，静默建成 df-ud。 */
+    archi: [{ name: "DF" }, { name: "LIAE" }],
     subarchi: [{ v: "-u" }, { v: "-ud" }, { v: "-ut" }, { v: "-udt" },
                { v: "-d" }, { v: "-dt" }, { v: "-t" }],
     kernel: [{ label: "dw5" }],
@@ -55,8 +58,8 @@
                  { v: "mf", label: "中全脸" }, { v: "f", label: "全脸" },
                  { v: "wf", label: "整头（含额头和下巴，推荐）" },
                  { v: "head", label: "头肩（要脖子和肩膀）" }],
-    dims: { ae_dims: 256, e_dims: 64, d_dims: 128, d_mask_dims: 42 },
-    dims_liae: { ae_dims: 352, e_dims: 102, d_dims: 102, d_mask_dims: 32 },
+    dims: { ae_dims: 256, e_dims: 64, d_dims: 128, d_mask_dims: 40 },
+    dims_liae: { ae_dims: 352, e_dims: 104, d_dims: 104, d_mask_dims: 32 },
     limits: { resolution: [64, 640], ae_dims: [64, 1024],
               e_dims: [16, 256], d_dims: [16, 256], d_mask_dims: [8, 128] },
     recommend: { resolution: 256, batch_size: 4, need_gb: "-", preset: "fast" },
@@ -108,7 +111,7 @@
       '<div class="cardhd"><b>新建模型 · 结构</b>' +
       '<span class="hint">定完结构，点下面的「创建模型」就会开始训练</span></div>' +
       row("名字", "模型目录名，建完就固定", '<input class="inp" id="nmName" placeholder="例如 我的第一个模型" autocomplete="off">') +
-      row("架构", "DF：双解码器　LIAE：双 inter。Lite 版换掉 5×5 稠密卷积",
+      row("架构", "DF：双解码器　LIAE：双 inter",
           /* 默认 DF（不是 DF Lite —— 那项已被 HIDDEN_ARCHI 隐藏，选它下拉会是空白） */
         '<select class="mgsel" id="nmArchi">' + opt(S.archi, "name", "name", "DF") + "</select>") +
       row("子分支", "u = 像素归一化　d = 可学习上采样　t = 编码器多一次下采样",
@@ -151,7 +154,11 @@
   function nmSyncArchi() {
     var S = NEW.spec;
     if (!S) return;
-    var name = $("nmArchi").value;
+    /* 面板可能已经不在 DOM 里（切走页签）：直接取 .value 会抛 TypeError，
+       被外层 .catch 吞成「读模型规格失败」，看起来像后端挂了。 */
+    var selA = $("nmArchi");
+    if (!selA) return;
+    var name = selA.value;
     var a = S.archi.filter(function (x) { return x.name === name; })[0] || {};
     var wrap = $("nmKernelWrap");
     if (wrap) wrap.style.display = a.lite ? "" : "none";
@@ -254,15 +261,25 @@
       ["nmName", "nmArchi", "nmSub", "nmKernel"].forEach(function (k) {
         if ($(k) && keep[k] !== undefined) $(k).value = keep[k];
       });
-      var custom = !(untouched.nmRes && untouched.nmAe && untouched.nmE &&
-                     untouched.nmD && untouched.nmMask);
-      if (custom) {
-        ["nmRes", "nmAe", "nmE", "nmD", "nmMask"].forEach(function (k) {
-          if ($(k) && keep[k] !== undefined && !untouched[k]) $(k).value = keep[k];
-        });
-      } else {
-        nmSyncArchi();      /* 一个都没动过 → 按当前架构的默认维度重设 */
+      /* 恢复前校验选项存在性：fallback 窗口里可能选到新选项里没有的值
+         （比如刚被 HIDDEN_ARCHI 收掉的 AMP / DF Lite）。把不存在的值赋给
+         select 会让 value 变成空串、下拉显示空白，提交时 archi_display 为空,
+         后端走 preset 默认，静默建成 df-ud（不是面板显示的 -udt）。 */
+      var selR = $("nmArchi");
+      if (selR) {
+        var hit = false;
+        for (var oi = 0; oi < selR.options.length; oi++) {
+          if (selR.options[oi].value === selR.value) { hit = true; break; }
+        }
+        if (!hit) selR.value = "DF";
       }
+      /* 先 nmSyncArchi() 再按 untouched 覆盖。以前 custom 分支直接跳过它，
+         于是「fallback 窗口里选 LIAE、又动过分辨率」这条路上维度会停在 DF
+         那一套（256/64/128/40），而 LIAE 应该是 352/104/104/32。 */
+      nmSyncArchi();
+      ["nmRes", "nmAe", "nmE", "nmD", "nmMask"].forEach(function (k) {
+        if ($(k) && keep[k] !== undefined && !untouched[k]) $(k).value = keep[k];
+      });
       nmNote();
     }).catch(function () {
       if ($("nmErr")) $("nmErr").textContent = "读模型规格失败（后端没起？用的是默认值）";
