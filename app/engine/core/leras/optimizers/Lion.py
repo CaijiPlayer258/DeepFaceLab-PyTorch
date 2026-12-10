@@ -282,12 +282,28 @@ class Lion(nn.OptimizerBase):
         if rest and rest[0].numel() > 1:
             self._loss_hist = [float(v) for v in rest[0].detach().cpu().tolist()]
 
-    def zero_grad(self):
+    def zero_grad(self, set_to_none=True):
+        """清零梯度。
+
+        set_to_none=True（默认）：直接把 .grad 置 None，**不写显存**。
+        Adam/AdaBelief 的 m/v 是独立张量，不依赖 grad 是否为空；下游
+        _grads_all_finite 用 _foreach_norm 时也已过滤 None。所以这一步纯省
+        「一次全参数大小的显存写」。
+
+        口径：50M 参数的模型，zero_() 每步要写约 200 MB；set_to_none 是 0。
+        （LESSO 的 train_step docstring 里那句「使用 set_to_none=True 的
+         zero_grad 提高效率」就是这个意思。）
+
+        set_to_none=False 保留旧行为，需要读 p.grad 的调试路径可以显式传。
+        """
         for p in self.params:
             if p.grad is None:
                 continue
-            p.grad.detach_()
-            p.grad.zero_()
+            if set_to_none:
+                p.grad = None
+            else:
+                p.grad.detach_()
+                p.grad.zero_()
 
     def step(self):
         if len(self.params) == 0:
