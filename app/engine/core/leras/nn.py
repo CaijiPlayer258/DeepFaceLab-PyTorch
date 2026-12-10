@@ -273,8 +273,20 @@ class nn:
 
     @staticmethod
     def flatten(x):
-        #原版 原版：通道优先展平（NCHW reshape），与 ops 版本一致
-        return x.view(x.size(0), -1)
+        """通道优先展平（CHW 序），与 ops.flatten 一致。
+
+        ★ 必须用 reshape 而不是 view。
+
+        channels_last 的 [B,C,H,W] 步长是 (C*H*W, 1, W*C, C)，H/W/C 各自连续，
+        但 C 维跨在两个 H*W 之间 —— view(B, -1) 会直接抛
+        'view size is not compatible with input tensor size and stride'。
+        reshape 在不能 view 时会自动拷一份，代价是 0.9MB/步，换来的是不会炸。
+
+        注意：运行时真正被调用的是 core.leras.ops.flatten（nn 在初始化时会把
+        ops 的函数挂上来覆盖同名方法），那个版本本来就用的 reshape。
+        这里保留一份正确的实现，避免哪天加载顺序变化时踩雷。
+        """
+        return x.reshape(x.size(0), -1)
 
     @staticmethod
     def pixel_norm(x, epsilon=1e-6, axes=-1):
