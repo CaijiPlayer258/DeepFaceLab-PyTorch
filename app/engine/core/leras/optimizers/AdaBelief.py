@@ -384,7 +384,17 @@ class AdaBelief(nn.OptimizerBase):
 
                 p.add_(step_delta)
                 self.ms[i] = m_t.to(self._state_dtype)
-                self.vs[i] = v_t.to(self._state_dtype)
+                # v **恒 fp32**，不跟 _state_dtype 走。
+                #
+                # 以前这里写的是 v_t.to(self._state_dtype)，而 state_bf16 打开时
+                # 那就是 bf16 —— 和本文件 :150-151 的注释（「二阶矩固定 fp32，
+                # bf16 的 v 精度只有 8 位尾数，sqrt(v) 在梯度很小时会抖，
+                # step = m/sqrt(v) 直接放大，实测能把 640/ae512 几迭代打成 NaN」）
+                # 直接矛盾，也和 Model_pytorch.py:1192 的说明矛盾 ——
+                # 那里写着「Adam.py 现在把 v 硬编码成 fp32，所以 state_bf16 只影响
+                # 一阶矩 m」，启动日志也打「v 仍为 FP32」。
+                # Adam 修了，AdaBelief 漏了；而 ada 是默认优化器，等于日志在说谎。
+                self.vs[i] = v_t
 
 
 nn.AdaBelief = AdaBelief

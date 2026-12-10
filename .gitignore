@@ -118,3 +118,6 @@ app/docs/notes/inter_study/cand*/
 _server_output.log
 _server_output.log.*
 _electron_backend.log
+
+# 扩散换头研究：本地实验（数据集 / 权重 / 训练产物），不进仓库
+/research/

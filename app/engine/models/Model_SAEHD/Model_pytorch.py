@@ -724,7 +724,25 @@ class SAEHDModel(ModelBase):
     def _np_to_torch(self, x):
         if isinstance(x, torch.Tensor):
             return x
-        t = torch.from_numpy(x).float().to(self.device)
+        t = torch.from_numpy(x).float()
+        # ★ 显式 pin + non_blocking，别让 .to() 内部临时建 staging buffer。
+        #
+        # 一次训练步要搬 8 个张量（warped/target/mask src+dst）。512² batch 8 大约
+        # 8 × 8 × 3 × 512 × 512 × 4 ≈ 200 MB/步 —— PCIe 3.0 下同步拷贝约 18 ms，
+        # 相对 100~150 ms 的步耗时是两位数百分比。
+        #
+        # 非 pinned 的 CPU 张量直接 .to(cuda) 时，PyTorch 内部本来就会先拷进一个
+        # 临时 pinned staging buffer 再发 H2D —— 所以这里 pin_memory() 不是
+        # 「多一次拷贝」，只是把那次拷贝提到前面来、并让 non_blocking 真正生效。
+        # 关掉：DFL_ASYNC_H2D=0。
+        if (self.device.type == 'cuda'
+                and self.options.get('async_h2d', True)):
+            try:
+                t = t.pin_memory().to(self.device, non_blocking=True)
+            except Exception:
+                t = t.to(self.device)      # pinned 内存分配失败（少见）就退回同步
+        else:
+            t = t.to(self.device)
         # 模型用 channels_last 时输入也必须跟着，否则第一层卷积要现场转一次布局，
         # 反而比不用 NHWC 更慢。只对 4D (N,C,H,W) 生效。
         if (bool(self.options.get("channels_last", False)) and t.dim() == 4
