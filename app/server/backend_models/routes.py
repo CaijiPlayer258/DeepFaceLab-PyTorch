@@ -23,6 +23,44 @@ router = APIRouter()
 
 
 
+# ---- 训练精度名规范化 ----
+#
+# 四档字符串（fp32 / bf16 / fp16 / fp8），和 engine/core/precision.py 的 PRECISIONS 一致。
+# 这里**不 import 那个模块**：app/server 是独立进程，拉进 engine 会连带 torch，
+# 而创建模型不需要那么重的东西。
+#
+# ★ 补这个函数的原因：model_create() 里 `_precision` 一直调它，但这个函数从来
+#   没被定义过（commit d201e3f 的说明写着「新增 _norm_precision()」，diff 里却只有
+#   调用点）。结果**任何合法的创建模型请求都 100% 500**，报 NameError。
+_PRECISIONS = ("fp32", "bf16", "fp16", "fp8")
+_PRECISION_ALIASES = {
+    "float32": "fp32", "32": "fp32", "none": "fp32",
+    "bfloat16": "bf16",
+    "float16": "fp16", "half": "fp16", "16": "fp16",
+    "float8": "fp8", "8": "fp8",
+}
+
+
+def _norm_precision(p, use_bf16=True):
+    """把前端传来的精度名收敛成 fp32 / bf16 / fp16 / fp8。
+
+    三种输入都要认：
+      · 新客户端传 precision="bf16"/"fp16"/"fp8"/"fp32"，也认 float16、half 这类别名；
+      · **老客户端只传 use_bf16 布尔、没有 precision** —— 按旧语义迁移
+        （True → bf16，False → fp32）。这条是向后兼容的关键：
+        迁移前只有布尔，不能让老前端传空就落到 fp32；
+      · 未知值 —— 退回 use_bf16 决定的默认，**不报错**。
+        创建模型不该因为一个拼错的精度名直接 400，用户会以为整个表单坏了。
+    """
+    _fallback = "bf16" if use_bf16 else "fp32"
+    s = str(p or "").strip().lower()
+    if not s:
+        return _fallback
+    if s in _PRECISIONS:
+        return s
+    return _PRECISION_ALIASES.get(s, _fallback)
+
+
 _OPT_CACHE_VER = 1
 
 
