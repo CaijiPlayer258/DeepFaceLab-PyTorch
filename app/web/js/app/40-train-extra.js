@@ -109,10 +109,12 @@
         '<select class="mgsel" id="nmArchi">' + opt(S.archi, "name", "name", "DF") + "</select>") +
       row("子分支", "u = 像素归一化　d = 可学习上采样　t = 编码器多一次下采样",
           '<select class="mgsel" id="nmSub">' + opt(S.subarchi, "v", "v", "-udt") + "</select>") +
-      '<div id="nmKernelWrap">' +
-      row("算子", "Lite 架构的卷积实现；dw5 最快且保住 5×5 感受野",
-          '<select class="mgsel" id="nmKernel">' + opt(S.kernel, "label", "label", S.default_kernel) + "</select>") +
-      "</div>" +
+      /* 算子行暂时下线。它只对 Lite 架构有意义（nmSyncArchi 按 a.lite 决定显不显示），
+         而 Lite 已经随 HIDDEN_ARCHI 一起隐藏了 —— 留着就是一行永远 display:none 的死 DOM。
+         DF / LIAE 用的就是 iperov 原版 5×5 稠密卷积，本来也没有可选项。
+         提交时不带 kernel_label（空串），后端 routes.py:642 的
+         `or spec.default_kernel_label()` 会自己落到默认算子。
+         要恢复：把这块加回去，同时清空 HIDDEN_ARCHI。 */
       row("分辨率", "对齐后的人脸边长，越大越吃显存",
           num("nmRes", S.recommend.resolution, S.limits.resolution[0], S.limits.resolution[1], 32)) +
       row("编码器宽度", "ae_dims：瓶颈层宽度，决定“能装下多少长相”",
