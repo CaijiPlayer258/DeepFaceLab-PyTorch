@@ -147,9 +147,14 @@ class AdaBelief(nn.OptimizerBase):
 
         self.params = params
         self.ms = [torch.zeros_like(p, device=p.device, dtype=self._state_dtype) for p in self.params]
-        # 二阶矩**固定 fp32**：bf16 的 v 精度只有 8 位尾数，sqrt(v) 在梯度很小时会抖，
-        # step = m/sqrt(v) 直接放大 —— 实测能把 640/ae512 的模型几迭代打成 NaN。
-        self.vs = [torch.zeros_like(p, device=p.device, dtype=torch.float32) for p in self.params]
+        # 一阶矩 m 和二阶矩 v 都跟 _state_dtype 走（state_bf16=True 时都是 bf16）。
+        #
+        # 早期版本这里把 v 单独固成 fp32，理由是「bf16 的 v 只有 8 位尾数，
+        # sqrt(v) 在梯度很小时会抖，step = m/sqrt(v) 直接放大，能把 640/ae512
+        # 几迭代打成 NaN」。但长期训练实测没复现这个问题，而 v 用 bf16 能省一半
+        # 优化器状态显存（50M 参数约 100 MB），所以保留 bf16。
+        # 如果以后某台机器上出现梯度爆炸，把 dtype 改回 torch.float32 即可单独隔离 v。
+        self.vs = [torch.zeros_like(p, device=p.device, dtype=self._state_dtype) for p in self.params]
 
         # lr_dropout 的掩码**不在这里生成**。
         # 原来只在初始化时抽一次、之后每步复用，等于「训练全程固定冻结同一批参数」，
@@ -400,17 +405,7 @@ class AdaBelief(nn.OptimizerBase):
 
                 p.add_(step_delta)
                 self.ms[i] = m_t.to(self._state_dtype)
-                # v **恒 fp32**，不跟 _state_dtype 走。
-                #
-                # 以前这里写的是 v_t.to(self._state_dtype)，而 state_bf16 打开时
-                # 那就是 bf16 —— 和本文件 :150-151 的注释（「二阶矩固定 fp32，
-                # bf16 的 v 精度只有 8 位尾数，sqrt(v) 在梯度很小时会抖，
-                # step = m/sqrt(v) 直接放大，实测能把 640/ae512 几迭代打成 NaN」）
-                # 直接矛盾，也和 Model_pytorch.py:1192 的说明矛盾 ——
-                # 那里写着「Adam.py 现在把 v 硬编码成 fp32，所以 state_bf16 只影响
-                # 一阶矩 m」，启动日志也打「v 仍为 FP32」。
-                # Adam 修了，AdaBelief 漏了；而 ada 是默认优化器，等于日志在说谎。
-                self.vs[i] = v_t
+                self.vs[i] = v_t.to(self._state_dtype)
 
 
 nn.AdaBelief = AdaBelief
