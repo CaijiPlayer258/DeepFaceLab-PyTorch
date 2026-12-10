@@ -28,9 +28,21 @@
 
   /* 面板要"立刻出现"：不能等 /api/model_spec（那里面有 nvidia-smi，约 70-200ms）。
      先用这份静态兜底画出来，后端数据到了再替换数值。 */
+  /* ★ DF Lite / LIAE Lite 暂时从前端隐藏。
+     它们和 DF / LIAE 的架构完全一样，只是把 5×5 稠密卷积换成轻量算子（dw5），
+     目前没有工程价值，仍需打磨 —— 与其摆在新建模型里让人误选，不如先收起来。
+     
+     只在**前端**过滤：后端 /api/model_spec 照旧返回（core/archi_names.py 是源头，
+     老模型的 dat 里 archi 是 lite 的还要能正常加载）。
+     要恢复：把 HIDDEN_ARCHI 清空成 [] 就行，别忘了一起改下面的 SPEC_FALLBACK。 */
+  var HIDDEN_ARCHI = ["DF Lite", "LIAE Lite"];
+  function nmVisibleArchi(list) {
+    if (!list || !list.length) return list;
+    return list.filter(function (x) { return HIDDEN_ARCHI.indexOf(x && x.name) < 0; });
+  }
+
   var SPEC_FALLBACK = {
-    archi: [{ name: "DF" }, { name: "LIAE" }, { name: "AMP" },
-            { name: "DF Lite" }, { name: "LIAE Lite" }],
+    archi: [{ name: "DF" }, { name: "LIAE" }, { name: "AMP" }],
     subarchi: [{ v: "-u" }, { v: "-ud" }, { v: "-ut" }, { v: "-udt" },
                { v: "-d" }, { v: "-dt" }, { v: "-t" }],
     kernel: [{ label: "dw5" }],
@@ -93,7 +105,8 @@
       '<span class="hint">定完结构，点下面的「创建模型」就会开始训练</span></div>' +
       row("名字", "模型目录名，建完就固定", '<input class="inp" id="nmName" placeholder="例如 我的第一个模型" autocomplete="off">') +
       row("架构", "DF：双解码器　LIAE：双 inter。Lite 版换掉 5×5 稠密卷积",
-          '<select class="mgsel" id="nmArchi">' + opt(S.archi, "name", "name", "DF Lite") + "</select>") +
+          /* 默认 DF（不是 DF Lite —— 那项已被 HIDDEN_ARCHI 隐藏，选它下拉会是空白） */
+        '<select class="mgsel" id="nmArchi">' + opt(S.archi, "name", "name", "DF") + "</select>") +
       row("子分支", "u = 像素归一化　d = 可学习上采样　t = 编码器多一次下采样",
           '<select class="mgsel" id="nmSub">' + opt(S.subarchi, "v", "v", "-udt") + "</select>") +
       '<div id="nmKernelWrap">' +
@@ -214,6 +227,7 @@
     if (NEW.fetched) return;
     NEW.fetched = true;
     fetch("/api/model_spec").then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.archi) d.archi = nmVisibleArchi(d.archi);   /* 见 HIDDEN_ARCHI */
       NEW.spec = d;
       if (!NEW.on) return;
       /* 重画会重建 DOM，把用户已经填/选的东西先存下来，画完再放回去 */
