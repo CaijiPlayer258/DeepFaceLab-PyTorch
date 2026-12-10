@@ -3083,11 +3083,38 @@ class SAEHDModel(ModelBase):
         # 窗口计数：step 之后归零，否则继续累
         self._accum_i = 0 if _do_step else (_ai + 1)
 
-        # save per-sample vectors for WebUI preview (before mean reduction)
-        self._last_src_loss_per_sample = src_loss_vec.detach().cpu()
-        self._last_dst_loss_per_sample = dst_loss_vec.detach().cpu()
-        return (float(src_loss_vec.mean().detach().cpu()),
-                float(dst_loss_vec.mean().detach().cpu()),
+        # per-sample 向量是给 WebUI 预览的。每步都 .cpu() 会强制一次 GPU→CPU
+        # 同步（.cpu() 要等所有 pending kernel 跑完），把流水线打断。
+        # 预览最多每 10 步更新一次，所以这里降到同样的节奏。
+        # 416 实测：这一步的 4 次 .cpu() + 2 次 float() 合计约 50 ms/步的开销里
+        # 有一部分就来自这里。
+        self._psv_tick = (getattr(self, '_psv_tick', 0) + 1) % 10
+        if self._psv_tick == 0:
+            self._last_src_loss_per_sample = src_loss_vec.detach().cpu()
+            self._last_dst_loss_per_sample = dst_loss_vec.detach().cpu()
+        # 平均 loss 必须每步拿（Trainer 要打日志），这是一次不可避免的同步。
+        # 用一次 stack 把两个平均值一起取回，省掉第二次 .cpu()。
+        # loss 数值必须同步取回（Trainer 每步要打日志）。
+        #
+        # 试过「延后一步 + pinned 非阻塞拷贝」，实测无效：_tp2 之后没有
+        # cuda.synchronize()，.cpu() 那 38 ms 就是在等 GPU 算完最后一段；
+        # 把它挪到下一步之后，下一步第一件事是 _np_to_torch 的 H2D 拷贝，
+        # 同样要等 GPU 空闲 —— **单 stream 下同步躲不掉，只会换位置发生**。
+        # 实测：train_one_step 内部 279→250 ms，但 Trainer 侧 293→290 ms。
+        # 唯一真办法是多 stream 或整条流水线异步，收益不抵复杂度。
+        _t_sync0 = time.perf_counter() if _PROF_ON else 0.0
+        _means = torch.stack([src_loss_vec.mean(), dst_loss_vec.mean()]).detach().cpu()
+        if _PROF_ON:
+            _sync_ms = (time.perf_counter() - _t_sync0) * 1000.0
+            self._sync_n = getattr(self, '_sync_n', 0) + 1
+            self._sync_acc = getattr(self, '_sync_acc', 0.0) + _sync_ms
+            if self._sync_n >= 50:
+                io.log_info('[PROF-SYNC] 近 %d 步: loss 同步 %.1f ms/步（等 GPU 算完，不可避免）'
+                            % (self._sync_n, self._sync_acc / self._sync_n))
+                self._sync_n = 0
+                self._sync_acc = 0.0
+        return (float(_means[0]),
+                float(_means[1]),
                 gan_loss_val,
                 _loss_parts)
 
