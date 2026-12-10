@@ -2966,9 +2966,44 @@ class SAEHDModel(ModelBase):
             self._prec.name = 'D_gan'
             if self._prec.scale_backward(D_gan_loss):
                 if _do_step:
+                    # ★ 直接测：判别器到底有没有梯度、step 有没有真的改权重。
+                    #
+                    # 之前一直在争论「梯度是不是抵消了」，但没有任何一行实测数据。
+                    # 这里在 step 前后各抓一次，把结论钉死：
+                    #   |g|      = 0        -> 梯度真的没传过来（图断了）
+                    #   |g|      > 0 且 dW>0 -> 更新生效，是学习太慢
+                    #   |g|      > 0 且 dW=0 -> 优化器没动（lr=0 / step 被跳过）
+                    _dbg = (self.get_iter() % 50 == 0)
+                    _g_norm = -1.0
+                    _g_cnt = 0
+                    _w_before = None
+                    if _dbg:
+                        try:
+                            _ws = list(self.D_src.get_weights())
+                            _gs = [getattr(p, 'grad', None) for p in _ws]
+                            _nv = [g for g in _gs if g is not None]
+                            _g_cnt = len(_nv)
+                            _g_norm = float(torch.sqrt(sum(g.detach().pow(2).sum() for g in _nv))) if _nv else -1.0
+                            _w_before = [p.detach().clone() for p in _ws]
+                        except Exception:                      # noqa: BLE001
+                            _w_before = None
                     if not self._prec.step(self.D_src_dst_opt, params=self._d_src_dst_params()):
                         self._maybe_degrade()
                     self._prec.update()
+                    if _dbg and _w_before is not None:
+                        try:
+                            _ws = list(self.D_src.get_weights())
+                            _dw = 0.0
+                            for _p, _b in zip(_ws, _w_before):
+                                if _p.shape == _b.shape:
+                                    _dw = max(_dw, float((_p.detach() - _b).abs().max()))
+                            _lr_d = float(getattr(self.D_src_dst_opt, 'lr_cur',
+                                                 getattr(self.D_src_dst_opt, 'lr', -1.0)) or -1.0)
+                            io.log_info('[GAN-D] it=%d |g|=%.4e 有梯度=%d/%d maxdW=%.4e lr=%.2e'
+                                        % (self.get_iter(), _g_norm, _g_cnt,
+                                           len(_w_before), _dw, _lr_d))
+                        except Exception:                      # noqa: BLE001
+                            pass
 
         # 窗口计数：step 之后归零，否则继续累
         self._accum_i = 0 if _do_step else (_ai + 1)
