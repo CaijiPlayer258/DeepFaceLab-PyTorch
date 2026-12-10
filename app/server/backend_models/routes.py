@@ -741,15 +741,9 @@ def model_create(body: dict):
         # 以前只有一个 use_bf16 布尔：填 bf16 就开、fp32 就关，fp16/fp8 根本没路。
         # 现在传 precision；老客户端只传 use_bf16 时按旧语义迁移。
         # use_bf16 也要写进 dat：archi 构建那边还在读它，派生关系是 precision == "bf16"。
-        "_precision": _norm_precision(body.get("precision"), body.get("use_bf16", True)),
         # 梯度检查点：省激活显存（权重/梯度/优化器状态它省不了）
         "gradient_checkpointing": bool(body.get("gradient_checkpointing", False)),
     }
-        # 精度派生：use_bf16 是 archi 构建那边还在读的老键，统一从这里回填，
-    # 免得两条路径对 precision 的理解不一致。
-    options["precision"] = options.pop("_precision")
-    options["use_bf16"] = (options["precision"] == "bf16")
-
     # ★ 协议核心：body.options 里是训练参数（批次大小 / 预训练 / 优化器 / 学习率 …），
     #   按默认值的类型收敛后一次性合并。前端不需要再发第二个 config 请求。
     _opts_in = body.get("options")
@@ -758,6 +752,20 @@ def model_create(body: dict):
         if _bad:
             raise HTTPException(400, "这些参数类型不对: " + ", ".join(_bad))
         options.update(_clean)
+
+    # ★ 精度派生必须放在 options 合并**之后**。
+    #
+    # 以前放在合并之前，于是 body.options 里带 precision 时（比如 fp16），
+    # 派生算的还是默认的 bf16 —— dat 里出现 precision='fp16' 但 use_bf16=True
+    # 这种自相矛盾的组合。引擎以 precision 为准所以没炸，但以后谁按 use_bf16
+    # 判断都会踩。
+    #
+    # use_bf16 是 archi 构建那边还在读的老键，派生关系固定为 precision == "bf16"。
+    options["precision"] = _norm_precision(
+        options.get("precision") or body.get("precision"),
+        options.get("use_bf16", body.get("use_bf16", True)))
+    options["use_bf16"] = (options["precision"] == "bf16")
+
     for k in ("src", "dst"):
         v = str(body.get(k) or "").strip()
         if v:

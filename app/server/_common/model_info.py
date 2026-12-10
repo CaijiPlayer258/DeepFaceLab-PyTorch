@@ -544,8 +544,13 @@ def _spec_tables():
             "kernel": [{"label": lab, "mod": mod, "desc": d} for lab, mod, d in spec.KERNEL_CHOICES],
             "default_kernel": spec.default_kernel_label(),
             "face_types": _FACE_TYPES,
-            "dims": {"ae_dims": 256, "e_dims": 64, "d_dims": 128, "d_mask_dims": 42},
-            "dims_liae": {"ae_dims": 352, "e_dims": 102, "d_dims": 102, "d_mask_dims": 32},
+            # 默认值必须落在前端的 step 网格上，否则每建一个模型就弹一次
+            # 「部分参数超出范围，已自动调整」—— routes.py 的 _clean_options
+            # 用 step=8 收敛，实测 DF 的 d_mask_dims 42→40、LIAE 的
+            # e_dims/d_dims 102→104。直接把默认值定成收敛后的值，那个提示
+            # 就只在用户真的填了越界数时才出现。
+            "dims": {"ae_dims": 256, "e_dims": 64, "d_dims": 128, "d_mask_dims": 40},
+            "dims_liae": {"ae_dims": 352, "e_dims": 104, "d_dims": 104, "d_mask_dims": 32},
             "limits": {"resolution": [64, 1536], "ae_dims": [64, 1024],
                        "e_dims": [16, 256], "d_dims": [16, 256], "d_mask_dims": [8, 128],
                        "batch_size": [1, 64]},
