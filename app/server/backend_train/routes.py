@@ -122,6 +122,46 @@ def train_start(body: dict):
     if dev_err:
         raise HTTPException(400, dev_err)
 
+    # ── 训练数据前置检查 ──
+    #
+    # 放在起线程之前，理由和上面的设备校验完全一样：非法状态要变成一条
+    # 能读懂的 400，而不是让后台线程报错、前端拿到 {"ok": true}。
+    #
+    # 为什么这条非做不可：4.0 在 data_src / data_dst 没有对齐脸时会抛
+    # ValueError 但**不退出**，继续等 —— 界面就一直停在「加载模型…已等 N 分钟」。
+    # runctl.py 里有一条靠匹配 stdout 文案的兜底，但它要等进程真的起来、
+    # 加载完权重、初始化完 CUDA 才生效（几十秒），而且前端并没有读那个 fatal 字段。
+    # 在这里先摸一遍目录，几百微秒就能给出确定答案。
+    def _probe_dataset(sub):
+        d = (WORKSPACE / "data_src" / "aligned") if sub == "src" else (WORKSPACE / "data_dst" / "aligned")
+        if not d.is_dir():
+            return "目录不存在：" + str(d)
+        pak = d / "faceset.pak"
+        try:
+            if pak.is_file() and pak.stat().st_size > 0:
+                return None          # pak 模式：有打包好的 faceset 就算有数据
+        except Exception:
+            pass
+        try:
+            for _p in d.iterdir():
+                if _p.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                    return None      # 有一张就够，不用扫全目录
+        except Exception as _e:
+            return "目录读不了：" + str(_e)[:80]
+        return "目录里没有图片"
+
+    _bad_ds = []
+    for _sub, _label in (("src", "data_src/aligned"), ("dst", "data_dst/aligned")):
+        _why = _probe_dataset(_sub)
+        if _why:
+            _bad_ds.append(_label + " — " + _why)
+    if _bad_ds:
+        raise HTTPException(400,
+                            "训练数据是空的，没有启动训练：\n"
+                            + "\n".join("  · " + x for x in _bad_ds)
+                            + "\n\n1) 先跑「提取器」把素材对齐（分辨率要和模型一致）"
+                            "\n2) 或者换一个已经有对齐脸的模型（分辨率必须一致，不做自动缩放）")
+
     # 训练要独占显存：先把合成器/预览 worker 常驻的 dfm / XSeg 会话放掉，
     # 否则「没在跑合成，却提示显存不足」或训练峰值被挤爆。
     try:
