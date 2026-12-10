@@ -429,7 +429,8 @@
         /* 不往说明里塞字：那一行本来就有 80 多字，再加前缀会顶到 100 字、
            把行高撑成两行。用一个 ⚠ 图标 + tooltip 表达同样的事。 */
         var cc = row.querySelector(".cc");
-        if (cc && !cc.querySelector(".warnmark")) {
+        /* 也认 .okmark：成功态会换过去，只查 .warnmark 的话重渲染会重复插入一个 ✓ */
+        if (cc && !cc.querySelector(".warnmark, .okmark")) {
           var wm = document.createElement("span");
           wm.className = "warnmark";
           wm.textContent = "⚠";
@@ -467,6 +468,9 @@
               wm.removeAttribute("data-vgg-busy");
               if (ok) {
                 wm.textContent = "✓";
+                /* 换成主题色。class 还挂着 warnmark 的话这个 ✓ 会是 --bad（红），
+                   和「已就位」的语义正好相反。 */
+                wm.className = "okmark";
                 wm.style.cursor = "default";
                 setTip("VGG16 权重已就位，感知损失可以用了\n" + j.path);
                 row.classList.remove("warnrow");
