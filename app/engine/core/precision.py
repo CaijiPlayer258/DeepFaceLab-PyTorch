@@ -122,14 +122,35 @@ def opt_params(opt):
 
 
 def grads_all_finite(params) -> bool:
-    """所有参数的梯度都是有限值（None 的梯度算通过）。"""
+    """所有参数的梯度都是有限值（None 的梯度算通过）。
+
+    ★ 用 torch._foreach_norm 一次搞定，不要逐参数 isfinite。
+
+    逐参数写法是 `for p: bool(torch.isfinite(p.grad).all())` ——
+    50M 参数的模型有几百个参数张量，就是几百次 kernel 启动 + 几百次
+    GPU→CPU 同步，实测能吃掉 18 ms/步（项目自己记录：6.40 → 6.11 it/s）。
+
+    而 _foreach_norm 把所有梯度打包成一次调用，只回一组 0 维范数，
+    再对这几十个 0 维值做一次 isfinite。NaN/Inf 的范数必然非有限，
+    所以判据等价。
+
+    """
+    grads = []
     for p in params:
         g = getattr(p, "grad", None)
-        if g is None:
-            continue
-        if not bool(torch.isfinite(g).all()):
-            return False
-    return True
+        if g is not None:
+            grads.append(g)
+    if not grads:
+        return True
+    try:
+        norms = torch._foreach_norm(grads)
+        return bool(torch.isfinite(torch.stack(norms)).all())
+    except Exception:
+        # 老版本 torch 没有 _foreach_norm，或梯度里有 sparse 张量：退回逐张量
+        for g in grads:
+            if not bool(torch.isfinite(g).all()):
+                return False
+        return True
 
 
 def iter_tensors(module):

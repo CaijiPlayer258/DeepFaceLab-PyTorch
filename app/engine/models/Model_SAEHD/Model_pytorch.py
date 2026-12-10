@@ -27,6 +27,19 @@ import torch.nn.functional as F
 # 分段计时开关：DFL_PROFILE=1 时每 50 步打一行 [PROF]，看数据生成和训练各占多少。
 # 默认关 —— time.perf_counter 虽便宜，但每步两次读取也没必要常年挂着。
 _PROF_ON = os.environ.get('DFL_PROFILE', '0').strip() in ('1', 'true', 'yes')
+
+# torch.profiler 开关：DFL_TORCH_PROF=<起始步>:<步数>，例如 60:4。
+# 采完把最耗时的 kernel 打进日志 —— 定位「哪个算子吃了时间」，比 [PROF] 细两个量级。
+_TPROF_SPEC = os.environ.get('DFL_TORCH_PROF', '').strip()
+_TPROF_FROM = _TPROF_N = 0
+if _TPROF_SPEC and ':' in _TPROF_SPEC:
+    try:
+        _a, _b = _TPROF_SPEC.split(':', 1)
+        _TPROF_FROM = int(_a)
+        _TPROF_N = max(1, int(_b))
+    except Exception:
+        _TPROF_FROM = _TPROF_N = 0
+_TPROF = {'iter': 0, 'prof': None}
 import torch.utils.checkpoint
 from torchvision import models
 
@@ -2628,6 +2641,50 @@ class SAEHDModel(ModelBase):
                 warped_dst, target_dst, target_dstm, target_dstm_em,
             )
 
+        # ---- torch.profiler（DFL_TORCH_PROF=起始步:步数）----
+        if _TPROF_N:
+            _TI = _TPROF['iter'] = _TPROF['iter'] + 1
+            if _TI == _TPROF_FROM:
+                import torch.profiler as _tprof
+                _TPROF['prof'] = _tprof.profile(
+                    activities=[_tprof.ProfilerActivity.CPU, _tprof.ProfilerActivity.CUDA],
+                    record_shapes=False,
+                    profile_memory=False,
+                    with_stack=False,
+                )
+                _TPROF['prof'].__enter__()
+            elif _TI == _TPROF_FROM + _TPROF_N and _TPROF['prof'] is not None:
+                _pr = _TPROF['prof']
+                _TPROF['prof'] = None
+                try:
+                    _pr.__exit__(None, None, None)
+                    _ka = _pr.key_averages()
+                    io.log_info('[TPROF] 最耗时的算子（%d 步合计）:' % _TPROF_N)
+                    # torch 2.7 的 EventList 用 self_device_time_total（微秒）；
+                    # 老版本可能是 self_cuda_time_total，逐个试。
+                    def _dt_of(r):
+                        for _n in ('self_device_time_total', 'self_cuda_time_total',
+                                   'device_time_total', 'cuda_time_total'):
+                            _v = getattr(r, _n, None)
+                            if _v:
+                                return float(_v)
+                        return 0.0
+                    _rows = sorted(_ka, key=_dt_of, reverse=True)
+                    _shown = 0
+                    for _r in _rows:
+                        _dt = _dt_of(_r)
+                        if _dt <= 0 or _shown >= 40:
+                            continue
+                        io.log_info('    %9.2f ms  %-56s x%d'
+                                    % (_dt / 1000.0, str(_r.key)[:56], _r.count))
+                        _shown += 1
+                    if _shown == 0:
+                        # 兜底：整个表打出来（前 60 行），至少能看到 CPU 侧热点
+                        io.log_info(_pr.key_averages().table(
+                            sort_by='cpu_time_total', row_limit=60))
+                except Exception as _e:
+                    io.log_info('[TPROF] dump 失败: %s' % _e)
+
         # ---- GPU 段细分计时（DFL_PROFILE=1）----
         _tp = _PROF_ON
         if _tp:
@@ -2777,8 +2834,20 @@ class SAEHDModel(ModelBase):
             target_src_masked_opt = target_src * target_srcm if self.masked_training else target_src
             pred_src_src_masked_opt = pred_src_src * target_srcm if self.masked_training else pred_src_src
 
-            pred_d1, pred_d2 = self.D_src(pred_src_src_masked_opt)
-            tgt_d1, tgt_d2 = self.D_src(target_src_masked_opt)
+            # ★ 判别器也走 autocast。
+            #
+            # 原来 D 的三次前向全在 2731 那个 autocast 之外，跑的是完整 fp32 ——
+            # 等于放弃 tensor core。416/bs2 实测单次 fwd+bwd：fp32 30.6ms → bf16 16.4ms，
+            # 每步 3 前向 + 3 反向，92ms → 49ms（占整步 20% → 11%）。
+            #
+            # BCEWithLogits 在 autocast 的 fp32 白名单里，会自动升 fp32 求值、梯度也按
+            # fp32 累进 .grad，所以判别器自身的数值安全不受影响；喂进去的特征图落到
+            # bf16（8 位尾数）—— 那些图本来就来自 bf16 的 AE 前向。
+            _amp = torch.cuda.amp.autocast(dtype=self._prec.autocast_dtype,
+                                           enabled=self._prec.autocast_dtype is not None)
+            with _amp:
+                pred_d1, pred_d2 = self.D_src(pred_src_src_masked_opt)
+                tgt_d1, tgt_d2 = self.D_src(target_src_masked_opt)
             # ★ 绝不在这里 clamp。曾经写过 `pred_d1 = torch.clamp(pred_d1, ±20)`，
             # 理由是「BCE 在 |logit|>20 时梯度饱和到 1e-9」。**那是把 loss 值当成了梯度。**
             #
@@ -2823,7 +2892,8 @@ class SAEHDModel(ModelBase):
             # 所以：**D 单独跑一次前向，输入 detach**。图与 G 完全隔离，两条 backward 互不
             # 干扰，也不会二次反向。代价是多一次 D 前向（18M 参数，相对重建可忽略）。
             _d_in = pred_src_src_masked_opt.detach()
-            d1f, d2f = self.D_src(_d_in)
+            with _amp:
+                d1f, d2f = self.D_src(_d_in)
             # 两路都保留梯度：D 必须同时学「真图→1」和「假图→0」。
             #
             # 曾经试过复刻 4.0 的写法（`BCE(d1f.detach(), 0)`，切断假样本那一路），
