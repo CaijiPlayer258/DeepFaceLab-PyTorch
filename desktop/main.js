@@ -8,6 +8,23 @@ const { spawn } = require("child_process");
 const path = require("path");
 const fs = require("fs");
 
+// ★ 关掉 Chromium 的硬件加速。
+//
+// 训练时 Chromium 的 GPU 进程会和 PyTorch 抢同一张显卡 —— 窗口里那些
+// 折线图、渐变、合成层全是在 GPU 上画的。实测（416 / bs2 / GAN 关）：
+//
+//     训练页停在前面        步时 ~320 ms
+//     切到终端 / 窗口最小化  步时 ~267 ms
+//
+// 20% 的差距，而这个界面只是表格 + 一条折线图，软件渲染完全够用。
+// 另外实测过：后端每 2 秒轮询 /api/train/status + /api/models/*/stats
+// 对步时没有任何影响（中位差 +1ms），所以瓶颈确实在渲染这一侧。
+//
+// 想恢复硬件加速：设环境变量 DFL_GPU_RENDER=1
+if (String(process.env.DFL_GPU_RENDER || "") !== "1") {
+  app.disableHardwareAcceleration();
+}
+
 const ROOT = path.resolve(__dirname, "..");
 const PY_CANDIDATES = [
   // 合并后的单环境优先（venv 的 python.exe 在根上，不在 Scripts 里）
