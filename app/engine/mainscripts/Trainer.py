@@ -274,8 +274,22 @@ def trainerThread (s2c, c2s, e,
             def model_backup():
                 if not debug and not is_reached_goal:
                     model.create_backup()
+            # ★ 同一 iter 内预览输出是逐像素相同的（last_sample 不变），
+            #   所以按 iter 缓存整个 payload，重复请求直接复用。
+            #
+            # 生成一次预览 = encoder + inter + 双解码器完整前向一次，
+            # 416/bs2 实测让那一步多花 98 ms，256/ae320 是 161 ms。
+            # 而前端：进训练页自动拉一次、失败每 6 秒重试最多 15 次、
+            # 每点一次「刷新」再来一次 —— 同一 iter 内连点三次就白跑三次。
+            _pv_cache = {'iter': -1, 'payload': None}
+
             def send_preview():
                 if not debug:
+                    _cur_it = model.get_iter()
+                    if _pv_cache['payload'] is not None and _pv_cache['iter'] == _cur_it:
+                        c2s.put(_pv_cache['payload'])
+                        e.set()
+                        return
                     previews = model.get_previews()
                     if not previews:
                         # 首次启动时训练还没跑满一轮，last_sample 可能是空的；
@@ -331,6 +345,12 @@ def trainerThread (s2c, c2s, e,
                     pm = getattr(model, '_preview_masks', None)
                     if pm is not None:
                         payload['mask_data'] = pm
+                    # 只在真的拿到图时才缓存。previews 为空说明训练还没跑满一轮
+                    # （last_sample 还没生成），那种结果不能缓存 —— 否则后续
+                    # 请求会一直命中『空』，界面永远停在『还没有预览图』。
+                    if previews:
+                        _pv_cache['iter'] = _cur_it
+                        _pv_cache['payload'] = payload
                     c2s.put(payload)
                 else:
                     previews = [( 'debug, press update for new', model.debug_one_iter())]
