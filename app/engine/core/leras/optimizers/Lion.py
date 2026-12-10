@@ -282,7 +282,14 @@ class Lion(nn.OptimizerBase):
         if rest and rest[0].numel() > 1:
             self._loss_hist = [float(v) for v in rest[0].detach().cpu().tolist()]
 
-    def zero_grad(self, set_to_none=True):
+    def zero_grad(self, set_to_none=None):
+        """清零梯度。set_to_none 默认读环境变量 DFL_SET_TO_NONE（缺省 1）。
+
+        环境变量只是为了做 A/B 基准测试 —— 正常训练不需要碰它。
+        """
+        if set_to_none is None:
+            import os as _os
+            set_to_none = _os.environ.get('DFL_SET_TO_NONE', '1').strip() not in ('0', 'false', 'no')
         """清零梯度。
 
         set_to_none=True（默认）：直接把 .grad 置 None，**不写显存**。
