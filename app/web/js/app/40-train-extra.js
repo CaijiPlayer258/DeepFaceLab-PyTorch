@@ -35,7 +35,11 @@
      只在**前端**过滤：后端 /api/model_spec 照旧返回（core/archi_names.py 是源头，
      老模型的 dat 里 archi 是 lite 的还要能正常加载）。
      要恢复：把 HIDDEN_ARCHI 清空成 [] 就行，别忘了一起改下面的 SPEC_FALLBACK。 */
-  var HIDDEN_ARCHI = ["DF Lite", "LIAE Lite"];
+  /* AMP 也在名单里：archi_names.py:34 的 ARCHI_BASE_TYPES 只有 (df, liae)，
+     parse_archi_string(amp) / (amp-udt) 都返回 None —— 界面上能选，提交必定
+     400「架构组合不合法：amp-udt」。Lite 隐藏后它成了 1/3 个可见选项，误选概率更高。
+     要真支持得先给 ARCHI_BASE_TYPES 加 amp、再补引擎实现。 */
+  var HIDDEN_ARCHI = ["DF Lite", "LIAE Lite", "AMP"];
   function nmVisibleArchi(list) {
     if (!list || !list.length) return list;
     return list.filter(function (x) { return HIDDEN_ARCHI.indexOf(x && x.name) < 0; });

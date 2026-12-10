@@ -12,6 +12,10 @@ import json
 import time
 from pathlib import Path
 
+# _safe_model_name 在名字非法时抛 400 让用户看到原因 —— 缺这个 import 会变成 500
+# （NameError: name 'HTTPException' is not defined），前端只剩 Internal Server Error。
+from fastapi import HTTPException
+
 from .bootstrap import _NO_WINDOW
 from .paths import ROOT, WORKSPACE, _DFL_ROOT
 
