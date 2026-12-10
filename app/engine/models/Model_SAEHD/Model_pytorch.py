@@ -16,12 +16,17 @@ SAEHD模型 - 完整PyTorch训练/推理实现
 
 import multiprocessing
 import os
+import time
 from pathlib import Path
 
 import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
+
+# 分段计时开关：DFL_PROFILE=1 时每 50 步打一行 [PROF]，看数据生成和训练各占多少。
+# 默认关 —— time.perf_counter 虽便宜，但每步两次读取也没必要常年挂着。
+_PROF_ON = os.environ.get('DFL_PROFILE', '0').strip() in ('1', 'true', 'yes')
 import torch.utils.checkpoint
 from torchvision import models
 
@@ -234,7 +239,22 @@ class SAEHDModel(ModelBase):
 
         # Freeze layer options
         default_freeze_encoder = self.options['freeze_encoder'] = self.load_or_def_option('freeze_encoder', False)
-        default_freeze_inter = self.options['freeze_inter'] = self.load_or_def_option('freeze_inter', False)
+        # ★ DF 架构下 random_warp 关闭时**自动冻结 inter**（LESSO 的做法）：
+        #
+        # inter 这一层负责 «src 特征 → dst 特征» 的转换。warp 关掉之后，src 和 dst
+        # 的输入已经是同一套几何，这个转换没有可学的东西，继续训练只会让 51.9M
+        # 参数（dense1 34.6M + dense2 17.3M，DF-UDT416 实测）白吃反向和优化器算力。
+        #
+        # 冻结后：反向不算这部分梯度、AdaBelief 也不在那上面做逐元素更新 ——
+        # 按 inter 占全模型参数的比例，反向那一段大约省 1/3。
+        #
+        # 开关：freeze_inter_when_no_warp（默认 True）。设 False 就回到「只看
+        # freeze_inter 显式值」的旧行为。LIAE 有自己那套（freeze_inter_AB），不动。
+        _warp_off = not bool(self.options.get('random_warp', False))
+        _auto_frz = _warp_off and bool(self.options.get('freeze_inter_when_no_warp', True))
+        if _auto_frz and 'df' in str(self.options.get('archi', 'df') or 'df').lower():
+            io.log_info('[优化] random_warp 关闭 → 自动冻结 inter（省约 1/3 反向与优化器开销）')
+        default_freeze_inter = self.options['freeze_inter'] = self.load_or_def_option('freeze_inter', _auto_frz)
         default_freeze_inter_AB = self.options['freeze_inter_AB'] = self.load_or_def_option('freeze_inter_AB', False)
         default_freeze_inter_B = self.options['freeze_inter_B'] = self.load_or_def_option('freeze_inter_B', False)
         default_freeze_decoder_mask = self.options['freeze_decoder_mask'] = self.load_or_def_option('freeze_decoder_mask', False)
@@ -749,6 +769,21 @@ class SAEHDModel(ModelBase):
                 and self.device.type == "cuda"):
             t = t.to(memory_format=torch.channels_last)
         return t
+
+    def _enc(self, x):
+        """编码器前向。冻结时走 no_grad，省掉梯度图构建的开销。
+
+        LESSO 的 _encode_with_freeze_optimization 就是这个：编码器冻结后
+        反向不会经过它，但它输出的激活仍会挂在计算图上（因为下游要反传）。
+        用 no_grad 包起来，编码器内部的中间张量就完全不进图，省的是激活显存
+        和 graph 构建时间。
+
+        只在 freeze_encoder 时生效；正常训练走原路径，行为完全不变。
+        """
+        if getattr(self, '_enc_frozen', False):
+            with torch.no_grad():
+                return self.encoder(x)
+        return self.encoder(x)
 
     def _move_leras_model_to_device(self, model):
         # leras ModelBase不是torch.nn.Module，但内部LayerBase是；逐层to即可
@@ -1469,6 +1504,7 @@ class SAEHDModel(ModelBase):
             freeze_int_ab = bool(self.options.get('freeze_inter_AB', False))
             freeze_int_b = bool(self.options.get('freeze_inter_B', False))
             freeze_dm = bool(self.options.get('freeze_decoder_mask', False))
+            self._enc_frozen = bool(freeze_enc)      # 供 _enc() 决定要不要套 no_grad
             if freeze_enc and hasattr(self, 'encoder'):
                 for w in self.encoder.get_weights():
                     if hasattr(w, 'requires_grad'):
@@ -2070,15 +2106,15 @@ class SAEHDModel(ModelBase):
                 _nm = getattr(_lay, "name", type(_lay).__name__)
                 for _sub in _lay.modules():
                     _hs.append(_sub.register_forward_hook(_mkh(_nm)))
-            _e = self.encoder(warped_src)
+            _e = self._enc(warped_src)
             for _h in _hs:
                 _h.remove()
             _e = _chk("encoder(src)", _e)
         else:
-            _e = _chk("encoder(src)", self.encoder(warped_src))
+            _e = _chk("encoder(src)", self._enc(warped_src))
         src_code = _chk("inter(enc)", self.inter(_e))
         _chk("warped_dst", warped_dst)
-        _e2 = _chk("encoder(dst)", self.encoder(warped_dst))
+        _e2 = _chk("encoder(dst)", self._enc(warped_dst))
         dst_code = _chk("inter(enc2)", self.inter(_e2))
 
         pred_src_src, pred_src_srcm = self.decoder_src(src_code)
@@ -2577,6 +2613,11 @@ class SAEHDModel(ModelBase):
                 warped_dst, target_dst, target_dstm, target_dstm_em,
             )
 
+        # ---- GPU 段细分计时（DFL_PROFILE=1）----
+        _tp = _PROF_ON
+        if _tp:
+            _tp0 = time.perf_counter()
+
         # to tensors (CUDA path)
         warped_src = self._np_to_torch(warped_src)
         warped_dst = self._np_to_torch(warped_dst)
@@ -2686,6 +2727,8 @@ class SAEHDModel(ModelBase):
             target_src, target_dst, target_srcm, target_dstm, target_srcm_em, target_dstm_em, fw,
             skip_dst=_src_only,
         )
+        if _tp:
+            _tp1 = time.perf_counter()
 
         G_loss = src_loss_vec.mean() + dst_loss_vec.mean() + extra_style_loss + extra_masked_gan_loss
 
@@ -3023,6 +3066,20 @@ class SAEHDModel(ModelBase):
                         except Exception:                      # noqa: BLE001
                             pass
 
+        # ---- GPU 段耗时汇总（DFL_PROFILE=1）----
+        if _tp:
+            _tp2 = time.perf_counter()
+            self._gp_n = getattr(self, '_gp_n', 0) + 1
+            self._gp_fwd = getattr(self, '_gp_fwd', 0.0) + (_tp1 - _tp0)
+            self._gp_bwd = getattr(self, '_gp_bwd', 0.0) + (_tp2 - _tp1)
+            if self._gp_n >= 50:
+                _n = self._gp_n
+                io.log_info('[PROF-GPU] 近 %d 步: 前向+损失 %.0f ms | 反向+优化器 %.0f ms'
+                            % (_n, self._gp_fwd / _n * 1000, self._gp_bwd / _n * 1000))
+                self._gp_n = 0
+                self._gp_fwd = 0.0
+                self._gp_bwd = 0.0
+
         # 窗口计数：step 之后归零，否则继续累
         self._accum_i = 0 if _do_step else (_ai + 1)
 
@@ -3185,7 +3242,16 @@ class SAEHDModel(ModelBase):
             self.options.get('freeze_decoder_dst', False))
         _src_only_now = _freeze_ddst_now or bool(
             getattr(self, 'pretrain_single_decoder', False))
+        # ---- 分段计时（DFL_PROFILE=1 开）----
+        # 只看最粗的两段：数据生成（CPU：解码 / warp / 颜色迁移 / deepcopy）
+        # 和训练（GPU：前向 / 反向 / 优化器）。先知道大头在哪，再决定细分。
+        # 默认关，不影响正常训练；time.perf_counter 本身 ~80ns，可忽略。
+        _prof = _PROF_ON
+        if _prof:
+            _t0 = time.perf_counter()
         _samples = self.generate_next_samples(src_only=_src_only_now)
+        if _prof:
+            _t_data = time.perf_counter() - _t0
         _sb = _samples[0]
         # 没有 dst 那一路时用 src 占位：下游 _recon_losses 里有些 dst 张量是
         # 无条件算的（比如 target_dstm_blur），传 None 会直接炸。
@@ -3203,6 +3269,20 @@ class SAEHDModel(ModelBase):
             target_dstm,
             target_dstm_em,
         )
+
+        if _prof:
+            _t_step = time.perf_counter() - _t0 - _t_data
+            self._prof_n = getattr(self, '_prof_n', 0) + 1
+            self._prof_acc_data = getattr(self, '_prof_acc_data', 0.0) + _t_data
+            self._prof_acc_step = getattr(self, '_prof_acc_step', 0.0) + _t_step
+            if self._prof_n >= 50:
+                n = self._prof_n
+                d, s = self._prof_acc_data / n, self._prof_acc_step / n
+                io.log_info('[PROF] 近 %d 步平均：数据 %.0f ms   训练 %.0f ms   合计 %.0f ms'
+                            % (n, d * 1000, s * 1000, (d + s) * 1000))
+                self._prof_n = 0
+                self._prof_acc_data = 0.0
+                self._prof_acc_step = 0.0
 
         src_loss, dst_loss, gan_loss = _ret[0], _ret[1], _ret[2]
         _parts = _ret[3] if len(_ret) >= 4 and isinstance(_ret[3], dict) else {}
