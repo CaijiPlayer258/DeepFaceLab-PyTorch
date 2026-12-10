@@ -119,21 +119,30 @@ class Conv2D(nn.LayerBase):
         if self.use_wscale:
             weight = weight * self.wscale
 
-        # Match TF behavior: explicit pad then VALID conv.
+        # SAME = 对称 pad ((k-1)*d+1)//2 + VALID conv
+        # （不是 TF 自动 SAME 的不对称 pad！stride>1 时也必须对称）
+        #
+        # ★ 对称 padding 直接交给 cuDNN，不要自己 F.pad。
+        #
+        # F.conv2d(padding=p) 就是两侧各补 p 个零，与「F.pad(p) + VALID conv」
+        # 数学上完全一致（bf16 下实测 max|diff| = 0.0）。但自己 pad 每层多两次
+        # 全量激活拷贝：
+        #   前向：分配并写满 (H+2p)(W+2p)C 的新张量
+        #   反向：pad 的 backward 是切片拷贝，把 grad 从 padded 形状切回原形状
+        #         —— 反向这一半比前向还贵（实测大 shape：前向 0.22ms、前向+反向 1.61ms）
+        #
+        # 416/bs2 一次前向有 53 次卷积、其中 35 次带 pad，逐个 shape 测 F.pad
+        # 之和 = 3.99 ms。整步实测 -10.2 ms（416）/ -24.0 ms（256/bs12）。
+        #
+        # 只有 pad_4（真正的非对称 4 元组）必须自己 pad —— SAEHD 里无处使用。
         if self._same_padding:
-            #原版原版 DeepFakeArchi：SAME = 对称 pad ((k-1)*d+1)//2 + VALID conv
-            # （不是 TF 自动 SAME 的不对称 pad！stride>1 时也必须对称）
-            pad = ((self.kernel_size - 1) * self.dilations + 1) // 2
-            x = F.pad(x, (pad, pad, pad, pad), mode='constant', value=0.0)
-            padding = 0
+            padding = ((self.kernel_size - 1) * self.dilations + 1) // 2
         elif self.pad_4 is not None:
             pt, pb, pl, pr = self.pad_4
             x = F.pad(x, (pl, pr, pt, pb), mode='constant', value=0.0)
             padding = 0
         elif self.padding != 0:
-            p = int(self.padding)
-            x = F.pad(x, (p, p, p, p), mode='constant', value=0.0)
-            padding = 0
+            padding = int(self.padding)
         else:
             padding = 0
 

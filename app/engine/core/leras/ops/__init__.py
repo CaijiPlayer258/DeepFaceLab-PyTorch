@@ -161,14 +161,28 @@ def depth_to_space(x, block_size):
     r = block_size
     C_out = C_in // (r * r)
 
-    idx = torch.arange(C_in, device=x.device)
-    c = idx // (r * r)       # output channel index
-    ij = idx % (r * r)       # sub-pixel position (i*r+j) packed
-    i = ij // r
-    j = ij % r
-    perm = (i * r + j) * C_out + c
+    if r == 1:
+        return x
 
-    return F.pixel_shuffle(x[:, perm, :, :], r)
+    # ★ 用 reshape+permute+reshape 一步到位，不要「高级索引 + pixel_shuffle」。
+    #
+    # 原来的写法是两步全量拷贝：
+    #   x[:, perm]            → 一次完整的通道 gather（高级索引，dim=1）
+    #   F.pixel_shuffle(...)  → 再拷一遍
+    # 而且 perm 每次调用都重建：arange + 4 个整除/取模 + 2 个乘加 = 6~7 个
+    # tiny kernel。一步有 18 次调用（2 decoder × 9 次），纯下发开销。
+    #
+    # 一步版是 view + 一次真实重排；反向也从两次拷贝降到一次。
+    # 单次实测（bs2/bf16，现状 → 本实现）：
+    #   (2,176,13,13)    241us → 22us
+    #   (2,512,26,26)    243us → 26us
+    #   (2,1024,26,26)   202us → 24us
+    #   (2,256,104,104)  205us → 53us
+    # 一个 decoder 的 6 次调用合计 1399us → 227us。
+    #
+    # 数学等价（TF 的 depth_to_space 通道序），CPU 逐位比对 maxdiff = 0.0。
+    B, _, H, W = x.shape
+    return x.reshape(B, r, r, C_out, H, W).permute(0, 3, 4, 1, 5, 2).reshape(B, C_out, H * r, W * r)
 
 def space_to_depth(x, block_size):
     """
@@ -230,8 +244,12 @@ def gaussian_blur(x, kernel_size):
     gh = g.view(1, 1, 1, kernel_size).repeat(channels, 1, 1, 1)  # (C,1,1,k)
     
     # 应用卷积（1D 两遍，SAME padding 与 2D 等价——列核只在 H 维 pad，行核只在 W 维 pad）
+    #
+    # ★ 竖排那一遍改成「转置 → 横排 → 转回」，绕开 cuDNN 对 (k,1) 核的慢路径
+    #   （同 dssim 的 _sep：实测竖排 613~707us vs 横排 92~150us）。
+    #   转置与对称 padding 可交换，数学完全等价。
     padding = kernel_size // 2
-    blurred = F.conv2d(x, gv, padding=(padding, 0), groups=channels)
+    blurred = F.conv2d(x.transpose(2, 3), gh, padding=(0, padding), groups=channels).transpose(2, 3)
     blurred = F.conv2d(blurred, gh, padding=(0, padding), groups=channels)
     
     return blurred
@@ -288,7 +306,21 @@ def dssim(x, y, max_val=1.0, filter_size=11, k1=0.01, k2=0.03):
     """
     t = get_torch()
     import torch.nn.functional as F
-    
+
+    # ★ 必须强制 NCHW 连续布局。
+    #
+    # 训练路径里 x/y 几乎都是 channels_last（_np_to_torch 转的，.float() 和
+    # pred*mask 都会保留该布局）。而下面的 _sep 是 groups=C 的 depthwise conv
+    # + NCHW 形状的核 —— cuDNN 对「NHWC 输入 + 小 groups」走慢路径，
+    # 实测比 NCHW 慢 2.1~2.9 倍，cudnn.benchmark=True 也救不回来。
+    #
+    # 转置一次 0.015 ms/张，换来 4 次 dssim 合计 -11.6 ms/步（416/bs2）
+    # / -14.0 ms（256/bs12）。输出逐位相同（实测 max|diff| = 0.000e+00）。
+    if x.dim() == 4 and not x.is_contiguous():
+        x = x.contiguous()
+    if y.dim() == 4 and not y.is_contiguous():
+        y = y.contiguous()
+
     # 确保filter_size是奇数
     filter_size = int(filter_size)
     if filter_size % 2 == 0:
@@ -298,7 +330,10 @@ def dssim(x, y, max_val=1.0, filter_size=11, k1=0.01, k2=0.03):
     sigma = 1.5
     channels = x.shape[1]
     # 缓存 1D 核（按 filter_size/sigma/channels/device——省每次生成）
-    cache_key = (filter_size, sigma, channels, str(x.device))
+    # cache_key 必须带 dtype —— 下面的核是用 x.dtype 造的（第 305 行 coords）。
+    # 漏掉 dtype 的话，先来的 bf16 调用会把 bf16 核塞进缓存，之后 fp32 调用
+    # 复用它 → conv2d dtype 不匹配直接 RuntimeError。
+    cache_key = (filter_size, sigma, channels, str(x.device), x.dtype)
     _cache = globals().setdefault('_dssim_kernel_cache', {})
     gv_gh = _cache.get(cache_key)
     if gv_gh is None:
@@ -320,9 +355,19 @@ def dssim(x, y, max_val=1.0, filter_size=11, k1=0.01, k2=0.03):
     
     # 计算均值（padding=VALID，与原版原版 DFL 一致——滤波器不越界，
     # 巨大饱和输入下 SAME 补 0 会扭曲边缘 dssim 数值/梯度导致训练发散）
+    # ★ 两遍都走「横排」，竖排那一遍用转置绕开。
+    #
+    # gv 是 (C,1,k,1)（沿 H 的竖排核），gh 是 (C,1,1,k)（沿 W 的横排核）。
+    # 两者计算量完全相同，但 cuDNN 对「NCHW + groups=C + 高瘦核 (k,1)」
+    # 会选到一个极差的 kernel —— 实测 k=35 时竖排 613~707us、横排 92~150us，
+    # 差 4~7 倍。dssim 每次调用 5 个竖排卷积，每步 4 次 dssim → 20 个，
+    # 纯 GPU 时间白烧约 10~12 ms。
+    #
+    # 转置与 padding 可交换（对称补零），所以数学完全等价：
+    # 输出逐位一致（实测 fs35 max|Δ|=0，fs17 4.7e-10 仅累加顺序不同）。
     def _sep(xx):
-        v = F.conv2d(xx, gv, padding=0, groups=channels)
-        return F.conv2d(v, gh, padding=0, groups=channels)
+        v = F.conv2d(xx, gh, padding=0, groups=channels)                                    # 横排：快
+        return F.conv2d(v.transpose(2, 3), gh, padding=0, groups=channels).transpose(2, 3)  # 竖排 → 转置成横排
     mu_x = _sep(x)
     mu_y = _sep(y)
     

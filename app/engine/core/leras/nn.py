@@ -262,14 +262,18 @@ class nn:
         r = block_size
         C_out = C_in // (r * r)
 
-        idx = torch.arange(C_in, device=x.device)
-        c = idx // (r * r)       # output channel index
-        ij = idx % (r * r)       # sub-pixel position (i*r+j) packed
-        i = ij // r
-        j = ij % r
-        perm = (i * r + j) * C_out + c
+        if r == 1:
+            return x
 
-        return F.pixel_shuffle(x[:, perm, :, :], r)
+        # ★ 同 ops.depth_to_space：一步 reshape/permute，不要「高级索引 + pixel_shuffle」。
+        #   原写法是两次全量拷贝 + 每次重建 perm（6~7 个 tiny kernel）。
+        #   数学等价，CPU 逐位比对 maxdiff = 0.0。
+        #
+        #   注意：这里也体现了「运行时真正被调用的其实是 ops 那份」——
+        #   nn 初始化时会把 ops 的函数挂上来覆盖同名方法。留一份正确的实现，
+        #   避免加载顺序变化时退回慢路径。
+        B, _, H, W = x.shape
+        return x.reshape(B, r, r, C_out, H, W).permute(0, 3, 4, 1, 5, 2).reshape(B, C_out, H * r, W * r)
 
     @staticmethod
     def flatten(x):
