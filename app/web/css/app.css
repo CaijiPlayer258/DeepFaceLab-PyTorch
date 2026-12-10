@@ -1291,6 +1291,10 @@ html[data-theme="dark"] { --chart-src: #7f8cf0; --chart-dst: #e8b04a; }
 /* 参数当前不可用（比如感知损失缺 VGG 权重）：.cc 前面挂一个 ⚠，悬停看原因。
    不往 .cd 里塞字 —— 那一行本来就有 80 多字，再加前缀会顶成两行。 */
 .cfgrow .cc .warnmark { color: var(--bad); font-size: 13px; line-height: 1; cursor: help; flex: 0 0 auto; }
+/* 同一个标记的「已完成」态（VGG 权重下好了）：用主题色 --brand，
+   和 ⚠ 的 --bad 形成明确的「问题已解决」区分。尺寸/布局跟 warnmark 保持一致，
+   换 class 时不会有位移跳动。 */
+.cfgrow .cc .okmark { color: var(--brand); font-size: 13px; line-height: 1; cursor: default; flex: 0 0 auto; }
 /* .cfgrow.warnrow 这个 class 仍然打在那一行上（前端加的），但不给它上色：
    整行红字 + ⚠ 图标是两遍同一个信息，读起来吵。要标记"这个参数当前不可用"，
    图标一个就够了。class 留着，以后想加左侧细线之类的再用。 */
