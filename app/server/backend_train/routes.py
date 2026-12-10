@@ -20,6 +20,7 @@ from .. import app as _app_mod
 from . import events as _load_events
 from .._paths import engine_python as _engine_python
 from .. import _train_device as _tdev
+from .._common.paths import WORKSPACE
 from ..app import (WEBUI_PORT, _DFL_ROOT, _engine_supports_cpu_only, _gpu_list, _kill_train_tree, _last_preview_state, _model_dat, _repair_option_strings, _sweep_orphan_trainers, _train_job, _train_job_lock, _train_worker, _webui_post)
 
 router = APIRouter()
