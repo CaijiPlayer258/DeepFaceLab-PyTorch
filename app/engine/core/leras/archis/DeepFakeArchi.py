@@ -54,6 +54,20 @@ def _fp16_guard(x):
     return torch.ldexp(x, -k)
 
 
+def _to_safe_zone(x):
+    """把张量转成安全区内部的精度：bf16（默认）或旧行为的 fp32。"""
+    if _SAFE_ZONE_BF16:
+        return x.to(torch.bfloat16)
+    return x.float()
+
+
+def _from_safe_zone(x, want_fp16=True):
+    """安全区出口：要回 fp16 就转回去，否则原样返回（bf16 可以直接喂下游）。"""
+    if not want_fp16:
+        return x
+    return x.half()
+
+
 def _fp16_clamp(x, limit=_FP16_SAFE_MAX):
     """fp16 下把超范围的值截断，防止 inf 往下传。其它 dtype 原样返回。
 
@@ -67,12 +81,43 @@ def _fp16_clamp(x, limit=_FP16_SAFE_MAX):
     return x
 
 
-def _no_autocast():
-    """临时关闭外层 autocast，让这段在 fp32 下算。
+# 安全区用哪种精度。默认 bf16（DFL_SAFE_ZONE=bf16），可回退成旧的 fp32/TF32。
+_SAFE_ZONE_BF16 = str(__import__("os").environ.get("DFL_SAFE_ZONE", "bf16")) \
+    .strip().lower() not in ("fp32", "tf32", "0", "false", "no", "off")
 
-    torch.autocast 支持嵌套，内层 enabled=False 就等价于回到 fp32。
-    CPU / 老版本 torch 上退化成 nullcontext。
+
+def _no_autocast():
+    """把这一段切到 **bf16**，而不是 fp32。
+
+    ★ 为什么不是 fp32 —— 这是 fp16 档最大的一个性能坑。
+
+    原来这里是 `autocast(enabled=False)`，即回到 fp32。但 `nn.py:80` 无条件设了
+    `torch.backends.cudnn.allow_tf32 = True`，所以这三段实际跑的是 **TF32**
+    （~20 TFLOPS），不是 fp32 tensor core。
+
+    而这三段的安全区存在的理由是**上溢**（实测 down5 max=3.4e5、res5 max=3.97e6、
+    res3 max=1.685e4，都超 fp16 上限 65504），上溢只跟**指数位**有关 ——
+    TF32 和 bf16 的指数位都是 8 位（范围 3.4e38），fp16 只有 5 位。
+
+    所以切 bf16：溢出保护完全等价，但回到真正的 tensor core（~40 TFLOPS）
+    且中间张量字节从 4 减到 2。
+
+    更关键的是**零新增数值风险**：这三段在 `precision=bf16` 档下本来就一直在
+    bf16 里跑、训练正常。切过来等于让 fp16 档在这几层复用已验证的 bf16 路径。
+
+    实测内层 `torch.amp.autocast('cuda', dtype=torch.bfloat16)` 能覆盖外层 fp16：
+      外层 fp16 autocast            -> out float16
+      嵌套内层 autocast(bf16)       -> out bfloat16   ✓
+      退出内层后                     -> out float16   ✓
+    且 bf16(3.97e6) 有限、fp16(3.97e6) = inf。
+
+    回退：DFL_SAFE_ZONE=fp32。
     """
+    if _SAFE_ZONE_BF16:
+        try:
+            return torch.amp.autocast("cuda", dtype=torch.bfloat16)
+        except Exception:                                      # noqa: BLE001
+            pass
     try:
         return torch.autocast(device_type="cuda", enabled=False)
     except Exception:                                          # noqa: BLE001
@@ -187,9 +232,14 @@ class DeepFakeArchi(ArchiBase):
 
                 def forward(self, x):
                     x = self.conv1(x)
-                    x = act(x, 0.1)
-                    x = nn.depth_to_space(x, 2)
-                    return _fp16_clamp(x)
+                    x = act(x, 0.1)                  # 内含 _fp16_clamp
+                    # ★ 原代码在 depth_to_space 之后又 _fp16_clamp 一次，是死代码：
+                    #   d2s 只重排数据、不改数值，所以上面 act 已经 clamp 过的张量
+                    #   在这里再 clamp 是恒等变换。_FP16_GUARD=1 的缩放版同理
+                    #   （一旦缩到 8000 以内，下一次调用也是恒等）。
+                    # 删掉省 decoder 里每个 Upscale 一次全尺寸 kernel：
+                    # 主支 5 次 + mask 5 次 = 每分支 10 次，前向+反向共 40 个/步。
+                    return nn.depth_to_space(x, 2)
 
             class ResidualBlock(nn.ModelBase):
                 def on_build(self, ch, kernel_size=3):
@@ -198,11 +248,20 @@ class DeepFakeArchi(ArchiBase):
 
                 def forward(self, inp):
                     x = self.conv1(inp)
-                    x = act(x, 0.2)
+                    x = act(x, 0.2)          # 内含 _fp16_clamp
                     x = self.conv2(x)
-                    # 残差相加前先各自裁剪：如果 inp 或 x 已经是 ±inf，
-                    # inf + (-inf) 会直接得到 nan，clamp 到有限值就只是饱和。
-                    x = act(_fp16_clamp(inp) + _fp16_clamp(x), 0.2)
+                    # 残差相加前保护 x：conv2 的输出还没过任何 clamp，可能已经溢出。
+                    #
+                    # ★ inp **不需要再 clamp** —— 它是上一层 act() 的输出，而 act()
+                    #   内部已经 clamp 过（本函数开头的 x = act(x, 0.2)，以及上游
+                    #   Downscale/Upscale 的 act）。原来这里对 inp 又 clamp 一次，
+                    #   是纯冗余：每层多一个全尺寸 kernel。
+                    #
+                    # 实测（bs12 / 416 / e_ch256，encoder 5 层）：fp16 无 clamp 时
+                    # act 合计 3.76 ms，加上 clamp 变 7.60 ms —— 和 fp32 一样慢。
+                    # 而 bf16 同样是 3.76 ms 且不需要这项保护，这就是「fp16 反而不
+                    # 如 bf16」的全部原因。
+                    x = act(inp + _fp16_clamp(x), 0.2)
                     return x
 
             class Encoder(nn.ModelBase):
@@ -259,20 +318,19 @@ class DeepFakeArchi(ArchiBase):
                     _need32 = _in_fp16_autocast() or (x.dtype == torch.float16)
                     with (_no_autocast() if _need32 else nullcontext()):
                         if _need32:
-                            x = x.float()
+                            x = _to_safe_zone(x)   # bf16（默认）或 fp32
                         for _ly in _tail:
                             x = _ly(x)
                         x = nn.flatten(x)
                         if 'u' in opts:
                             # pixel_norm: x / sqrt(mean(x^2) + epsilon)
                             # epsilon 与原版 DFL 一致（1e-6）
-                            # 这里 x 已经是 fp32（上面转过），x**2 不会溢出。
+                            # 安全区是 bf16 时，x**2 的指数范围和 fp32 一样宽，不会溢出。
                             epsilon = 1e-6
                             x = x / torch.sqrt(torch.mean(x ** 2, dim=-1, keepdim=True) + epsilon)
-                            # 归一化后回到 O(1) 量级，转回 fp16 是安全的；
-                            # 没有 pixel_norm 的 archi（不带 u）就保持 fp32 往下走。
+                            # 归一化后回到 O(1) 量级，转回 fp16 是安全的
                             if _need32:
-                                x = x.half()
+                                x = _from_safe_zone(x, True)
                     # =============== 数值安全区结束 ===============
 
                     if use_fp16:
@@ -391,7 +449,7 @@ class DeepFakeArchi(ArchiBase):
                     _t32 = _in_fp16_autocast()
                     with (_no_autocast() if _t32 else nullcontext()):
                         if _t32:
-                            x = x.float()
+                            x = _to_safe_zone(x)
                         if 't' in opts:
                             x = self.upscale3(x)
                             x = self.res3(x)
@@ -418,7 +476,7 @@ class DeepFakeArchi(ArchiBase):
                     # 是 d_ch*8=640，所以这段换 fp32 的代价远小于主分支。
                     _m32 = _in_fp16_autocast() or (z.dtype == torch.float16)
                     with (_no_autocast() if _m32 else nullcontext()):
-                        _zm = z.float() if _m32 else z
+                        _zm = _to_safe_zone(z) if _m32 else z
                         m = self.upscalem0(_zm)
                         m = self.upscalem1(m)
                         m = self.upscalem2(m)

@@ -21,6 +21,11 @@ def _torch_to_numpy_dtype(dtype: torch.dtype):
     return np.float32
 
 
+# fp32 状态的 step 是否走就地更新。默认开，DFL_OPT_INPLACE=0 回退。
+_USE_INPLACE_FP32 = str(__import__('os').environ.get('DFL_OPT_INPLACE', '1')) \
+    .strip().lower() not in ('0', 'false', 'no', 'off')
+
+
 class Adam(nn.OptimizerBase):
     """Adam optimizer (TF-equivalent math).
 
@@ -390,6 +395,29 @@ class Adam(nn.OptimizerBase):
                         pp[s:e].add_(sd)
                         mp[s:e].copy_(mt); vp[s:e].copy_(vt)
                     self.ms[i] = m; self.vs[i] = v
+                    continue
+
+                # ★ fp32 状态走就地更新（与 AdaBelief 同一处改动的理由见那边注释）。
+                #   lr*m̂/(√v̂+eps) = lr*√bc2/bc1 * m_t/(√v_t + eps*√bc2)
+                # Adam 比 AdaBelief 还省：没有 (g-m_t) 那个必需的临时量。
+                if _USE_INPLACE_FP32:
+                    lr_t = (-lr) * (bc2 ** 0.5) / bc1
+                    eps_hat = self._eps_of(p) * (bc2 ** 0.5)
+                    # g 的 clipnorm 缩放已在循环开头做过，这里不能再乘一次。
+                    # m_t = (1-w)*m + w*g，w = 1-b1 —— lerp_ 是单 kernel 3 遍访存，
+                    # 原来 mul_ + add_ 是 5 遍。数学等价（差 1 ulp 量级）。
+                    m.lerp_(g, 1.0 - b1)
+                    v.mul_(b2).addcmul_(g, g, value=1.0 - b2)
+                    den = torch.sqrt(v)
+                    den.add_(eps_hat)
+                    if self.lr_dropout != 1.0:
+                        _mm = m * torch.bernoulli(
+                            torch.full_like(m, self.lr_dropout, dtype=m.dtype, device=m.device))
+                        p.addcdiv_(_mm, den, value=lr_t)
+                    else:
+                        p.addcdiv_(m, den, value=lr_t)
+                    self.ms[i] = m
+                    self.vs[i] = v
                     continue
 
                 m_t = b1 * m + (1.0 - b1) * g

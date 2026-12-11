@@ -28,6 +28,11 @@ import torch.nn.functional as F
 # 默认关 —— time.perf_counter 虽便宜，但每步两次读取也没必要常年挂着。
 _PROF_ON = os.environ.get('DFL_PROFILE', '0').strip() in ('1', 'true', 'yes')
 
+# 双尺度 DSSIM 合并开关：默认开，DFL_DSSIM_DUAL=0 回退成两次独立 dssim。
+# 背景见 ops.dssim_dual() 的说明 —— sigma 固定 1.5 时 fs=35 和 fs=17 算的是同一个量。
+_DSSIM_DUAL = os.environ.get('DFL_DSSIM_DUAL', '1').strip().lower() \
+    not in ('0', 'false', 'no', 'off')
+
 # torch.profiler 开关：DFL_TORCH_PROF=<起始步>:<步数>，例如 60:4。
 # 采完把最耗时的 kernel 打进日志 —— 定位「哪个算子吃了时间」，比 [PROF] 细两个量级。
 _TPROF_SPEC = os.environ.get('DFL_TORCH_PROF', '').strip()
@@ -700,13 +705,32 @@ class SAEHDModel(ModelBase):
             io.log_info('[预训练] 预训练集支持「含 faceset.pak 的打包目录」或「散装 DFLJPG 人脸目录」，不做格式限制。')
             io.log_info('[预训练] 提示：预训练理想上使用多身份人脸集；用 dst 单一身份也能跑，但收益会打折。')
 
-        default_fast_gen = self.load_or_def_option('use_fast_generator', False)
+        # ★ 默认 True。
+        #
+        # 这个选项是后加的，早先建的模型 dat 里**根本没有这个键** → load_or_def_option
+        # 取默认 False → 一直跑老的 SampleGeneratorFace。实测差距是量级的：
+        #
+        #   老 SampleGeneratorFace   52.3 ms/样本  → bs12 每批 628 ms（CPU 侧）
+        #   V2 快速生成器            12.3 ms/样本  → bs12 每批 148 ms
+        #
+        # 而且老路径每步还有 66.5 MB 的 batch 要走 pickle，其中 loads 30 ms 是落在
+        # **训练线程**上的（SubprocessGenerator.__next__），另外它要起 32 个预取进程
+        # （cpu_count//2 × 2 侧）抢核。
+        #
+        # 所以 416df-udt / bs12 那 1000 ms vs 550 ms 的差距，最大一块就在这里。
+        # 回退：DFL_FAST_GENERATOR=0。
+        _fg_env = str(__import__('os').environ.get('DFL_FAST_GENERATOR', '')).strip().lower()
+        _fg_def = False if _fg_env in ('0', 'false', 'no', 'off') else True
+        default_fast_gen = self.load_or_def_option('use_fast_generator', _fg_def)
         if self.is_first_run() or ask_override:
             self.options['use_fast_generator'] = io.input_bool(
-                '启用快速生成器（实验性，V4/V2）',
+                '启用快速生成器（V4/V2）',
                 default_fast_gen,
-                help_message='使用新的多进程预取加载器，可显著提升数据加载速度。实验性功能。',
+                help_message='多进程预取加载器。默认开启；关掉会退回老的单进程采样器（慢 4 倍）。',
             )
+        # 老 dat 里没有这个键时也要落到默认值上，否则前面的 options 里依然缺
+        if 'use_fast_generator' not in self.options:
+            self.options['use_fast_generator'] = _fg_def
 
         default_use_bf16 = self.load_or_def_option('use_bf16', True)
         if self.is_first_run() or ask_override:
@@ -2373,6 +2397,11 @@ class SAEHDModel(ModelBase):
             v = nn.dssim(a, b, max_val=1.0, filter_size=fs)
             return float(w) * v.mean(dim=[1, 2, 3])
 
+        def dssim_dual_loss(a, b, fs_big, fs_small, w_big, w_small):
+            # 只在 _ssim_map 的 sigma 固定 1.5 时等价（见 ops.dssim_dual 的说明）。
+            v = nn.dssim_dual(a, b, fs_big, fs_small, float(w_big), float(w_small), max_val=1.0)
+            return v.mean(dim=[1, 2, 3])
+
         def mse(a, b, w):
             return float(w) * ((a - b) ** 2).mean(dim=[1, 2, 3])
 
@@ -2400,6 +2429,23 @@ class SAEHDModel(ModelBase):
         if resolution < 256:
             src_loss = _p('dssim', dssim_loss(target_src_masked_opt, pred_src_src_masked_opt, fs1, 10))
             dst_loss = dssim_loss(target_dst_masked_opt, pred_dst_dst_masked_opt, fs1, 10) if not skip_dst else torch.zeros_like(src_loss)
+        elif _DSSIM_DUAL:
+            # ★ 两档窗口合并成一次卷积链。
+            #
+            # _ssim_map 的 sigma 硬编码 1.5，fs 只改窗口大小 —— 而 sigma=1.5 的高斯
+            # 在 |d|>8 处权重总和只有 8e-9，所以 dssim(35) ≈ dssim(17) 的中心裁剪均值
+            # （实测相对差 1.85e-5）。原来 5*dssim(35) + 5*dssim(17) 本质是同一个量
+            # 乘 10，却付了两条完整卷积链：每步 src/dst 各两条 = 4 条。
+            #
+            # 实测 loss 段 125.1 → 61.9 ms/步，loss 计算图峰值 1458 → 869 MiB，
+            # loss 数值相对差 3.3e-5（梯度等价）。
+            #
+            # 回退：DFL_DSSIM_DUAL=0。
+            src_loss = _p('dssim', dssim_dual_loss(
+                target_src_masked_opt, pred_src_src_masked_opt, fs1, fs2, 5, 5))
+            dst_loss = (dssim_dual_loss(
+                target_dst_masked_opt, pred_dst_dst_masked_opt, fs1, fs2, 5, 5
+            )) if not skip_dst else torch.zeros_like(src_loss)
         else:
             src_loss = _p('dssim', dssim_loss(target_src_masked_opt, pred_src_src_masked_opt, fs1, 5) + dssim_loss(
                 target_src_masked_opt, pred_src_src_masked_opt, fs2, 5
@@ -3013,11 +3059,21 @@ class SAEHDModel(ModelBase):
         # 平台期检测：把监测指标喂给优化器。用 src+dst 的和（与界面显示的两个 loss 同源），
         # 必须放在 step() 之前 —— step() 里判断"是否刚好积累够一个窗口"依赖这里已经入列。
         # 拿不到 float 时（XLA 等）静默跳过，不影响训练。
-        try:
-            self.src_dst_opt.observe_loss(
-                float(src_loss_vec.mean().detach().cpu()) + float(dst_loss_vec.mean().detach().cpu()))
-        except Exception:
-            pass
+        #
+        # ★ 只在平台期检测真的开启时才取 loss。
+        #
+        # Adam/AdaBelief 的 observe_loss 第一行就是 `if self._lr_factor >= 1.0: return`，
+        # 而 lr_plateau_factor 默认 1.0 —— **默认配置下这两个 .cpu() 的结果 100% 被丢掉**。
+        #
+        # 代价不只是 2 次 D2H：.cpu() 会阻塞到 forward+loss 全部算完，而它位于
+        # backward 之前 —— GPU 在「CPU 重新灌 backward kernel」的整段时间里空转。
+        # DF-UDT416 的 backward 约 400~600 个 kernel，按 5 µs/launch ≈ 2~3 ms/步。
+        if float(getattr(self.src_dst_opt, '_lr_factor', 1.0)) < 1.0:
+            try:
+                self.src_dst_opt.observe_loss(
+                    float(src_loss_vec.mean().detach().cpu()) + float(dst_loss_vec.mean().detach().cpu()))
+            except Exception:
+                pass
         if _acc > 1:
             G_loss = G_loss / _acc
         if _first:
@@ -3406,19 +3462,46 @@ class SAEHDModel(ModelBase):
         # 会被**静默丢弃** —— 前端按列号取，拿不到就是 undefined -> 补 0。
         # 之前加 GAN 曲线时踩过：_loss_parts['d_gan'] 写进去了，这里没加，界面上
         # 永远是 0.00000。新增 loss 项时**两处都要改**。
-        for _k in ('dssim', 'mse', 'em', 'mask', 'edge', 'vgg', 'id', 'style',
-                   'masked_gan', 'd_gan', 'g_gan'):
+        # ★ 合并成**一次** D2H 同步。
+        #
+        # 原来这里是「每个键各做一次 .mean().detach().cpu()」，默认配置下 _parts 里
+        # 有 dssim / mse / mask / style / masked_gan 五项，后两项还是恒零的
+        # torch.tensor(0.0) —— 也就是说每步白付 5 次 GPU→CPU 同步。
+        #
+        # 实测代价（DFL_TORCH_PROF，3 步）：aten::item → _local_scalar_dense
+        # 42 次、每次 5.43 ms，合计占 38.19% 的 step 时间。也就是每次同步
+        # 要把 GPU 队列整个抽干再补回来。5 次 → 1 次是直接的收益。
+        _KEYS = ('dssim', 'mse', 'em', 'mask', 'edge', 'vgg', 'id', 'style',
+                 'masked_gan', 'd_gan', 'g_gan')
+        _scal = {}
+        _tens = []
+        _tkeys = []
+        for _k in _KEYS:
             _v = _parts.get(_k)
             if _v is None:
-                _out.append((_k, 0.0))
                 continue
-            try:
-                _out.append((_k, float(_v.mean().detach().cpu())))
-            except Exception:                              # noqa: BLE001
+            if torch.is_tensor(_v):
+                if _v.numel() == 0:
+                    _scal[_k] = 0.0
+                    continue
                 try:
-                    _out.append((_k, float(_v)))
-                except Exception:                          # noqa: BLE001
-                    _out.append((_k, 0.0))
+                    _tens.append(_v.detach().mean().reshape(()).float())
+                    _tkeys.append(_k)
+                except Exception:                      # noqa: BLE001
+                    _scal[_k] = 0.0
+            else:
+                try:
+                    _scal[_k] = float(_v)
+                except Exception:                      # noqa: BLE001
+                    _scal[_k] = 0.0
+        if _tens:
+            try:
+                _vals = torch.stack(_tens).cpu().tolist()   # ← 唯一一次同步
+                _scal.update(zip(_tkeys, _vals))
+            except Exception:                          # noqa: BLE001
+                pass
+        for _k in _KEYS:
+            _out.append((_k, _scal.get(_k, 0.0)))
         return tuple(_out)
 
     # --- preview / merge ---

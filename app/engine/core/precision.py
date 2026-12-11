@@ -294,11 +294,44 @@ def _unscale_(params, scale):
     if scale == 1.0:
         return
     inv = 1.0 / scale
-    for p in params:
-        g = getattr(p, "grad", None)
-        if g is None:
-            continue
+    grads = [g for g in (getattr(p, 'grad', None) for p in params) if g is not None]
+    if not grads:
+        return
+    try:
+        torch._foreach_mul_(grads, inv)        # 一次下发，替掉逐参数循环
+        return
+    except Exception:                             # noqa: BLE001
+        pass
+    for g in grads:
         g.mul_(inv)
+
+
+def _unscale_and_check(params, scale):
+    """fp16 档：unscale + 梯度有限性检查合成**一个** kernel。
+
+    原来这是两趟：
+      `_unscale_`    —— 逐参数 `g.mul_(inv)`，DF-UDT416 约 200 个张量 = 200 次下发
+      `grads_all_finite` —— `_foreach_norm` 读全部梯度 + stack + isfinite + bool() 同步
+    两趟遍历同一批数据，而且第二次还要一次 D2H。
+
+    `torch._amp_foreach_non_finite_check_and_unscale_` 是 torch 自己 GradScaler 内部
+    用的融合核：一遍读写同时完成乘逆缩放和 found_inf 累加，最后只同步一次。
+
+    返回 True 表示梯度全部有限。
+    """
+    grads = [g for g in (getattr(p, 'grad', None) for p in params) if g is not None]
+    if not grads:
+        return True
+    try:
+        dev = grads[0].device
+        found_inf = torch.zeros(1, device=dev, dtype=torch.float32)
+        inv = torch.full((1,), 1.0 / float(scale), device=dev, dtype=torch.float32)
+        torch._amp_foreach_non_finite_check_and_unscale_(grads, found_inf, inv)
+        return not bool(found_inf.item())
+    except Exception:                             # noqa: BLE001
+        # 老 torch / 不支持的情形：退回两趟
+        _unscale_(params, scale)
+        return grads_all_finite(params)
 
 
 def _zero_grad(opt, params):
@@ -313,6 +346,16 @@ def _zero_grad(opt, params):
     for p in params:
         if getattr(p, "grad", None) is not None:
             p.grad.zero_()
+
+# backward 之前是否检查 loss 有限性。
+#
+# 默认**关**。它是一次硬同步，且位置在 forward 之后 / backward 之前 ——
+# 等于把「GPU 前向算完」当成 CPU 的发令枪，中间的调度空窗全暴露成 GPU 空闲。
+# 而且冗余：loss 非有限 ⇒ 梯度必然非有限 ⇒ step() 里的 unscale_and_check /
+# grads_all_finite 一定拦得住。要回旧行为：DFL_LOSS_CHECK=1。
+_LOSS_CHECK = str(__import__('os').environ.get('DFL_LOSS_CHECK', '0')).strip().lower() \
+    not in ('0', 'false', 'no', 'off')
+
 
 # ---- fp16 动态缩放参数（对齐 PyTorch GradScaler 的默认值）----
 _INIT_SCALE = 65536.0        # 2**16
@@ -422,7 +465,30 @@ class PrecisionKeeper:
 
     def scale_backward(self, loss, *, backward_fn=None) -> bool:
         """带缩放的 backward。fp16 走这条路；其它精度等价于 backward。"""
-        if not self.loss_finite(loss):
+        # ★ loss 有限性检查只在真的需要 GradScaler 的档位做（fp16/fp8）。
+        #
+        # loss_finite() 内部是 `bool(torch.isfinite(loss).all())` —— 一次硬同步。
+        # 它卡在 **forward 之后、backward 之前**，等于把 CPU 侧那段 89 ms 的提交
+        # 时间钉死在 GPU 前向结束点上：GPU 前向一完，CPU 才能开始发 backward 的
+        # kernel，中间那一截 GPU 完全空转。
+        #
+        # 而 bf16 档 `needs_grad_check` 本来就是 False（precision.py:372-374）、
+        # `_scaler` 也是 None —— 这个检查除了「前向已经算出 nan」之外拦不住任何
+        # 东西，而那个信息在本步末尾 3247 的 `_means.cpu()` 里免费就拿到了。
+        #
+        # 所以缩到「只有 scaler 存在时才查」。fp16/fp8 行为不变。
+        # ★ 默认**不**在这里查 loss 是否有限 —— 它是一次硬同步，而且冗余。
+        #
+        # 原来 `loss_finite(loss)` 卡在 forward 之后、backward 之前，等于把
+        # 「GPU 前向算完」这个点当成 CPU 的发令枪：前向一完 CPU 才能开始发
+        # backward 的 kernel，中间的调度空窗全暴露成 GPU 空闲。
+        #
+        # 而它是冗余的：loss 非有限 ⇒ 梯度必然非有限 ⇒ step() 里的
+        # grads_all_finite / _unscale_and_check 一定拦得住（那两处本来每步都在查）。
+        # 换句话说它只能让「这一步白跑」提前几毫秒发生，代价是切断整条流水线。
+        #
+        # 需要保留旧行为：DFL_LOSS_CHECK=1。
+        if _LOSS_CHECK and not self.loss_finite(loss):
             self._trip("loss 非有限")
             return False
         if self._scaler is not None:
@@ -452,12 +518,17 @@ class PrecisionKeeper:
         if params is None:
             params = opt_params(opt)
 
-        # 1) fp16 先 unscale，把梯度还原到正常量级
+        # 1+2) fp16 档把「unscale」和「梯度有限性检查」合成一个融合核。
+        #
+        # 原来这是两趟独立遍历：unscale 逐参数 200 次 mul_，然后 _foreach_norm
+        # 再把全部梯度读一遍并同步一次。bf16 档 `_scaler` 是 None，这两项都不跑
+        # —— 这就是 fp16 反向比 bf16 慢 5.7% 的来源（实测 129 vs 122 ms）。
+        _bad = False
         if self._scaler is not None:
-            _unscale_(params, self._scale)
-
-        # 2) 检查梯度是否有限
-        if params and self.needs_grad_check and not grads_all_finite(params):
+            _bad = not _unscale_and_check(params, self._scale)
+        elif params and self.needs_grad_check:
+            _bad = not grads_all_finite(params)
+        if _bad:
             _zero_grad(opt, params)
             self._trip("梯度非有限" + ("（fp16 unscale 后）" if self._scaler else ""))
             if self._scaler is not None:

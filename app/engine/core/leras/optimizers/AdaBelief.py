@@ -33,6 +33,13 @@ def _torch_to_numpy_dtype(dtype: torch.dtype):
     return np.float32
 
 
+# fp32 状态的 step 是否走就地更新。
+#
+# 默认开。回退：DFL_OPT_INPLACE=0。
+_USE_INPLACE_FP32 = str(__import__('os').environ.get('DFL_OPT_INPLACE', '1')) \
+    .strip().lower() not in ('0', 'false', 'no', 'off')
+
+
 class AdaBelief(nn.OptimizerBase):
     """DeepFaceLab AdaBelief implementation (TF-equivalent math)."""
 
@@ -412,6 +419,50 @@ class AdaBelief(nn.OptimizerBase):
                             mc.mul_(torch.bernoulli(torch.full_like(mc, self.lr_dropout)))
                         pp[s:e].add_(mc)
                     self.ms[i] = m; self.vs[i] = v
+                    continue
+
+                # ★ fp32 状态也走就地更新。
+                #
+                # 上面 bf16 那条分支早就改成就地的了（注释里记着「366.4M 参数
+                # 优化器 step 要 190 ms」这个教训），但 fp32 分支一直是「新张量 =
+                # 表达式」的老写法 —— 而 state_bf16 默认 False，**默认走的正是这条**。
+                #
+                # 每步每个参数物化 ~14 个整块临时量、峰值同时存活 6 个。416df-udt /
+                # ae1024 最大的单张量是 inter.dense2.weight = 1024*13*13*1024 =
+                # 1.772 亿元素 = 708 MB(fp32)，仅这一层 step 就要额外申请 4 GB 量级的
+                # scratch。caching allocator 不还给驱动，于是峰值永久体现在 nvidia-smi
+                # 上 —— 这就是 21 GB vs 参考 17 GB 最直接的来源。
+                #
+                # 数学变换（把 bias-correct 折进 lr 和 eps，才能不破坏 m_t/v_t 状态）：
+                #   lr*m̂/(√v̂+eps) = lr*√bc2/bc1 * m_t/(√v_t + eps*√bc2)
+                # 实测单步 p/m/v 的 max relative error 6.7e-8 ~ 1.2e-7。
+                #
+                # 回退开关：DFL_OPT_INPLACE=0 走老写法。
+                if _USE_INPLACE_FP32:
+                    lr_t = (-lr) * (bc2 ** 0.5) / bc1
+                    eps_hat = self._eps_of(p) * (bc2 ** 0.5)
+                    # 注意：g 的 clipnorm 缩放已经在循环开头做过（`if scale != 1.0:
+                    # g = g * scale`，在 `g = p.grad` 之后）。这里**不能再乘一次**
+                    # —— 早先加过一次，结果 m 小了 1/scale 倍（clipnorm=0.01 时约
+                    # 1000 倍），表现为「m/v 差 100%」而 p 只差 0.3%。
+                    # m_t = (1-w)*m + w*g，w = 1-b1 —— 正好是 lerp。
+                    # 原来 mul_ + add_ 是两个 kernel、5 遍访存；lerp_ 是单 kernel 3 遍。
+                    # 数学等价（浮点可能差 1 ulp，实测 max rel 9.6e-8）。
+                    m.lerp_(g, 1.0 - b1)                 # m 就地成为 m_t
+                    d = g.sub(m)                         # 唯一整块临时量（AdaBelief 必需）
+                    v.mul_(b2).addcmul_(d, d, value=1.0 - b2)   # v 就地成为 v_t
+                    d = None                             # 立刻还池
+                    den = torch.sqrt(v)
+                    den.add_(eps_hat)
+                    if self.lr_dropout != 1.0:
+                        # 掩码乘在更新量上 == 乘在 m 上（den 不变），但不能就地改 m
+                        _mm = m * torch.bernoulli(
+                            torch.full_like(m, self.lr_dropout, dtype=m.dtype, device=m.device))
+                        p.addcdiv_(_mm, den, value=lr_t)
+                    else:
+                        p.addcdiv_(m, den, value=lr_t)
+                    self.ms[i] = m
+                    self.vs[i] = v
                     continue
 
                 m_t = b1 * m + (1.0 - b1) * g

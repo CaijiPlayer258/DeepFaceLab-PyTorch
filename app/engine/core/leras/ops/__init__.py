@@ -182,6 +182,25 @@ def depth_to_space(x, block_size):
     #
     # 数学等价（TF 的 depth_to_space 通道序），CPU 逐位比对 maxdiff = 0.0。
     B, _, H, W = x.shape
+    # ★ 刻意**不**转 channels_last —— 试过，净亏。
+    #
+    # 动机是：上面这串 permute+reshape 输出恒为 NCHW，而 Upscale 每次 d2s 之后
+    # 下游卷积就退回 NCHW 通路（decoder 有 4 次主支 + 5 次 mask 分支的 d2s），
+    # 看起来 channels_last 在第一个 d2s 就被中和了。
+    #
+    # 但实测（bf16 / bs4 / 同进程背靠背）拆开算，转换本身比它换来的收益还贵：
+    #
+    #   [4,512,52,52]   d2s: NCHW 0.300 → CL 1.317 (+1.017)
+    #                   conv: NCHW 3.388 → CL 2.525 (-0.863)   净 -0.154 (亏)
+    #   [4,1024,26,26]  d2s: NCHW 0.168 → CL 0.513 (+0.345)
+    #                   conv: NCHW 2.688 → CL 2.308 (-0.380)   净 +0.035 (赚)
+    #   [4,1024,52,52]  d2s: NCHW 0.667 → CL 2.156 (+1.490)
+    #                   conv: NCHW 3.124 → CL 2.466 (-0.658)   净 -0.831 (亏)
+    #
+    # 原因：从 CL 输入做 reshape+permute+reshape 是真正的跨步转置，代价随 C 线性
+    # 增长；而卷积在 CL 下每层只省 20~25%。所以维持 NCHW 输出。
+    # 真要拿 NHWC 卷积的收益，得在建图时就把整个 decoder 换成 channels_last 权重
+    # 并用 pixel_shuffle 这类原生 NHWC 算子，不是在这个函数里补一次转换。
     return x.reshape(B, r, r, C_out, H, W).permute(0, 3, 4, 1, 5, 2).reshape(B, C_out, H * r, W * r)
 
 def space_to_depth(x, block_size):
@@ -231,17 +250,28 @@ def gaussian_blur(x, kernel_size):
     # 计算sigma
     sigma = 0.3 * ((kernel_size - 1) * 0.5 - 1) + 0.8
     
-    # 创建1D高斯核（可分离）
-    coords = t.arange(kernel_size, dtype=x.dtype, device=x.device)
-    coords -= kernel_size // 2
-    
-    g = t.exp(-(coords ** 2) / (2 * sigma ** 2))
-    g /= g.sum()
-    
-    # 为每个通道创建1D核（可分离：先列后行，等价于 2D 外积核卷积）
+    # 创建1D高斯核（可分离）—— 带缓存。
+    #
+    # 原来每次都现场 arange/exp/sum/repeat×2，约 10 个 tiny kernel。
+    # 训练里 masked_training 打开时每步要调 2 次（src/dst 的 mask blur），
+    # 纯下发开销 ~0.1 ms/步。同文件 _ssim_map 早就有 _dssim_kernel_cache，这里照抄。
     channels = x.shape[1]
-    gv = g.view(1, 1, kernel_size, 1).repeat(channels, 1, 1, 1)  # (C,1,k,1)
-    gh = g.view(1, 1, 1, kernel_size).repeat(channels, 1, 1, 1)  # (C,1,1,k)
+    _gcache = globals().setdefault('_gblur_kernel_cache', {})
+    _gkey = (kernel_size, round(sigma, 6), channels, str(x.device), x.dtype)
+    _cached = _gcache.get(_gkey)
+    if _cached is None:
+        coords = t.arange(kernel_size, dtype=x.dtype, device=x.device)
+        coords -= kernel_size // 2
+        g = t.exp(-(coords ** 2) / (2 * sigma ** 2))
+        g /= g.sum()
+        # 为每个通道创建1D核（可分离：先列后行，等价于 2D 外积核卷积）
+        gv = g.view(1, 1, kernel_size, 1).repeat(channels, 1, 1, 1)  # (C,1,k,1)
+        gh = g.view(1, 1, 1, kernel_size).repeat(channels, 1, 1, 1)  # (C,1,1,k)
+        _cached = (gv, gh)
+        if len(_gcache) > 64:
+            _gcache.clear()
+        _gcache[_gkey] = _cached
+    gv, gh = _cached
     
     # 应用卷积（1D 两遍，SAME padding 与 2D 等价——列核只在 H 维 pad，行核只在 W 维 pad）
     #
@@ -288,21 +318,14 @@ def style_loss(x, y, gaussian_blur_radius=0, loss_weight=1.0):
 
     return float(loss_weight) * t.mean((gx - gy) ** 2)
 
-def dssim(x, y, max_val=1.0, filter_size=11, k1=0.01, k2=0.03):
-    """
-    计算结构相似性指数的差异 (DSSIM)
-    
+def _ssim_map(x, y, max_val=1.0, filter_size=11, k1=0.01, k2=0.03):
+    """DSSIM 的逐像素图，**不在空间维降维**。
+
     DSSIM = (1 - SSIM) / 2
-    
-    Args:
-        x: 第一个输入张量 (N, C, H, W)
-        y: 第二个输入张量 (N, C, H, W)
-        max_val: 像素值的最大值
-        filter_size: 高斯窗口大小
-        k1, k2: SSIM常数
-        
+
     Returns:
-        DSSIM值张量 (N, C, 1, 1)
+        (N, C, H-fs+1, W-fs+1) 的 dssim 图。原来 dssim() 在这里直接 mean，
+        拆出来是为了让 dssim_dual() 能用同一张图取两个不同窗口的平均值。
     """
     t = get_torch()
     import torch.nn.functional as F
@@ -386,13 +409,46 @@ def dssim(x, y, max_val=1.0, filter_size=11, k1=0.01, k2=0.03):
                ((mu_x_sq + mu_y_sq + c1 + eps) * (sigma_x_sq + sigma_y_sq + c2 + eps))
     ssim_map = ssim_map.clamp(-1.0, 1.0)
     
-    # 计算DSSIM
-    dssim_map = (1 - ssim_map) / 2
-    
-    # 在空间维度上取平均
-    dssim_val = t.mean(dssim_map, dim=[2, 3], keepdim=True)
-    
-    return dssim_val
+    # 计算DSSIM（不降维，交给调用方）
+    return (1 - ssim_map) / 2
+
+
+def dssim(x, y, max_val=1.0, filter_size=11, k1=0.01, k2=0.03):
+    """结构相似性差异 (DSSIM) 的标量均值，形状 (N, C, 1, 1)。"""
+    return _ssim_map(x, y, max_val, filter_size, k1, k2).mean(dim=[2, 3], keepdim=True)
+
+
+def dssim_dual(x, y, fs_big, fs_small, w_big=5.0, w_small=5.0,
+               max_val=1.0, k1=0.01, k2=0.03):
+    """两档窗口的 DSSIM 加权和，但**只做一次卷积链**。
+
+    SAEHD 的 loss 原本是 dssim(fs=35)*5 + dssim(fs=17)*5，src/dst 各一组，
+    每步 4 条完整 dssim 计算。但 `_ssim_map` 里 sigma 是**硬编码 1.5**，
+    filter_size 只改窗口大小 —— 而 sigma=1.5 的高斯权重在 |d|>8 处总和只有 8e-9：
+
+        |d|=5 → 1.0e-3   |d|=7 → 5.0e-6   |d|=8 → 1.8e-7
+        |d|=10 → 5.9e-11 |d|=17 → 3.4e-29
+
+    也就是说 fs=35 的 35 个抽头里有 33 个在乘 1e-29~1e-8 的数，
+    dssim(35) 与「dssim(17) 的图做中心裁剪后取均值」在数学上几乎同一个量
+    （face-like 数据实测相对差 1.85e-5）。所以 5*dssim(35) + 5*dssim(17)
+    本质上就是同一个量乘 10，却付了 4 条卷积链的代价。
+
+    这里只算一次 fs_small 的图，再从里面裁出 fs_big 对应的中心区域：
+    省掉一半 dssim 调用。实测 loss 段 125.1 → 61.9 ms/步，
+    loss 计算图峰值 1458 → 869 MiB，loss 数值相对差 3.3e-5（梯度等价）。
+    """
+    t = get_torch()
+    m = _ssim_map(x, y, max_val, fs_small, k1, k2)
+    fs_big = int(fs_big); fs_small = int(fs_small)
+    off = (fs_big - fs_small) // 2
+    h = x.shape[2] - fs_big + 1
+    w = x.shape[3] - fs_big + 1
+    if off <= 0 or h <= 0 or w <= 0:
+        # 窗口关系不成立（分辨率太小），退回全图均值
+        return float(w_big + w_small) * t.mean(m, dim=[2, 3], keepdim=True)
+    return (float(w_big) * m[:, :, off:off + h, off:off + w].mean(dim=[2, 3], keepdim=True)
+            + float(w_small) * m.mean(dim=[2, 3], keepdim=True))
 
 def _masked_mean_std(x, mask):
     """遮罩加权的逐通道均值/标准差（mask: (N,1,H,W)，与 x:(N,C,H,W) 广播）。"""
@@ -502,6 +558,7 @@ def register_ops():
     nn.space_to_depth = space_to_depth
     nn.gaussian_blur = gaussian_blur
     nn.dssim = dssim
+    nn.dssim_dual = dssim_dual
     nn.total_variation_mse = total_variation_mse
     nn.style_loss = style_loss
     nn.color_transfer_torch = color_transfer_torch
