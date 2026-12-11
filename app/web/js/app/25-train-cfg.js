@@ -314,17 +314,30 @@
           var seg = document.createElement("div");
           seg.className = "seg";
           if (r.k) seg.dataset.cfg = r.k;          /* 之前漏了这行：seg 既不被回填也不进 patch */
+          /* ★ 选中项按 r.v（声明的默认值）来，不是「永远第一个」。
+             原来写的是 if (i === 0) —— 结果 precision 的选项是
+             ["fp32","bf16","fp16","fp8"]，第 0 个刚好是 fp32，于是新建模型时
+             精度控件永远显示 fp32、r.v:"bf16" 被静默丢掉。用户不手动点一下
+             就是 fp32 训练（慢 2.5 倍）。下面 sel 分支一直是对的（sel.value = r.v），
+             只有 seg 漏了这一步。 */
           r.o.forEach(function (o, i) {
             var b = document.createElement("b");
             b.textContent = o;
             b.dataset.v = o;                       /* 业务值取这个，别取 textContent（会被翻译） */
-            if (i === 0) { b.className = "on"; seg.dataset.v0 = String(o); }
+            if (String(o) === String(r.v)) { b.className = "on"; seg.dataset.v0 = String(o); }
             b.addEventListener("click", function () {
               Array.prototype.forEach.call(seg.children, function (x) { x.classList.remove("on"); });
               b.classList.add("on");
             });
             seg.appendChild(b);
           });
+          /* 兜底：r.v 不在 o 里（或没声明 r.v）时选第一个，别让控件空着。
+             空着的 seg 在 collectCfgPatch 里会被整键跳过（它要求有 b.on），
+             那个键就从 patch 里消失、后端只能用它自己的默认值。 */
+          if (!seg.querySelector("b.on") && seg.firstChild) {
+            seg.firstChild.className = "on";
+            seg.dataset.v0 = String(seg.firstChild.dataset.v);
+          }
           cc.appendChild(seg);
         } else if (r.t === "sel") {
           var sel = document.createElement("select");
