@@ -139,6 +139,15 @@
       '<div class="cfgrow"><span class="cl"></span><span class="cd"></span><span class="cc">' +
       '<button class="mini" id="nmCancel">退出新建</button></span></div>';
 
+    /* ★ 把 <select class="mgsel"> 换成主题化的 .dd 下拉。
+       漏了这一步的话，架构 / 子分支两个下拉还是操作系统画的弹层：
+       蓝色高亮、没有过渡，跟旁边的输入框、下面的参数页完全是两个世界。
+       其他页面都有这一步（00-core / 25-train-cfg / 32-mask-page /
+       41-dataset-cfg），只有这里的内联 innerHTML 之后忘了调。
+       必须在 nmSyncArchi() 之前：enhance 会保留原生 select 作为 value 载体，
+       但会把真正显示的文字搬到 .ddtxt 里，晚于同步就会出现按钮文字和选中项不同步。 */
+    try { if (window.__enhanceSelects) window.__enhanceSelects(host); } catch (e) {}
+
     nmSyncArchi();
     i18nRefresh();
     $("nmArchi").addEventListener("change", nmSyncArchi);
