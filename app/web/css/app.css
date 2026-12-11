@@ -7032,5 +7032,20 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
   border-radius: 2px;
   background: var(--accent);
   transition: width .35s linear;
+
+/* 设备自检：正在测算那一行的脉动点 */
+.devpulse { display: inline-flex; gap: 4px; vertical-align: middle; }
+.devpulse i {
+  display: block; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent); opacity: .25;
+  animation: devpulse 1.2s ease-in-out infinite;
+}
+.devpulse i:nth-child(2) { animation-delay: .18s; }
+.devpulse i:nth-child(3) { animation-delay: .36s; }
+@keyframes devpulse {
+  0%, 100% { opacity: .25; transform: scale(.85); }
+  50%      { opacity: 1;   transform: scale(1); }
+}
+
 }
 

@@ -75,13 +75,25 @@
     '<td style="color:var(--ink-3)">波动</td>' +
     '<td style="color:var(--ink-3)">相对 fp32</td></tr>';
 
-  /* 一行基准。state: 'pending' 占位 / 'done' 有数 / 'skip' 不支持 / 'fail' 出错 */
-  function benchRow(name, r) {
+  /* 一行基准。
+     r === undefined -> 还没轮到，显示「排队中」
+     r === 'running' -> 正在测这一组，显示脉动条 + 实时秒数
+     否则            -> 已完成，显示数字
+  */
+  function benchRow(name, r, elapsed) {
     var ms, tf, cv, rel;
-    if (!r) {
-      // 占位：还没轮到
+    if (r === undefined) {
       return '<tr data-dtype="' + name + '"><td class="mono">' + name + "</td>" +
-             '<td colspan="4" style="color:var(--ink-3)">排队中…</td></tr>';
+             '<td colspan="4" style="color:var(--ink-3)">排队中</td></tr>';
+    }
+    if (r === "running") {
+      // 真实在跑：脉动条 + 秒数。用户能看出这一组正在干活，不是假的。
+      var sec = (elapsed || 0).toFixed(1);
+      return '<tr data-dtype="' + name + '"><td class="mono">' + name + "</td>" +
+             '<td colspan="4"><span class="devpulse">' +
+             '<i></i><i></i><i></i></span>' +
+             '<span style="color:var(--ink-3);margin-left:10px">测算中 ' + sec +
+             's / 10s（前 5 秒热身）</span></td></tr>';
     }
     if (r.ok === false) {
       return '<tr data-dtype="' + name + '"><td class="mono">' + name + "</td>" +
@@ -106,6 +118,10 @@
            '<td class="mono">' + rel + "</td></tr>";
   }
 
+  var runningName = null;      // 当前正在测的 dtype
+  var runningT0 = 0;           // 那一组的开始时间戳
+  var pulseTimer = null;
+
   function paintBench() {
     var t = el("devBench");
     if (!t) return;
@@ -113,9 +129,25 @@
     rows.forEach(function (r) { if (r && r.dtype) byName[r.dtype] = r; });
     var h = BENCH_HEAD;
     ["fp32", "fp16", "bf16"].forEach(function (n) {
-      h += benchRow(n, byName[n]);
+      if (byName[n] !== undefined) {
+        h += benchRow(n, byName[n]);
+      } else if (n === runningName) {
+        h += benchRow(n, "running", (Date.now() - runningT0) / 1000);
+      } else {
+        h += benchRow(n, undefined);
+      }
     });
     t.innerHTML = h;
+  }
+
+  /* 正在测的那行每 200ms 刷一次秒数 —— 让「在干活」这件事可见。 */
+  function pulseStart() {
+    pulseStop();
+    pulseTimer = setInterval(paintBench, 200);
+  }
+
+  function pulseStop() {
+    if (pulseTimer) { clearInterval(pulseTimer); pulseTimer = null; }
   }
 
   function paintVerdict(d, notes) {
@@ -262,14 +294,24 @@
         // 串行跑三组 —— 不能并行：抢显存和算力，每组结果都会失真
         return ["fp32", "fp16", "bf16"].reduce(function (chain, name) {
           return chain.then(function () {
+            // 把这一组标成「正在测」——表格里那行会显示脉动条 + 实时秒数，
+            // 而不是含糊的「排队中」。
+            runningName = name;
+            runningT0 = Date.now();
+            paintBench();
+            pulseStart();
             if (st) st.textContent = "正在测 " + name + "（每组 10 秒：前 5 秒热身，后 5 秒统计）";
             return jget("/api/perf/bench/" + name)
               .then(function (r) {
+                runningName = null;
+                pulseStop();
                 rows.push(r);
                 paintBench();
                 return r;
               })
               .catch(function (e) {
+                runningName = null;
+                pulseStop();
                 rows.push({ ok: false, dtype: name, note: (e && e.message) || "请求失败" });
                 paintBench();
               });
@@ -292,9 +334,14 @@
         if (st) st.textContent = "";
       })
       .catch(function (e) {
+        runningName = null;
+        pulseStop();
+        paintBench();
         if (st) st.textContent = "失败：" + (e && e.message ? e.message : e);
       })
       .then(function () {
+        runningName = null;
+        pulseStop();
         busy = false;
         btn.disabled = false;
         btn.textContent = old;
