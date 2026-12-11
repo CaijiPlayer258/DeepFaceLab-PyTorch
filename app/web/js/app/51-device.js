@@ -11,8 +11,46 @@
   "use strict";
 
   var busy = false;
+  var last = null;          // 最后一次结果，复制按钮用
 
   function el(id) { return document.getElementById(id); }
+
+  /* 把结果拼成一段纯文本，方便贴到 issue / 聊天里。
+     刻意用等宽对齐、不用 markdown 表格 —— 微信、QQ、GitHub issue 里都能直接看。 */
+  function report(d) {
+    var L = [];
+    L.push('== 设备自检 ==');
+    L.push('系统     : ' + (d.os || '-'));
+    L.push('Python   : ' + (d.python || '-'));
+    L.push('PyTorch  : ' + (d.torch || '-'));
+    if (d.cuda) L.push('CUDA     : ' + d.cuda);
+    if (d.cudnn) L.push('cuDNN    : ' + d.cudnn);
+    L.push('CPU      : ' + (d.cpu || '-') + (d.cpu_count ? ' / ' + d.cpu_count + ' 核' : ''));
+    if (d.ram_gb) L.push('内存     : ' + d.ram_gb + ' GB');
+    (d.gpus || []).forEach(function (g) {
+      L.push(('GPU ' + g.index).padEnd(9) + ': ' + g.name + ' / ' + g.sm + ' / ' + g.vram_gb + ' GB');
+    });
+    if (d.cap) {
+      L.push('能力     : fp16TC=' + (d.cap.fp16_tc ? 'Y' : 'N') +
+             '  bf16=' + (d.cap.bf16 ? 'Y' : 'N') +
+             '  TF32=' + (d.cap.tf32 ? 'Y' : 'N'));
+    }
+    L.push('');
+    L.push('卷积基准  4x256x256x256 / 3x3 / 309 GFLOP');
+    L.push('精度    耗时         吞吐             相对fp32');
+    var base = null;
+    (d.bench || []).forEach(function (r) { if (r.dtype === 'fp32' && r.tflops) base = r.tflops; });
+    (d.bench || []).forEach(function (r) {
+      var rel = (r.tflops && base) ? (r.tflops / base).toFixed(2) + 'x' : '-';
+      var ms = (r.ms == null) ? (r.note || '-') : (r.ms + ' ms');
+      var tf = (r.tflops == null) ? '-' : (r.tflops + ' TFLOPS');
+      L.push(r.dtype.padEnd(7) + ms.padEnd(13) + tf.padEnd(17) + rel);
+    });
+    L.push('');
+    if (d.verdict) L.push('结论: ' + d.verdict);
+    (d.notes || []).forEach(function (n) { L.push('提示: ' + n); });
+    return L.join('\n');
+  }
 
   function row(k, v, mono) {
     return '<tr><td style="width:150px;color:var(--ink-3)">' + k +
@@ -81,6 +119,9 @@
     verdict.innerHTML = v.join("<br>");
 
     el("devOut").style.display = "";
+    last = d;
+    var cp = el("devCopy");
+    if (cp) cp.classList.remove("hide");
     var hint = el("devHint");
     if (hint) hint.textContent = "已测得（" + new Date().toLocaleTimeString() + "）";
   }
@@ -112,11 +153,48 @@
       });
   }
 
+  /* 复制。优先用 navigator.clipboard（需要 https 或 localhost），
+     失败退回 textarea + execCommand —— Electron 里 file:// 打开时前者不可用。 */
+  function copyOut() {
+    if (!last) return;
+    var txt = report(last);
+    var btn = el("devCopy");
+    var st = el("devState");
+    function done(ok) {
+      if (st) {
+        st.textContent = ok ? "已复制到剪贴板" : "复制失败，请手动选中";
+        setTimeout(function () { if (st) st.textContent = ""; }, 2500);
+      }
+    }
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = txt;
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      done(ok);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () { done(true); }, fallback);
+    } else {
+      fallback();
+    }
+  }
+
   function init() {
     var btn = el("devRun");
     if (btn && !btn.__bound) {
       btn.__bound = true;
       btn.addEventListener("click", run);
+    }
+    var cp = el("devCopy");
+    if (cp && !cp.__bound) {
+      cp.__bound = true;
+      cp.addEventListener("click", copyOut);
     }
   }
 
