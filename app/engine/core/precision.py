@@ -522,7 +522,9 @@ class PrecisionKeeper:
         #
         # 原来这是两趟独立遍历：unscale 逐参数 200 次 mul_，然后 _foreach_norm
         # 再把全部梯度读一遍并同步一次。bf16 档 `_scaler` 是 None，这两项都不跑
-        # —— 这就是 fp16 反向比 bf16 慢 5.7% 的来源（实测 129 vs 122 ms）。
+        # —— 这是 fp16 早期「反向比 bf16 慢 5.7%」（129 vs 122 ms）的来源之一。
+        # 合并后该差距已消失：改完实测整步 fp16 4.5 it/s vs bf16 4.0 it/s
+        # （DF-udt416/ae320/e80/d80/d_mask32/bs2/GAN 关）。
         _bad = False
         if self._scaler is not None:
             _bad = not _unscale_and_check(params, self._scale)

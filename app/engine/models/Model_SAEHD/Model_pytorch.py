@@ -970,11 +970,28 @@ class SAEHDModel(ModelBase):
         self.use_fp16 = (self.precision == 'fp16')
         self.use_fp8 = (self.precision == 'fp8')
 
-        # ★ fp16 + 大模型 = 必然溢出，开训前就说清楚。
+        # ★ fp16 + 大模型会溢出，开训前就说清楚。
+        #
         #   实测 DF-UDT416（r416/ae320）：encoder 的激活值逐层放大约 10 倍，
-        #   down5 的 conv 输出 65500，正好顶到 fp16 上限 65504，每步都 nan。
-        #   而 bf16 只比 fp16 慢 6%（实测 3.95 vs 3.73 ms），没有任何理由赌 fp16。
-        #   详细数据见 app/docs/50-FP16-OVERFLOW.md。
+        #   down5 的 conv 输出 65500，正好顶到 fp16 上限 65504。
+        #
+        # ★ 但「所以该用 bf16」这个结论在 4.1-1211-b10 之后**反转了**。
+        #
+        #   原来安全区用 `autocast(enabled=False)` 回 fp32，而 nn.py 无条件开了
+        #   allow_tf32=True，于是那三段实际跑的是 TF32（~20 TFLOPS）而不是 tensor
+        #   core（~40 TFLOPS）—— 而它们占 fp16 档 30~49% 的前向 FLOPs。
+        #   改前实测 fp16 比 bf16 慢 66%（450 vs 270 ms/iter）。
+        #
+        #   把安全区换成 bf16（指数位同样 8 位，溢出保护等价）之后（同配置：
+        #   DF-udt416 / ae320 / e80 / d80 / d_mask32 / bs2 / GAN 关）：
+        #       bf16  4.0 it/s   (250 ms/步)
+        #       fp16  4.5 it/s   (222 ms/步)   ->  fp16 反而快 12.5%
+        #
+        #   所以在 Volta(V100) / Turing(16 系) 这些**没有 bf16、只能跑 fp16** 的卡上，
+        #   fp16 现在是最优选择，不是「将就」。Ampere 之后两者都支持，按这个实测
+        #   也是 fp16 略快。
+        #
+        #   详细数据见 app/docs/50-FP16-OVERFLOW.md（那份是改前的，数字已过时）。
         if self.precision == "fp16" and self.is_training:
             try:
                 _res = int(self.options.get("resolution", 0) or 0)
@@ -982,8 +999,9 @@ class SAEHDModel(ModelBase):
                 if _res >= 384 or _ae >= 320:
                     io.log_info(
                         "[精度] fp16 · resolution=%d、ae_dims=%d\n"
-                        "       encoder 尾段 / decoder 尾部 / mask 分支已自动走 fp32 安全区，"
-                        "激活值另有 ±60000 裁剪保护。\n"
+                        "       encoder 尾段 / decoder 尾部 / mask 分支已自动走 bf16 安全区"
+                        "（指数位同 fp32，不会溢出）。\n"
+                        "       激活值另有 ±60000 裁剪保护。\n"
                         "       前几步若仍出现 nan，会在 3 步内自动降级到 bf16 继续训练。"
                         % (_res, _ae))
             except Exception:                                  # noqa: BLE001

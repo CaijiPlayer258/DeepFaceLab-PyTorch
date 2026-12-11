@@ -124,14 +124,41 @@ def _no_autocast():
         return nullcontext()
 
 
-# 调试开关：DFL_FP16_SAFE=0 关掉所有 fp32 安全区，整网走纯 fp16。
-#
-# 为什么要它：fp16 比 bf16 慢 ~66%（实测 450 vs 270 ms/iter）。慢的来源就是
-# 这几段 fp32 安全区 —— 每次 forward 都要 float() 转换 + fp32 卷积 + half() 转回，
-# 中间还有 fp32 的内存带宽翻倍。留这个开关是为了能**量化**那部分代价：
-# 关掉后速度应该回到 bf16 的水平，那就证明慢全部来自安全区，而不是 fp16 本身。
+# 调试开关：DFL_FP16_SAFE=0 关掉所有安全区，整网走纯 fp16。
 #
 # ⚠️ 关掉会 nan（激活会冲过 65504），只用来做对照测量，不能拿来训练。
+#
+# ---- 安全区从 fp32 改成 bf16 的历史记录（2026-12-11, 4.1-1211-b10）----
+#
+# 原设计：这三段用 `_no_autocast()`（= autocast enabled=False）回到 fp32 保溢出，
+# 实测代价是 **fp16 比 bf16 慢 66%**（450 vs 270 ms/iter，DF-UDT416）。那条数据
+# 一直留在这段注释里，让后来的人以为「fp16 就是慢」。
+#
+# 真实原因不是 fp16 慢，而是：`nn.py` 无条件设了 `torch.backends.cudnn.allow_tf32
+# = True`，所以 `enabled=False` 之后跑的是 **TF32**（~20 TFLOPS），不是 tensor core
+# （~40 TFLOPS）。而安全区占 fp16 档 30~49% 的前向 FLOPs —— 这一块全掉了档。
+#
+# 而安全区存在的理由只有「上溢」，上溢只取决于**指数位**：TF32 和 bf16 的指数位
+# 都是 8 位（范围 3.4e38），fp16 只有 5 位（65504）。所以把安全区从 fp32 换成
+# bf16，溢出保护完全等价（实测 bf16(3.974e6)=3.98e6 有限 / fp16(3.974e6)=inf），
+# 但回到了真正的 tensor core，且中间张量字节从 4 降到 2。
+#
+# 改完的实测（DF-udt416 / ae320 / e80 / d80 / d_mask32 / bs2 / GAN 关）：
+#     bf16  4.0 it/s   (250 ms/步)
+#     fp16  4.5 it/s   (222 ms/步)   ->  fp16 反而快 12.5%
+#
+# 也就是说原来那 66% 的惩罚不只是抵消了 fp16 本该有的 7% 优势，还多赔了 27%。
+# 现在 fp16 在 Volta(V100) / Turing(16 系) 这些没有 bf16、只能跑 fp16 的卡上，
+# 是真的比「假装有 bf16」更快。
+#
+# 实现：`_no_autocast()` 现在返回 `torch.amp.autocast('cuda', dtype=bfloat16)`。
+# 实测内层 autocast 能正确覆盖外层 fp16：
+#     外层 fp16 autocast      -> float16
+#     嵌套内层 autocast(bf16) -> bfloat16
+#     退出后                  -> float16
+# 且 bf16/fp32 档 `_in_fp16_autocast()` 返回 False，根本不进安全区，零影响。
+#
+# 回退：DFL_SAFE_ZONE=fp32。
 _FP16_SAFE = str(__import__("os").environ.get("DFL_FP16_SAFE", "1")).strip().lower() \
     not in ("0", "off", "no", "false")
 
