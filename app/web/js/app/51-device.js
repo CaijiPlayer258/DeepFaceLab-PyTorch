@@ -126,6 +126,39 @@
     if (hint) hint.textContent = "已测得（" + new Date().toLocaleTimeString() + "）";
   }
 
+  /* 三组基准，每组跑 10 秒（前 5 秒热身丢弃、后 5 秒统计）。
+     总时长约 30 秒 —— 太短会量到降频/时钟爬坡这些瞬态（实测同一台机器
+     两次点出来的 fp16 倍率能差一倍）。 */
+  var TOTAL_S = 30;
+  var skelTimer = null;
+
+  function skelStart() {
+    var sk = el("devSkel"), out = el("devOut"), bar = el("devSkelBar"), txt = el("devSkelTxt");
+    if (sk) sk.classList.remove("hide");
+    if (out) out.style.display = "none";
+    var t0 = Date.now();
+    if (bar) bar.style.width = "0%";
+    function tick() {
+      var sec = (Date.now() - t0) / 1000;
+      // 进度按 30 秒估；超过就卡在 97%，别让它到 100% 却还在跑
+      var pct = Math.min(97, sec / TOTAL_S * 100);
+      if (bar) bar.style.width = pct.toFixed(1) + "%";
+      if (txt) {
+        var who = sec < 10 ? "fp32" : (sec < 20 ? "fp16" : "bf16");
+        txt.textContent = "已用 " + sec.toFixed(1) + " 秒 · 正在测 " + who +
+                          "（每组 10 秒：前 5 秒热身，后 5 秒统计）";
+      }
+    }
+    tick();
+    skelTimer = setInterval(tick, 200);
+  }
+
+  function skelStop() {
+    if (skelTimer) { clearInterval(skelTimer); skelTimer = null; }
+    var sk = el("devSkel");
+    if (sk) sk.classList.add("hide");
+  }
+
   function run() {
     if (busy) return;
     var btn = el("devRun"), st = el("devState");
@@ -134,7 +167,8 @@
     btn.disabled = true;
     var old = btn.textContent;
     btn.textContent = "测量中…";
-    if (st) st.textContent = "跑 3 组卷积，约 1 秒";
+    if (st) st.textContent = "";
+    skelStart();
 
     fetch("/api/perf/device", { cache: "no-store" })
       .then(function (r) { return r.json(); })
@@ -144,9 +178,11 @@
         if (st) st.textContent = "";
       })
       .catch(function (e) {
+        skelStop();
         if (st) st.textContent = "失败：" + (e && e.message ? e.message : e);
       })
       .then(function () {
+        skelStop();
         busy = false;
         btn.disabled = false;
         btn.textContent = old;

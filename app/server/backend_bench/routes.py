@@ -194,30 +194,59 @@ def perf_device():
     #   不饱。拿这个数字去判断「fp16 有没有用」会得出错误结论。
     # 256² 下每个 tile 的 K 方向累加长度够长，才量得到真实的 TC 吞吐。
     #
+    # ★★ 计时方式：每组跑 10 秒，**丢弃前 5 秒、只统计后 5 秒**。
+    #
+    #   原因（实测踩到过）：这台 65W 笔记本上，同一个按钮点两次，fp16/fp32 的
+    #   倍率能从 1.25 跳到 2.24 —— fp32 慢了 19%、fp16 快了 50%。短样本（原来只
+    #   跑 4 次迭代，不到 1 秒）量到的主要是首轮降频、cuDNN 算法切换、显存时钟
+    #   爬坡这些瞬态，根本不是稳态吞吐。
+    #
+    #   前 5 秒是热身：让 GPU 进入持续负载状态（功耗/温度/时钟稳定下来），后 5 秒
+    #   才是真正要的数字。这也和训练的真实场景一致 —— 训练是持续满载，不是突发。
+    #
     # FLOPs = 2 * N * K * C * 9 * H * W = 2*4*256*256*9*256*256 ≈ 309 GFLOP/次。
     # 显存：输入 4*256*256*256*2B = 134 MB（fp16），加输出峰值约 400 MB。
-    # 迭代 4 次取平均：fp32 约 0.2 秒、fp16 约 0.03 秒，总共不到 1 秒。
     try:
         import time as _t
         N, C, H, W, K = 4, 256, 256, 256, 256
         flops = 2.0 * N * K * C * 9 * H * W
         dev = torch.device("cuda:0")
+        WARMUP_S, SAMPLE_S = 5.0, 5.0          # 前 5 秒丢弃，后 5 秒统计
 
         def run(dtype):
             x = torch.randn(N, C, H, W, device=dev, dtype=dtype)
             w = torch.randn(K, C, 3, 3, device=dev, dtype=dtype)
             b = torch.randn(K, device=dev, dtype=dtype)
-            for _ in range(2):                      # 预热：让 cuDNN 选好算法
-                torch.nn.functional.conv2d(x, w, b, padding=1)
-            torch.cuda.synchronize()
+            conv = lambda: torch.nn.functional.conv2d(x, w, b, padding=1)
+
+            # 阶段一：热身。让 cuDNN 定好算法、GPU 时钟爬到稳态。
+            # 这段的耗时不进入统计，只用来把状态推到位。
             t0 = _t.perf_counter()
-            for _ in range(4):
-                torch.nn.functional.conv2d(x, w, b, padding=1)
+            while _t.perf_counter() - t0 < WARMUP_S:
+                conv()
             torch.cuda.synchronize()
-            ms = (_t.perf_counter() - t0) / 4 * 1000
+
+            # 阶段二：采样。逐次记录，最后取平均 —— 用逐次而不是总量，
+            # 是为了能算出波动（std），判断这一次测得稳不稳。
+            samples = []
+            t1 = _t.perf_counter()
+            while _t.perf_counter() - t1 < SAMPLE_S:
+                torch.cuda.synchronize()           # 每次单独计时，避免排队误差
+                ts = _t.perf_counter()
+                conv()
+                torch.cuda.synchronize()
+                samples.append((_t.perf_counter() - ts) * 1000)
+
             del x, w, b
             torch.cuda.empty_cache()
-            return ms, flops / (ms / 1000) / 1e12
+
+            if not samples:
+                raise RuntimeError("采样窗口内没有完成任何一次卷积")
+            ms = sum(samples) / len(samples)
+            mean = ms
+            var = sum((s - mean) ** 2 for s in samples) / len(samples)
+            std = var ** 0.5
+            return ms, flops / (ms / 1000) / 1e12, len(samples), std
 
         for name, dt, why in (
             ("fp32", torch.float32, ""),
@@ -229,12 +258,16 @@ def perf_device():
                                       "note": "sm_%d%d 不支持 bf16" % (cap_major, cap_minor)})
                 continue
             try:
-                ms, tf = run(dt)
+                ms, tf, n, std = run(dt)
                 info["bench"].append({"dtype": name, "ms": round(ms, 2),
-                                      "tflops": round(tf, 2), "note": why})
+                                      "tflops": round(tf, 2), "note": why,
+                                      "samples": n, "std_ms": round(std, 3),
+                                      "cv": round(std / ms * 100, 1) if ms else None})
             except Exception as e:
                 info["bench"].append({"dtype": name, "ms": None, "tflops": None,
                                       "note": str(e)[:90]})
+        info["method"] = "每组跑 %d 秒，丢弃前 %d 秒，统计后 %d 秒" % (
+            WARMUP_S + SAMPLE_S, WARMUP_S, SAMPLE_S)
 
         # 结论：fp16 / fp32 的倍率
         d = {r["dtype"]: r["tflops"] for r in info["bench"] if r.get("tflops")}

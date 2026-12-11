@@ -1640,6 +1640,17 @@
             <button class="btn" id="devRun" type="button">运行自检</button>
             <span id="devState" class="hint"></span>
           </div>
+          <!-- 骨架屏：测量要跑 3 组 x 10 秒（前 5 秒热身、后 5 秒统计），
+               不占位的话这 30 秒就是一片空白，看着像卡死。 -->
+          <div id="devSkel" class="hide">
+            <div class="devskel-row"><i style="width:22%"></i><i style="width:48%"></i></div>
+            <div class="devskel-row"><i style="width:22%"></i><i style="width:38%"></i></div>
+            <div class="devskel-row"><i style="width:22%"></i><i style="width:44%"></i></div>
+            <div class="devskel-row"><i style="width:22%"></i><i style="width:34%"></i></div>
+            <div class="devskel-row"><i style="width:22%"></i><i style="width:41%"></i></div>
+            <div class="devskel-bar"><i id="devSkelBar"></i></div>
+            <div class="hint" id="devSkelTxt" style="margin-top:8px">准备中…</div>
+          </div>
           <div id="devOut" style="display:none">
             <table class="t" id="devInfo"></table>
             <div style="margin-top:12px" id="devBenchWrap">
