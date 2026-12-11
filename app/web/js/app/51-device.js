@@ -75,28 +75,18 @@
     '<td style="color:var(--ink-3)">波动</td>' +
     '<td style="color:var(--ink-3)">相对 fp32</td></tr>';
 
-  /* 骨架块：一个灰条 + shimmer 扫描。宽度按列不同，模拟真实数字的长度。 */
-  function skel(w, cls) {
-    return '<span class="devbar' + (cls ? " " + cls : "") + '" style="width:' + w + 'px"></span>';
+  /* 骨架块：灰条 + shimmer 扫描，宽度按列不同以模拟真实数字的长度。 */
+  function skel(w) {
+    return '<span class="devbar" style="width:' + w + 'px"></span>';
   }
 
   /* 一行基准。
-     r === undefined -> 还没轮到，整行是更淡的骨架块
-     r === 'running' -> 正在测，整行是亮骨架块 + shimmer
-     否则            -> 已完成，显示数字
+     r === undefined 或 'running' -> 骨架块（未完成的都用同一套，不做颜色区分）
+     否则                          -> 已完成，显示数字
   */
   function benchRow(name, r) {
     var ms, tf, cv, rel;
-    if (r === undefined) {
-      // 还没轮到：骨架块但很淡，表示「有这块但还没动」
-      return '<tr data-dtype="' + name + '"><td class="mono">' + name + "</td>" +
-             '<td>' + skel(56, "dim") + "</td>" +
-             '<td>' + skel(78, "dim") + "</td>" +
-             '<td>' + skel(38, "dim") + "</td>" +
-             '<td>' + skel(46, "dim") + "</td></tr>";
-    }
-    if (r === "running") {
-      // 正在跑：亮骨架块 + shimmer 扫过，这才是「骨架屏」
+    if (r === undefined || r === "running") {
       return '<tr data-dtype="' + name + '"><td class="mono">' + name + "</td>" +
              '<td>' + skel(56) + "</td>" +
              '<td>' + skel(78) + "</td>" +
