@@ -438,17 +438,14 @@
           var _last = d.history[d.history.length - 1] || [];
           var sig = hs.length + ":" + hs[hs.length - 1] + ":" + hd[hd.length - 1] +
                     ":" + _last.length + ":" + (hp.d_gan[hp.d_gan.length - 1] || 0);
-          /* ★ 曲线每 5 秒才重绘一次（左侧那些状态数字仍是每 2 秒刷新）。
+          /* 曲线跟着轮询（2 秒）重画，不再额外节流。
            *
-           * 这张图每重画一次要光栅化近万个矢量顶点，而 2 秒里训练只前进
-           * 七八步 —— 曲线形状根本来不及变，白画。实测训练页那个标签页
-           * 能占掉 91.5% 的 GPU 3D 引擎（关掉回到 8.2%），训练步时 269 → 572 ms。
-           * 降到 5 秒后重绘次数少 60%，曲线看不出差别。
+           * 曾经为了压 GPU 占用把它限到 5 秒 —— 但后来查明真正的元凶是 app.css
+           * 里两处 infinite 动画（.live 的 box-shadow 脉冲、.runstat.busy 的
+           * transform 缩放），它们让合成器永不休息。那两处改静态之后，光栅化
+           * 7800 个顶点的成本可以忽略，没必要再牺牲曲线刷新率。
            */
-          var _now = Date.now();
-          var _chartDue = !window.__chartNext || _now >= window.__chartNext;
-          if (box && sig !== window.__chartSig && _chartDue) {
-            window.__chartNext = _now + 5000;
+          if (box && sig !== window.__chartSig) {
             window.__chartSig = sig;
             window.__chartLive = true;
             box.innerHTML = chartSVG({ src: hs, dst: hd, parts: hp });
