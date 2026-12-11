@@ -180,15 +180,14 @@
     t.innerHTML = h;
   }
 
-  /* 正在测的那行每 200ms 刷一次秒数 —— 让「在干活」这件事可见。 */
-  function pulseStart() {
-    pulseStop();
-    pulseTimer = setInterval(paintBench, 200);
-  }
-
-  function pulseStop() {
-    if (pulseTimer) { clearInterval(pulseTimer); pulseTimer = null; }
-  }
+  /* ★ 曾经这里每 200ms 调一次 paintBench() 来刷秒数 —— 那是骨架屏不闪的根因。
+     paintBench() 是 `t.innerHTML = h`，每次重画都把 .devbar 元素整个重建，
+     CSS 动画随之从 0 重新开始：1.6s 的 sk-pulse 只走到 200ms（opacity ≈ .93）
+     就被重置，看起来永远停在接近满值的位置，等于不动。
+     
+     现在不重画了 —— 骨架块自己会闪（CSS 负责），进度由顶部进度条表达。
+     表格只在「开始测某组」「某组测完」这两个真实状态变化时重画一次。 */
+  function pulseStop() { }   // 保留调用点，不再做定时重画
 
   function paintVerdict(d, notes) {
     var box = el("devVerdict");
