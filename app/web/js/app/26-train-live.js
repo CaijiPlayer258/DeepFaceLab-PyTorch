@@ -337,7 +337,69 @@
     if (m && m.name) window.__runModel = m;
     var rm = (m && m.name) ? m : window.__runModel;
     if (TRAIN_POLL) clearInterval(TRAIN_POLL);
+
+    /* ★ 给训练页的元素装一层「值没变就不写」的保护。
+     *
+     * 每次轮询会执行 70+ 次 textContent 赋值、4 次 style.width、14 次
+     * style.display。这些赋值哪怕写的是同一个字符串，浏览器仍然要让样式
+     * 失效、重新计算、再决定要不要重绘 —— 每 2 秒白做一轮。
+     *
+     * 做法：在元素实例上盖一个 setter，值相同直接 return，连原型上的原生
+     * setter 都不碰。只盖 #p-run 下面的元素，别的地方不受影响。
+     */
+    var _txDesc = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+    function _guardText(el) {
+      if (!el || el.__txG || !_txDesc || !_txDesc.set) return;
+      el.__txG = 1;
+      Object.defineProperty(el, "textContent", {
+        configurable: true,
+        get: function () { return _txDesc.get.call(this); },
+        set: function (v) {
+          var s = (v == null ? "" : String(v));
+          if (_txDesc.get.call(this) === s) return;   /* 值没变：不碰 DOM */
+          _txDesc.set.call(this, s);
+        }
+      });
+    }
+    /* 同样的道理用在 style.width / style.display 上。
+     * 这两个是 CSSStyleDeclaration 上的访问器属性，也能在实例上盖一层。
+     * 进度条那种宽度每次轮询都写同一个百分比的情况不少。 */
+    function _guardStyle(el, prop) {
+      if (!el || !el.style) return;
+      var key = "__gs_" + prop;
+      if (el[key]) return;
+      var proto = Object.getPrototypeOf(document.documentElement.style) ||
+                  (typeof CSSStyleDeclaration !== "undefined" ? CSSStyleDeclaration.prototype : null);
+      if (!proto) return;
+      var d = Object.getOwnPropertyDescriptor(proto, prop);
+      if (!d || !d.set) return;
+      el[key] = 1;
+      Object.defineProperty(el.style, prop, {
+        configurable: true,
+        get: function () { return d.get.call(this); },
+        set: function (v) {
+          var s = (v == null ? "" : String(v));
+          if (d.get.call(this) === s) return;
+          d.set.call(this, s);
+        }
+      });
+    }
+
+    function _guardAll() {
+      var root = document.getElementById("p-run");
+      if (!root || root.__txAll) return;
+      root.__txAll = 1;
+      var all = root.querySelectorAll("*");
+      for (var _i = 0; _i < all.length; _i++) {
+        _guardText(all[_i]);
+        _guardStyle(all[_i], "width");
+        _guardStyle(all[_i], "display");
+      }
+      _guardText(root);
+    }
+
     function tick() {
+      _guardAll();
       fetch("/api/train/status").then(function (r) { return r.json(); }).then(function (d) {
         window.__lastTrain = d;
         /* 模块加载失败的常驻横幅：内容是后端给的 warnings[]（状态，不是一次性事件），
