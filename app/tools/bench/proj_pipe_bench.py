@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """流水线冒烟：直接在进程里跑 _proj_pipe.run（不走 HTTP），可指定帧数。"""
 import sys, os, json, shutil, time
-sys.path.insert(0, r"D:/MyProject/DeepFaceLab-PyTorch-4.1/app")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "app"))
 import server.app as A
 from server import routes_merge as rm
 from pathlib import Path

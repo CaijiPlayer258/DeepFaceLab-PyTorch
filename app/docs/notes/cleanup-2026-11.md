@@ -13,7 +13,7 @@ vendor 里审计标「必须留」的部分。
 
 | 步骤 | 提交 | 做了什么 | 回收 | 验证 |
 |---|---|---|---|---|
-| 1a | `62e8bd2` | `_enc4k_bench/` 里被 docs/29 引用的 6 个测量脚本 + `REPORT_4K_encoder.md`（+ 被报告引用的 DESIGN 文档）→ `app/tools/bench/enc4k/`；顺带把脚本里写死的 `D:/MyProject/...` 改成按 `__file__` 定位，外部素材走 `ENC4K_EASY_SRC`；docs/29 路径同步 | 0（搬迁） | py_compile 6 个脚本 exit 0 |
+| 1a | `62e8bd2` | `_enc4k_bench/` 里被 docs/29 引用的 6 个测量脚本 + `REPORT_4K_encoder.md`（+ 被报告引用的 DESIGN 文档）→ `app/tools/bench/enc4k/`；顺带把脚本里写死的绝对路径改成按 `__file__` 定位，外部素材走 `ENC4K_EASY_SRC`；docs/29 路径同步 | 0（搬迁） | py_compile 6 个脚本 exit 0 |
 | 1b/1c | `aeb9ec2` | `experiments/` 10 份 md → `app/docs/notes/experiments/`（`<子目录>.md`，附 README）；删 `experiments/` 与 `_enc4k_bench/` | **4362.3 MB**（experiments 70.57 + enc4k 4291.71） | compileall 0 · import 0 · `seamless_mod()` 从新路径加载成功 |
 | 2 | 无提交 | 删根下 `_refs.json` `_refs2.json` `_probe_export.py` `_electron_backend.log`、空目录 `_common/`、`app/engine/__pycache__`、`MergeStudio/workspace/preview_cache/`（`audio.m4a` 本来就不在） | 0.06 MB + 4 个空目录 | compileall 0 · import 0 · git status 干净（全是未跟踪，没有可提交的东西） |
 | 3 | `146f71d` | 引擎死代码 `git mv` → `app/docs/legacy-reference/`：MaskProcessor（32）、MergeStudio/api + `__main__` + arcface + model_converter（11）、DataAugmenter（3）、core/qtex（6）、core/biliauth 5 个（留 cookie_store）、archi_spec、ExportDFM、serve_angle_view、modelhub/onnx 6 个转换脚本；删 `assets/screenshots`（7 张） | **4.51 MB** 净删（另有 0.40 MB 转成归档） | compileall 0 · import 0 · fused 导出 PASS 20 / FAIL 0（120 帧、音轨在、无 cache） |

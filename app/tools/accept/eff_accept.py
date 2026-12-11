@@ -420,7 +420,7 @@ def main(argv=None):
         head("A  正常路径：detector=tinymog（界面发的）")
         st, d = post("/api/merge/export", {
             "video": str(clip), "fused": 1, "detector": "tinymog", "model": model,
-            "settings": SETTINGS, "faces_project": "C:\\Users\\30764\\faces_project"})
+            "settings": SETTINGS, "faces_project": str(Path.home() / "faces_project")})
         check(st == 200 and d.get("ok"), "A1 导出启动", "HTTP %s ok=%s" % (st, d.get("ok")))
         time.sleep(0.8)
         blocks = eff_blocks(read_log())
@@ -605,7 +605,7 @@ def main(argv=None):
         head("D  脱敏：路径只留文件名、base64 换长度")
         st, d = post("/api/merge/export", {
             "video": str(clip), "fused": 1, "dry_run": 1, "detector": "tinymog",
-            "model": model, "faces_project": "C:\\Users\\30764\\faces_project",
+            "model": model, "faces_project": str(Path.home() / "faces_project"),
             "blob": "data:image/png;base64," + "QUJD" * 200, "bar": 1})
         time.sleep(0.5)
         text = read_log()

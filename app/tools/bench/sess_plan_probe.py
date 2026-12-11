@@ -1,7 +1,8 @@
 
-import sys, os
-sys.path.insert(0, r"D:\MyProject\DeepFaceLab-PyTorch-4.1\app")
-os.environ["DFL_WORKSPACE"] = r"C:\Users\30764\AppData\Local\Temp\dfl_derive_probe\ws"
+import sys, os, tempfile
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "app"))
+os.environ["DFL_WORKSPACE"] = str(Path(tempfile.gettempdir()) / "dfl_derive_probe" / "ws")
 from server import _sess
 p = _sess.probe(vram_free_mb=3351, vram_total_mb=8150)
 print("probe", p)

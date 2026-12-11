@@ -252,7 +252,7 @@ class SAEHDModel(ModelBase):
 
         # Freeze layer options
         default_freeze_encoder = self.options['freeze_encoder'] = self.load_or_def_option('freeze_encoder', False)
-        # ★ DF 架构下 random_warp 关闭时**自动冻结 inter**（LESSO 的做法）：
+        # ★ DF 架构下 random_warp 关闭时**自动冻结 inter**：
         #
         # inter 这一层负责 «src 特征 → dst 特征» 的转换。warp 关掉之后，src 和 dst
         # 的输入已经是同一套几何，这个转换没有可学的东西，继续训练只会让 51.9M
@@ -786,8 +786,8 @@ class SAEHDModel(ModelBase):
     def _enc(self, x):
         """编码器前向。冻结时走 no_grad，省掉梯度图构建的开销。
 
-        LESSO 的 _encode_with_freeze_optimization 就是这个：编码器冻结后
-        反向不会经过它，但它输出的激活仍会挂在计算图上（因为下游要反传）。
+        编码器冻结后反向不会经过它，但它输出的激活仍会挂在计算图上
+        （因为下游要反传）。
         用 no_grad 包起来，编码器内部的中间张量就完全不进图，省的是激活显存
         和 graph 构建时间。
 

@@ -1,6 +1,6 @@
 # 任务 C:cv2.seamlessClone(Poisson 融合)能不能上 GPU?
 
-**仓库**:`D:/MyProject/DeepFaceLab-PyTorch-4.1` · **日期**:2026-11-15
+**仓库**:本仓库 · **日期**:2026-11-15
 **机器**:RTX 5070 Laptop 8 GB / driver 591.86 / torch 2.7.0+cu128 / cv2 4.13.0(pip wheel,**无 CUDA 后端**)/ Python 3.12(仓库自带 `runtime/engine`)
 
 ---
@@ -141,7 +141,7 @@ O(N log N),实测 **1.67 ms(b1)/ 1.35 ms/帧(b8)**,比 matmul 略慢(两次复�
 
 ## 4. 对拍:24 张真实 1080p 帧
 
-数据:`frames/A00..A23.png`,来自 `C:\Users\30764\Downloads\20261014_212047.mp4`(1920×1080,20 fps)按时间均匀抽帧;`src` 取第 `i+5` 帧同一区域(模拟换脸:同几何、不同内容);mask 为 200×245 椭圆(bbox = 401×491,与 DFL 人脸框同量级)。
+数据:`frames/A00..A23.png`,来自一段 1920×1080 的测试录像（`20261014_212047.mp4`）(1920×1080,20 fps)按时间均匀抽帧;`src` 取第 `i+5` 帧同一区域(模拟换脸:同几何、不同内容);mask 为 200×245 椭圆(bbox = 401×491,与 DFL 人脸框同量级)。
 
 ### 4.1 差异分布(24 帧 × 401×491 = 49.77 M 像素,取三通道最大差)
 
@@ -240,7 +240,7 @@ frame[:, :, T:T+rh, L:L+rw] = out.round().clamp(0,255).to(torch.uint8)
 ## 7. 复现
 
 ```bash
-cd D:/MyProject/DeepFaceLab-PyTorch-4.1/experiments/seamless
+cd <repo>/experiments/seamless
 PY=../../runtime/engine/python.exe
 
 $PY extract_frames.py     # 从 3 个真实视频抽 40 帧 1080p → frames/

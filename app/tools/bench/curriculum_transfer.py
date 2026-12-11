@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-REPO = Path("D:/MyProject/DeepFaceLab-PyTorch-4.1")
+REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "app" / "engine"))
 sys.path.insert(0, str(REPO / "app" / "engine" / "models" / "Model_SAEHD"))
 

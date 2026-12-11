@@ -10,8 +10,11 @@ XSeg 在 256² 出遮罩，合成时被放大到 1K~4K。这里用可解析的 a
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import cv2
+
+REPO = Path(__file__).resolve().parents[3]
 import numpy as np
 
 N = 1024
@@ -121,7 +124,7 @@ def main():
     print("time  bilinear=%.1f ms  guided=%.1f ms  jbf=%.0f ms (1024²)" % (t_b, t_g, t_j))
 
     strip = np.hstack([(gt * 255).astype(np.uint8)] + [(out[k] * 255).astype(np.uint8) for k in ("bilinear", "bicubic", "lanczos", "guided")])
-    cv2.imwrite("D:/MyProject/DeepFaceLab-PyTorch-4.1/app/docs/notes/alpha_upsample.png", strip)
+    cv2.imwrite(str(REPO / "app/docs/notes/alpha_upsample.png"), strip)
 
 
 if __name__ == "__main__":

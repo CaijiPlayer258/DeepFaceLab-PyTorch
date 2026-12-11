@@ -289,7 +289,7 @@ def load_models(model_dir="workspace/model", name="New416_SAEHD", res=RES):
 
 
 if __name__ == "__main__":
-    e, i, d, counts = load_models("D:/MyProject/DeepFaceLab-PyTorch-4.1")
+    e, i, d, counts = load_models(str(Path(__file__).resolve().parents[3]))
     print("assign ok:", counts)
     print("params enc/inter/dec =", sum(p.numel() for p in e.parameters()),
           sum(p.numel() for p in i.parameters()), sum(p.numel() for p in d.parameters()))

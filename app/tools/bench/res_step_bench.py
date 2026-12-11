@@ -12,7 +12,7 @@ from pathlib import Path
 
 import torch
 
-REPO = Path("D:/MyProject/DeepFaceLab-PyTorch-4.1")
+REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "app" / "engine"))
 
 from core.leras import nn as leras          # noqa: E402

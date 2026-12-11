@@ -1,6 +1,6 @@
 # 训练摘要（summary.txt）与训练参数保存 —— 独立复核
 
-对象：`D:/MyProject/DeepFaceLab-PyTorch-4.1`（未 commit / 未 push）。
+对象：本仓库工作区（审计当时的快照，未 commit / 未 push）。
 测试全部在 `%TEMP%/dfls/` 里跑：3 份 `_data.dat` 样本、一个只指向临时工作区的后端
 （`DFL_WORKSPACE=%TEMP%/dfls/ws`）、以及用 **jsdom 加载的真实页面**
 （`app/web/index.html` + 真实 `app.js`，不是照着源码复刻一套逻辑）。

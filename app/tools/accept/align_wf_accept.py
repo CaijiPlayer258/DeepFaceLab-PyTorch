@@ -50,7 +50,7 @@ from facelib.LandmarksProcessor import get_transform_mat             # noqa: E40
 SRC_ALIGNED = REPO / "workspace" / "data_src" / "aligned"
 PROJ_ALIGNED = REPO / "workspace" / "merge" / "9月29日 (5)" / "aligned"
 PROJ_FRAMES = REPO / "workspace" / "merge" / "9月29日 (5)"
-REF40 = Path("D:/MyProject/DeepFaceLab-PyTorch/workspace/data_src/aligned")
+REF40 = REPO / "workspace" / "data_src" / "aligned"
 
 ZOOM_TOL = 1e-5
 ROT_TOL = 1e-4          # 度

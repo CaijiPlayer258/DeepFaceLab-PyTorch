@@ -394,9 +394,9 @@ def step_auto_add(gid_a, frames):
 
 
 def step_threshold(gid_a):
-    csrc = sorted(Path("D:/MyProject/示例图").glob("*.jpg"))
+    csrc = sorted((REPO.parent / "示例图").glob("*.jpg"))
     if not csrc:
-        check(False, "找不到第三个人的素材（D:/MyProject/示例图）")
+        check(False, "找不到第三个人的素材（%s）" % (REPO.parent / "示例图"))
         return
     cpath = csrc[0]
     before = face_count(fetch_library())
@@ -562,7 +562,7 @@ def main() -> int:
             # 第三个"谁的组都不像"的人：用**和阈值边界那一步不同的**一张
             # （那张已经被"chip 兜底"塞进组里了，再用它就不是"不像"了 ——
             #  组均值会被它自己拉过去，相似度从 0.16 涨到 0.38）。
-            csrc = sorted(Path("D:/MyProject/示例图").glob("*.jpg"))
+            csrc = sorted((REPO.parent / "示例图").glob("*.jpg"))
             face_c = read_img(csrc[2] if len(csrc) > 2 else csrc[0]) if csrc else None
             step_compose(gid_a, gid_b, frames.get(500), face_b, face_c)
         step_backfill()

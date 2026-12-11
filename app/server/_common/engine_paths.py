@@ -1,7 +1,7 @@
 """4.0 引擎根目录的解析（训练 / 合成 / DFM 导出 / 检测模型都还靠它）。
 
 4.1 只是个壳：真正的 python 环境、modelhub、MergeStudio、main.py 都在 4.0 里。
-这些路径以前写死在 app.py 和 _dfl_train.py 里（`D:/MyProject/DeepFaceLab-PyTorch`），
+这些路径以前写死在 app.py 和 _dfl_train.py 里（一个写死的旧目录），
 换台机器、换个目录名，第一件事就是 404 / FileNotFoundError。现在统一从这里取：
 
   1. 环境变量 `DFL_ENGINE_ROOT`

@@ -19,7 +19,7 @@ from scipy.fft import dstn, idstn
 from scipy.sparse import lil_matrix
 from scipy.sparse.linalg import cg
 
-REPO = Path("D:/MyProject/DeepFaceLab-PyTorch-4.1")
+REPO = Path(__file__).resolve().parents[3]
 
 
 def pick_frame():

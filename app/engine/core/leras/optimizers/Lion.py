@@ -298,8 +298,6 @@ class Lion(nn.OptimizerBase):
         「一次全参数大小的显存写」。
 
         口径：50M 参数的模型，zero_() 每步要写约 200 MB；set_to_none 是 0。
-        （LESSO 的 train_step docstring 里那句「使用 set_to_none=True 的
-         zero_grad 提高效率」就是这个意思。）
 
         set_to_none=False 保留旧行为，需要读 p.grad 的调试路径可以显式传。
         """

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import cv2
 
-REPO = Path("D:/MyProject/DeepFaceLab-PyTorch-4.1")
+REPO = Path(__file__).resolve().parents[3]
 PY = REPO / "runtime" / "engine" / "python.exe"
 
 
