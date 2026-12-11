@@ -95,12 +95,12 @@ def _migrate_dir() -> Path:
 
 
 def scan() -> list:
-    """列出所有还没转成 torch 的 iperov TF 模型（有 *.npy，没有 *_encoder.pth）。"""
+    """列出所有还没转成 torch 的 上游 TF 模型（有 *.npy，没有 *_encoder.pth）。"""
     md = model_dir()
     out = []
     if not md.is_dir():
         return out
-    # iperov 原版（TF 2.0）有两套 npy 命名，都得认 —— 4.0/4.1 是本项目的 torch 版，权重是 .pth：
+    # 上游原版（TF 2.0）有两套 npy 命名，都得认 —— 4.0/4.1 是本项目的 torch 版，权重是 .pth：
     #   单文件：<stem>_weights.npy（一个文件装全部权重）
     #   分模块：<stem>_encoder.npy / _decoder_src.npy / _inter.npy …
     # 以前只 glob *_weights.npy，于是分模块那批被判成「没有 TF 模型」，

@@ -242,7 +242,7 @@ class SAEHDModel(ModelBase):
         default_pretrain = self.options['pretrain'] = self.load_or_def_option('pretrain', False)
 
         # 预训练转正时是否重置 inter（DF 的 inter / LIAE 的 inter_AB+inter_B）。
-        # iperov 的做法是重置：预训练把 warp 强制关掉、src/dst 用同一份多身份集，
+        # 上游的做法是重置：预训练把 warp 强制关掉、src/dst 用同一份多身份集，
         # inter 学到的是「那套分布的 code 标定」，直接拿来正式训练会和 encoder/decoder
         # 互相拉扯。重置前会把原权重备份成 *.pretrain-backup.pth。
         _pri = self.load_or_def_option('pretrain_reset_inter', True)
@@ -1872,7 +1872,7 @@ class SAEHDModel(ModelBase):
     def _backup_pretrain_inter(self):
         """把 inter（DF）或 inter_AB/inter_B（LIAE）的存档复制一份，返回备份文件名列表。
 
-        预训练转正会重新初始化这几个模块；iperov 的做法是直接覆盖，出了问题没处找。
+        预训练转正会重新初始化这几个模块；上游的做法是直接覆盖，出了问题没处找。
         这里在重置前留 *.pretrain-backup，想回退直接改名即可。
         """
         import shutil
@@ -2882,7 +2882,7 @@ class SAEHDModel(ModelBase):
             #    等于 1.0 -> 梯度恰好 0 -> 自我锁定，永远回不来。
             #
             #    实测（真实 GAN.pth）：当前写法 ||D.grad|| = 0.0（精确 0）；换成不 detach
-            #    的 iperov 写法立刻 29977。fresh init 模拟 400 步，logit 从 0.18 涨到 1945。
+            #    的 上游 写法立刻 29977。fresh init 模拟 400 步，logit 从 0.18 涨到 1945。
             #
             # 2) 不能简单把 detach 删掉：G 的 backward 在前面，会先释放 D_src(pred) 那张图，
             #    D 的 backward 在后 -> Trying to backward through the graph a second time。

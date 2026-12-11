@@ -214,6 +214,6 @@ Include the version (About page), the page that failed (extract / train / merge)
 
 ## Licence
 
-GPL-3.0, see [LICENSE](LICENSE). Upstream project: [iperov/DeepFaceLab](https://github.com/iperov/DeepFaceLab).
+GPL-3.0, see [LICENSE](LICENSE). Upstream project: [上游项目](https://github.com/上游项目).
 Modules and algorithms added in this repository, including Inter cross-resolution resampling,
 are independently designed and implemented here.

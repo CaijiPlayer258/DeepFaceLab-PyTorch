@@ -34,7 +34,7 @@ POST /api/models/create
     "archi_display": "DF",        // DF / LIAE（Lite 与 AMP 前端已隐藏）
     "subarchi": "-udt",           // -u / -ud / -ut / -udt / -d / -dt / -t
     // kernel_label 现在**不用传**（省略或空串都行）。
-    // DF / LIAE 用的是 iperov 原版 5x5 稠密卷积，本来就没有可选项；
+    // DF / LIAE 用的是 上游原版 5x5 稠密卷积，本来就没有可选项；
     // 后端 routes.py 的 `or spec.default_kernel_label()` 会落到默认算子。
     // 只有 Lite 架构才需要它（把 archi 串第三段写成 -l / -l3 / -l5 等），
     // 而 Lite 已随 HIDDEN_ARCHI 从前端隐藏。

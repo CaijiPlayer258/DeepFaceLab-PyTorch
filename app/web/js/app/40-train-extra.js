@@ -118,7 +118,7 @@
           '<select class="mgsel" id="nmSub">' + opt(S.subarchi, "v", "v", "-udt") + "</select>") +
       /* 算子行暂时下线。它只对 Lite 架构有意义（nmSyncArchi 按 a.lite 决定显不显示），
          而 Lite 已经随 HIDDEN_ARCHI 一起隐藏了 —— 留着就是一行永远 display:none 的死 DOM。
-         DF / LIAE 用的就是 iperov 原版 5×5 稠密卷积，本来也没有可选项。
+         DF / LIAE 用的就是 上游原版 5×5 稠密卷积，本来也没有可选项。
          提交时不带 kernel_label（空串），后端 routes.py:642 的
          `or spec.default_kernel_label()` 会自己落到默认算子。
          要恢复：把这块加回去，同时清空 HIDDEN_ARCHI。 */

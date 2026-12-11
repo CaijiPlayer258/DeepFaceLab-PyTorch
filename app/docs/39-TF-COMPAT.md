@@ -1,16 +1,16 @@
-# TF 权重兼容（iperov 原版 → torch）
+# TF 权重兼容（上游原版 → torch）
 
 ## 版本归属，别再说错
 
 | 版本 | 内核 | 权重格式 |
 |---|---|---|
-| **iperov/DeepFaceLab 原版（2.0）** | TensorFlow | `.npy` |
+| **上游项目 原版（2.0）** | TensorFlow | `.npy` |
 | **本项目 4.0 ~ 4.1** | **torch（作者自研）** | `.pth` |
 
-所以「兼容 TF 权重」= 把 iperov 原版那套 `.npy` 读进 torch 的 `Saveable`。
+所以「兼容 TF 权重」= 把 上游原版那套 `.npy` 读进 torch 的 `Saveable`。
 实现在 `app/tools/migrate/convert_dfl_tf_to_torch.py`，入口是模型卡片上的「转换」。
 
-## 两条命名，都是 iperov 的
+## 两条命名，都是 上游的
 
 ```
 <stem>_weights.npy                       单文件版

@@ -8,7 +8,7 @@
 ```
 D:\MyProject\DeepFaceLab-PyTorch        我们的 4.0（core/ + models/ 结构）
 D:\MyProject\DeepFaceLab-PyTorch-4.1    当前项目（4.1，app/engine 结构）
-D:\MyProject\iperov-dfl                 DFL 官方 2.0，**不是** 4.0，不能当参考
+D:\MyProject\上游实现                 DFL 官方 2.0，**不是** 4.0，不能当参考
 ```
 
 ## 排查结果

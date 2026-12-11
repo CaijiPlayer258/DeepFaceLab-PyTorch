@@ -4,7 +4,7 @@
 
 为什么单独一个脚本：4.0 把「转换」塞在合成器的「转换并导出 DFM」里，一个按钮干两件事，
 脚本内部还得先判断有没有 .pth、没有才去转，然后继续往下导 onnx —— 逻辑缠在一起。
-这里只做一件事：把 iperov 原版 TF 2.0 的 .npy 读进 torch，写成 .pth。
+这里只做一件事：把 上游原版 TF 2.0 的 .npy 读进 torch，写成 .pth。
 
 真正的加载/保存复用 export_dfm.py 的 convert_npy_to_pth()：
 它走 models.import_model(is_exporting=True) + model.save()，这是 4.0 验证过能用的那条路。
