@@ -81,9 +81,38 @@ def _fp16_clamp(x, limit=_FP16_SAFE_MAX):
     return x
 
 
-# 安全区用哪种精度。默认 bf16（DFL_SAFE_ZONE=bf16），可回退成旧的 fp32/TF32。
+# 安全区用哪种精度。默认 bf16（DFL_SAFE_ZONE=bf16），可回退成旧的 fp32。
 _SAFE_ZONE_BF16 = str(__import__("os").environ.get("DFL_SAFE_ZONE", "bf16")) \
     .strip().lower() not in ("fp32", "tf32", "0", "false", "no", "off")
+
+
+def _bf16_available():
+    """硬件是否支持 bf16 —— 决定安全区能不能用 bf16。
+
+    ★ 这条检测是必须的，不是保险：
+
+      bf16 要 Ampere(sm_80)+；Volta(V100, sm_70) / Turing(16 系, sm_75) **没有**。
+      在没有 bf16 的卡上，`autocast(dtype=bfloat16)` 会走各版本行为不一的降级路径
+      （可能 RuntimeError、可能静默退回 fp32、也可能继续按 fp16 算），不能赌。
+
+    顺带一个反直觉的事实：TF32 同样要 sm_80+，所以 V100 上
+    `torch.backends.cudnn.allow_tf32 = True` 是**空操作** —— 老代码那三处安全区在
+    V100 上跑的是纯 fp32（15.7 TFLOPS），比 Ampere 上的 TF32（~20 TFLOPS）还慢。
+    """
+    try:
+        if not torch.cuda.is_available():
+            return False
+        return bool(torch.cuda.is_bf16_supported())
+    except Exception:                                          # noqa: BLE001
+        # 老版本 torch 没有这个 API：按 compute capability 判断
+        try:
+            major, _minor = torch.cuda.get_device_capability()
+            return major >= 8
+        except Exception:                                      # noqa: BLE001
+            return False
+
+
+_BF16_OK = _bf16_available()
 
 
 def _no_autocast():
@@ -113,11 +142,14 @@ def _no_autocast():
 
     回退：DFL_SAFE_ZONE=fp32。
     """
-    if _SAFE_ZONE_BF16:
+    if _SAFE_ZONE_BF16 and _BF16_OK:
         try:
             return torch.amp.autocast("cuda", dtype=torch.bfloat16)
         except Exception:                                      # noqa: BLE001
             pass
+    # 没有 bf16 的卡（V100 / 16 系）或 DFL_SAFE_ZONE=fp32：回到老行为。
+    # 注意这在 V100 上是纯 fp32（15.7 TFLOPS），确实比 Ampere 上的 bf16 慢很多 ——
+    # 那是硬件缺 bf16 的固有代价，不是这里能绕过的。
     try:
         return torch.autocast(device_type="cuda", enabled=False)
     except Exception:                                          # noqa: BLE001
