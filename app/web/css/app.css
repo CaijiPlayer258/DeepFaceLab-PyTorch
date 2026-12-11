@@ -7032,8 +7032,12 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
   border-radius: 2px;
   background: var(--accent);
   transition: width .35s linear;
+}
 
-/* 设备自检：正在测算那一行的脉动点 */
+/* 设备自检：正在测算那一行的脉动点
+   ★ 上一版这里多了一个 }：.devskel-bar i 的收尾被挤到整段之后，
+     于是 .devpulse 和 @keyframes 全被当成嵌套规则，浏览器整段丢弃 ——
+     表现是「测算中 6.0s」有字、但前面三个点不出现。 */
 .devpulse { display: inline-flex; gap: 4px; vertical-align: middle; }
 .devpulse i {
   display: block; width: 6px; height: 6px; border-radius: 50%;
@@ -7045,7 +7049,5 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
 @keyframes devpulse {
   0%, 100% { opacity: .25; transform: scale(.85); }
   50%      { opacity: 1;   transform: scale(1); }
-}
-
 }
 
