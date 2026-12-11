@@ -7056,33 +7056,27 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
    设备自检 · 骨架屏与进度条
    参考真实数字的宽度铺灰条，shimmer 从左侧扫过。
    ============================================================================ */
-/* 骨架块。
-   ★ 配色用「白色半透明叠加」而不是 --line / --line-strong：
-     暗色主题下那两个值是 #26262d 和 #35353f，只差 15 个色阶，
-     shimmer 扫过去根本看不出来（上一版就是不闪的原因）。
-     改成白色在不同 alpha 之间过渡，明暗两种主题下都有足够对比度。 */
+/* 骨架块 —— 复用 .cfgactions .vram .skelbar 那一套参数（app.css:6925）：
+   rgba(140,150,170) 三档 alpha、background-size 400%、1.3s ease 扫光。
+   项目里已经有这个规范，不自造配色。 */
 .devbar {
   display: inline-block;
   height: 11px;
-  border-radius: 5px;
+  border-radius: 4px;
+  vertical-align: middle;
   background: linear-gradient(90deg,
-    rgba(255, 255, 255, .05) 0%,
-    rgba(255, 255, 255, .16) 45%,
-    rgba(255, 255, 255, .05) 90%);
-  background-size: 220% 100%;
-  animation: devbar 1.15s linear infinite;
-}
-/* 浅色主题反过来：用黑色叠加，否则白底上白条看不见 */
-html[data-theme="light"] .devbar {
-  background: linear-gradient(90deg,
-    rgba(0, 0, 0, .05) 0%,
-    rgba(0, 0, 0, .13) 45%,
-    rgba(0, 0, 0, .05) 90%);
-  background-size: 220% 100%;
+    rgba(140, 150, 170, .10) 25%,
+    rgba(140, 150, 170, .26) 37%,
+    rgba(140, 150, 170, .10) 63%);
+  background-size: 400% 100%;
+  animation: devbar 1.3s ease infinite;
 }
 @keyframes devbar {
-  0%   { background-position: 170% 0; }
-  100% { background-position: -70% 0; }
+  0%   { background-position: 100% 0; }
+  100% { background-position: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .devbar { animation: none; background: rgba(140, 150, 170, .18); }
 }
 
 /* 整体进度条 */
