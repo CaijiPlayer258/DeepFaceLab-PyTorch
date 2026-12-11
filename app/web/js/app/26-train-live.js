@@ -438,7 +438,17 @@
           var _last = d.history[d.history.length - 1] || [];
           var sig = hs.length + ":" + hs[hs.length - 1] + ":" + hd[hd.length - 1] +
                     ":" + _last.length + ":" + (hp.d_gan[hp.d_gan.length - 1] || 0);
-          if (box && sig !== window.__chartSig) {
+          /* ★ 曲线每 5 秒才重绘一次（左侧那些状态数字仍是每 2 秒刷新）。
+           *
+           * 这张图每重画一次要光栅化近万个矢量顶点，而 2 秒里训练只前进
+           * 七八步 —— 曲线形状根本来不及变，白画。实测训练页那个标签页
+           * 能占掉 91.5% 的 GPU 3D 引擎（关掉回到 8.2%），训练步时 269 → 572 ms。
+           * 降到 5 秒后重绘次数少 60%，曲线看不出差别。
+           */
+          var _now = Date.now();
+          var _chartDue = !window.__chartNext || _now >= window.__chartNext;
+          if (box && sig !== window.__chartSig && _chartDue) {
+            window.__chartNext = _now + 5000;
             window.__chartSig = sig;
             window.__chartLive = true;
             box.innerHTML = chartSVG({ src: hs, dst: hd, parts: hp });
@@ -1210,12 +1220,8 @@
       }
       return out.join(" ");
     }
-    function poly(arr, color, w, opacity) {
-      if (!arr || arr.length < 2) return "";
-      return '<polyline fill="none" stroke="' + color + '" stroke-width="' + w + '"' +
-        (opacity ? ' opacity="' + opacity + '"' : '') +
-        ' vector-effect="non-scaling-stroke" stroke-linejoin="round" points="' + pts(arr, false) + '"/>';
-    }
+    /* poly() 已删除：它画的是每条曲线的「原始版」，和 polyS() 的平滑版叠在
+     * 一起只是让图变脏、顶点数翻倍。现在每条线只画一条。 */
     function polyS(arr, color) {
       if (!arr || arr.length < 2) return "";
       return '<polyline fill="none" stroke="' + color + '" stroke-width="1.8"' +
@@ -1257,10 +1263,14 @@
       });
     }
 
+    /* 每条曲线只画一条（平滑版）。
+     *
+     * 以前 src/dst 各画两遍：一条半透明的原始折线（opacity .35）+ 一条实心
+     * 平滑版叠在上面。两条线讲的是同一件事，视觉上只让图变脏 —— 顶点数还
+     * 直接翻倍。现在只留平滑版，图上就是两条干净的线。
+     */
     return '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none">' + grid +
       partLines +
-      poly(d, "var(--chart-dst)", ".8", ".35") +
-      poly(s, "var(--chart-src)", ".8", ".35") +
       polyS(d, "var(--chart-dst)") +
       polyS(s, "var(--chart-src)") +
       "</svg>";
