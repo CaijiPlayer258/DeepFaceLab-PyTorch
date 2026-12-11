@@ -105,7 +105,12 @@ def perf_bench(payload: dict | None = None):
 #   · 允许失败：没显卡、显存不够、dtype 不支持，都返回可读的 note 而不是 500。
 @router.get("/api/perf/device")
 def perf_device():
-    """设备自检：硬件信息 + fp32/fp16/bf16 的卷积吞吐对比。"""
+    """设备自检：**只返回**硬件信息，不跑基准（毫秒级返回）。
+
+    基准拆成 /api/perf/bench/<dtype> 逐个跑 —— 一组要 10 秒，三组 30 秒，
+    前端不可能干等。改成先把这个拉下来铺满表格，再逐个请求基准、算完一个
+    填一行。
+    """
     import platform
     info = {
         "ok": True,
@@ -186,23 +191,48 @@ def perf_device():
             "Volta (V100)：有 fp16 Tensor Core，但没有 bf16 / TF32。"
             "fp16 的理论峰值是 fp32 的 8 倍，下面的实测能看出实际差距。")
 
+    return info
+
+# ============================================================================
+#  单精度卷积吞吐 —— 每个 dtype 一个请求
+# ============================================================================
+#
+# 为什么拆开：一组要 10 秒，三组 30 秒。一次请求返回全部的话，前端只能干等，
+# 用户看不到任何进展。拆成三个请求之后，前端可以先拿 /api/perf/device 把环境
+# 表格铺满（毫秒级），再逐个请求，算完一个填一行。
+@router.get("/api/perf/bench/{dtype}")
+def perf_bench_one(dtype: str):
+    """单个精度的卷积吞吐。一组跑 10 秒（前 5 秒热身，后 5 秒统计）。"""
+    try:
+        import torch
+    except Exception as e:
+        return {"ok": False, "dtype": dtype, "note": "torch 不可用：%s" % str(e)[:80]}
+    if not torch.cuda.is_available():
+        return {"ok": False, "dtype": dtype, "note": "没有可用的 CUDA 设备"}
+
+    name = str(dtype or "").strip().lower()
+    if name not in ("fp32", "fp16", "bf16"):
+        return {"ok": False, "dtype": name, "note": "不认识的精度：%s" % name}
+
+    try:
+        cap_major, cap_minor = torch.cuda.get_device_capability(0)
+    except Exception:
+        cap_major, cap_minor = 0, 0
+    if name == "bf16" and cap_major < 8:
+        return {"ok": True, "dtype": name, "ms": None, "tflops": None,
+                "note": "sm_%d%d 不支持 bf16" % (cap_major, cap_minor)}
+
     # ---- 卷积微基准 ----
     # shape 选 4x256x256x256：3x3 卷、C=K=256，边长 256 对齐 SAEHD 的常用分辨率。
     #
     # ★ 边长不能再小。最早试的是 8x256x128x128，实测本机（sm_120，bf16 满血）
     #   的 fp16/fp32 只有 1.58 倍 —— 不是卡的问题，是 128² 太小、Tensor Core 吃
-    #   不饱。拿这个数字去判断「fp16 有没有用」会得出错误结论。
-    # 256² 下每个 tile 的 K 方向累加长度够长，才量得到真实的 TC 吞吐。
+    #   不饱。256² 下每个 tile 的 K 方向累加长度够长，才量得到真实的 TC 吞吐。
     #
-    # ★★ 计时方式：每组跑 10 秒，**丢弃前 5 秒、只统计后 5 秒**。
-    #
-    #   原因（实测踩到过）：这台 65W 笔记本上，同一个按钮点两次，fp16/fp32 的
-    #   倍率能从 1.25 跳到 2.24 —— fp32 慢了 19%、fp16 快了 50%。短样本（原来只
-    #   跑 4 次迭代，不到 1 秒）量到的主要是首轮降频、cuDNN 算法切换、显存时钟
-    #   爬坡这些瞬态，根本不是稳态吞吐。
-    #
-    #   前 5 秒是热身：让 GPU 进入持续负载状态（功耗/温度/时钟稳定下来），后 5 秒
-    #   才是真正要的数字。这也和训练的真实场景一致 —— 训练是持续满载，不是突发。
+    # ★★ 计时：每组跑 10 秒，丢弃前 5 秒、只统计后 5 秒。
+    #   短样本（原来 4 次迭代不到 1 秒）量到的是首轮降频、cuDNN 算法切换、显存
+    #   时钟爬坡这些瞬态 —— 实测 65W 笔记本上同一按钮点两次，fp16/fp32 倍率能
+    #   从 1.25 跳到 2.24。前 5 秒热身让 GPU 进入持续负载，后 5 秒才是稳态。
     #
     # FLOPs = 2 * N * K * C * 9 * H * W = 2*4*256*256*9*256*256 ≈ 309 GFLOP/次。
     # 显存：输入 4*256*256*256*2B = 134 MB（fp16），加输出峰值约 400 MB。
@@ -211,95 +241,48 @@ def perf_device():
         N, C, H, W, K = 4, 256, 256, 256, 256
         flops = 2.0 * N * K * C * 9 * H * W
         dev = torch.device("cuda:0")
-        WARMUP_S, SAMPLE_S = 5.0, 5.0          # 前 5 秒丢弃，后 5 秒统计
+        WARMUP_S, SAMPLE_S = 5.0, 5.0
+        dt = {"fp32": torch.float32, "fp16": torch.float16,
+              "bf16": torch.bfloat16}[name]
 
-        def run(dtype):
-            x = torch.randn(N, C, H, W, device=dev, dtype=dtype)
-            w = torch.randn(K, C, 3, 3, device=dev, dtype=dtype)
-            b = torch.randn(K, device=dev, dtype=dtype)
-            conv = lambda: torch.nn.functional.conv2d(x, w, b, padding=1)
+        x = torch.randn(N, C, H, W, device=dev, dtype=dt)
+        w = torch.randn(K, C, 3, 3, device=dev, dtype=dt)
+        b = torch.randn(K, device=dev, dtype=dt)
+        conv = lambda: torch.nn.functional.conv2d(x, w, b, padding=1)
 
-            # 阶段一：热身。让 cuDNN 定好算法、GPU 时钟爬到稳态。
-            # 这段的耗时不进入统计，只用来把状态推到位。
-            t0 = _t.perf_counter()
-            while _t.perf_counter() - t0 < WARMUP_S:
-                conv()
+        # 阶段一：热身，不计时
+        t0 = _t.perf_counter()
+        while _t.perf_counter() - t0 < WARMUP_S:
+            conv()
+        torch.cuda.synchronize()
+
+        # 阶段二：采样，逐次记录以便算 std
+        samples = []
+        t1 = _t.perf_counter()
+        while _t.perf_counter() - t1 < SAMPLE_S:
             torch.cuda.synchronize()
+            ts = _t.perf_counter()
+            conv()
+            torch.cuda.synchronize()
+            samples.append((_t.perf_counter() - ts) * 1000)
 
-            # 阶段二：采样。逐次记录，最后取平均 —— 用逐次而不是总量，
-            # 是为了能算出波动（std），判断这一次测得稳不稳。
-            samples = []
-            t1 = _t.perf_counter()
-            while _t.perf_counter() - t1 < SAMPLE_S:
-                torch.cuda.synchronize()           # 每次单独计时，避免排队误差
-                ts = _t.perf_counter()
-                conv()
-                torch.cuda.synchronize()
-                samples.append((_t.perf_counter() - ts) * 1000)
+        del x, w, b
+        torch.cuda.empty_cache()
 
-            del x, w, b
-            torch.cuda.empty_cache()
-
-            if not samples:
-                raise RuntimeError("采样窗口内没有完成任何一次卷积")
-            ms = sum(samples) / len(samples)
-            mean = ms
-            var = sum((s - mean) ** 2 for s in samples) / len(samples)
-            std = var ** 0.5
-            return ms, flops / (ms / 1000) / 1e12, len(samples), std
-
-        for name, dt, why in (
-            ("fp32", torch.float32, ""),
-            ("fp16", torch.float16, ""),
-            ("bf16", torch.bfloat16, ""),
-        ):
-            if name == "bf16" and not info["cap"]["bf16"]:
-                info["bench"].append({"dtype": name, "ms": None, "tflops": None,
-                                      "note": "sm_%d%d 不支持 bf16" % (cap_major, cap_minor)})
-                continue
-            try:
-                ms, tf, n, std = run(dt)
-                info["bench"].append({"dtype": name, "ms": round(ms, 2),
-                                      "tflops": round(tf, 2), "note": why,
-                                      "samples": n, "std_ms": round(std, 3),
-                                      "cv": round(std / ms * 100, 1) if ms else None})
-            except Exception as e:
-                info["bench"].append({"dtype": name, "ms": None, "tflops": None,
-                                      "note": str(e)[:90]})
-        info["method"] = "每组跑 %d 秒，丢弃前 %d 秒，统计后 %d 秒" % (
-            WARMUP_S + SAMPLE_S, WARMUP_S, SAMPLE_S)
-
-        # 结论：fp16 / fp32 的倍率
-        d = {r["dtype"]: r["tflops"] for r in info["bench"] if r.get("tflops")}
-        if "fp32" in d and "fp16" in d and d["fp32"] > 0:
-            ratio = d["fp16"] / d["fp32"]
-            info["fp16_vs_fp32"] = round(ratio, 2)
-            # ★ 阈值按「单层 3x3 卷积的真实表现」定，不按理论峰值比。
-            #
-            #   理论 fp16/fp32 峰值比：Volta/Turing 8 倍、Ampere 之后 16~32 倍。
-            #   但**单层**卷积拿不到这个数：fp32 也走 FMA 单元跑得满，fp16 还要
-            #   付输入 cast + 输出回写的开销，两者摊到同一层里，实测普遍 1.3~2.5。
-            #   真实训练里 4~8 倍的收益来自大 batch + 多层摊薄 + 激活内存减半，
-            #   单层微基准量不到那部分。
-            #
-            #   本机（RTX 5070 Laptop，sm_120，bf16 满血，65W 功耗墙）实测 1.6~1.65，
-            #   这是正常值。所以判据：
-            #     ≥1.4  -> TC 在正常工作（本机 1.65 属于这一档）
-            #     1.15~1.4 -> 偏低，可能有环境限制
-            #     <1.15 -> 基本没走 TC，这张卡的 fp16 对卷积无效
-            if ratio >= 1.4:
-                info["verdict"] = ("fp16 比 fp32 快 %.1f 倍 —— Tensor Core 在工作范围内"
-                                   "（单层卷积的合理区间是 1.3~2.5，不是理论峰值的 8 倍）。"
-                                   "如果训练时换 fp16 明显不提速，瓶颈不在 GPU 算力。" % ratio)
-            elif ratio >= 1.15:
-                info["verdict"] = ("fp16 比 fp32 快 %.1f 倍，偏低。"
-                                   "可能是 cuDNN 版本旧 / 显存带宽先饱和 / 卡被分片（MIG、vGPU）。" % ratio)
-            else:
-                info["verdict"] = ("fp16 和 fp32 几乎一样快（%.1f 倍）—— 这张卡的 fp16"
-                                   "对卷积基本没加速，换精度档不会提升训练速度。" % ratio)
+        if not samples:
+            return {"ok": False, "dtype": name, "note": "采样窗口内没有完成任何一次卷积"}
+        ms = sum(samples) / len(samples)
+        var = sum((s - ms) ** 2 for s in samples) / len(samples)
+        std = var ** 0.5
+        return {
+            "ok": True,
+            "dtype": name,
+            "ms": round(ms, 2),
+            "tflops": round(flops / (ms / 1000) / 1e12, 2),
+            "samples": len(samples),
+            "std_ms": round(std, 3),
+            "cv": round(std / ms * 100, 1) if ms else None,
+            "note": "",
+        }
     except Exception as e:
-        info["notes"].append("卷积基准失败：%s" % str(e)[:90])
-
-    return info
-
-
+        return {"ok": False, "dtype": name, "note": str(e)[:90]}
