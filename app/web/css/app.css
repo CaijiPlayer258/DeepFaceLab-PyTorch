@@ -709,18 +709,30 @@ body, .app, .shell, .main { background-color: var(--panel); }
   background: var(--ink-3);
   transition: background .2s;
 }
+/* ★ 状态点不再做脉冲动画，改成静态光晕。
+ *
+ * 原来 s-blue / s-green / s-red 各挂一个 infinite 的 box-shadow 动画。
+ * box-shadow 播动画是**每一帧在 CPU 上重新光栅化整个元素**，没法交给
+ * 合成器 —— 而训练期间这个点一直亮着，等于整段训练里浏览器以 60fps 不停
+ * 重绘，即使画面上什么都没变。
+ *
+ * 静态光晕表达的是同一个意思（有状态、什么颜色），但只需要画一次。
+ */
 .live.s-blue {
   background: var(--brand);
-  animation: pulseBlue 1.8s cubic-bezier(.25,.46,.45,.94) infinite;
+  box-shadow: 0 0 0 3px rgba(var(--brand-rgb),.18);
 }
 .live.s-green {
   background: var(--ok);
-  animation: pulseGreen 1.8s cubic-bezier(.25,.46,.45,.94) infinite;
+  box-shadow: 0 0 0 3px rgba(var(--ok-rgb),.16);
 }
-.live.s-yellow { background: var(--warn); }
+.live.s-yellow {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px rgba(var(--warn-rgb),.16);
+}
 .live.s-red {
   background: var(--bad);
-  animation: pulseRed 1.2s cubic-bezier(.25,.46,.45,.94) infinite;
+  box-shadow: 0 0 0 3px rgba(var(--bad-rgb),.16);
 }
 .live.s-gray { background: var(--ink-3); }
 @keyframes pulseBlue {
@@ -3858,10 +3870,12 @@ html[data-theme="dark"] #p-merge .mgempty { background: rgba(12, 16, 24, .42); }
 #p-run .runstat.ok .dot { background: var(--ok); }
 #p-run .runstat.warn .dot { background: var(--warn); }
 #p-run .runstat.bad .dot { background: var(--bad); }
-#p-run .runstat.busy .dot { animation: runPulse 1.2s ease-in-out infinite; }
-@keyframes runPulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: .35; transform: scale(.82); }
+/* ★ 同上：训练中那个小圆点原来挂 runPulse（transform: scale + opacity 的
+ * infinite 动画）。transform 虽然能上合成器，但 infinite 就等于让合成器
+ * 永不休息 —— 训练跑多久就出多少帧。现在给它一个静态强调色就够了。 */
+#p-run .runstat.busy .dot {
+  background: var(--brand);
+  box-shadow: 0 0 0 3px rgba(var(--brand-rgb),.18);
 }
 
 /* 预览：一次只显示一张，按分类切换；刷新是手动的（自动刷新会打断观察） */
