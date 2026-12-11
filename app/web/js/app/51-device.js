@@ -160,7 +160,6 @@
 
   var runningName = null;      // 当前正在测的 dtype
   var runningT0 = 0;           // 那一组的开始时间戳
-  var pulseTimer = null;
 
   function paintBench() {
     var t = el("devBench");
@@ -187,7 +186,6 @@
      
      现在不重画了 —— 骨架块自己会闪（CSS 负责），进度由顶部进度条表达。
      表格只在「开始测某组」「某组测完」这两个真实状态变化时重画一次。 */
-  function pulseStop() { }   // 保留调用点，不再做定时重画
 
   function paintVerdict(d, notes) {
     var box = el("devVerdict");
@@ -339,12 +337,10 @@
             runningName = name;
             runningT0 = Date.now();
             paintBench();
-            pulseStart();
             if (st) st.textContent = "正在测 " + name + "（每组 10 秒：前 5 秒热身，后 5 秒统计）";
             return jget("/api/perf/bench/" + name)
               .then(function (r) {
                 runningName = null;
-                pulseStop();
                 rows.push(r);
                 progStep();
                 paintBench();
@@ -352,7 +348,6 @@
               })
               .catch(function (e) {
                 runningName = null;
-                pulseStop();
                 rows.push({ ok: false, dtype: name, note: (e && e.message) || "请求失败" });
                 paintBench();
               });
@@ -377,14 +372,12 @@
       })
       .catch(function (e) {
         runningName = null;
-        pulseStop();
         progHide();
         paintBench();
         if (st) st.textContent = "失败：" + (e && e.message ? e.message : e);
       })
       .then(function () {
         runningName = null;
-        pulseStop();
         busy = false;
         btn.disabled = false;
         btn.textContent = old;
