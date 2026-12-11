@@ -1578,6 +1578,13 @@ class ModelBase(object):
     SUMMARY_STRUCT_KEYS = ('resolution', 'face_type', 'archi', 'e_dims',
                            'ae_dims', 'd_dims', 'd_mask_dims')
 
+    # 摘要里不单独列出的键 —— 它们是别的键的**派生值**，列出来只会让人以为
+    # 有第二个开关可以调，进而去改 dat 里那个键（改了也会被 precision 覆盖）。
+    #   use_bf16: 恒等于 (precision == 'bf16')，见 backend_models/routes.py 的
+    #             派生逻辑和 Model_pytorch.py 的 options['precision'] 迁移。
+    # 注意只影响**显示**，dat 里的键照旧保留（archi 构建那边还在读它）。
+    SUMMARY_HIDDEN_KEYS = ('use_bf16',)
+
     SUMMARY_GROUP_ORDER = ('数据集', '训练设置', '优化器', '精度与显存', 'GAN',
                            '损失与补丁', '数据增强', '冻结层', '预训练',
                            '备份与日志', '遮罩/XSeg', '设备', '其他')
@@ -1602,7 +1609,12 @@ class ModelBase(object):
         'lr_warmup_steps': 'LR 预热步数', 'lr_scheduler': 'LR调度器',
         'lr_cos_period': '余弦周期', 'clipgrad': '梯度裁剪',
         # 精度与显存
-        'use_bf16': 'BF16混合', 'gradient_checkpointing': '梯度检查点',
+        # precision 是四档档位（fp32/bf16/fp16/fp8），use_bf16 是它为了兼容
+        # 老 dat 而保留的布尔派生字段（恒等于 precision == 'bf16'）。
+        # 两个都显示会让人以为 bf16 有独立开关 —— 所以 use_bf16 走隐藏列表，
+        # 只留 precision。见下面的 SUMMARY_HIDDEN_KEYS。
+        'precision': '训练精度',
+        'gradient_checkpointing': '梯度检查点',
         'models_opt_on_gpu': '优化器GPU', 'use_fast_generator': '快速生成器',
         'eager_mode': '即时模式',
         # GAN
@@ -1652,6 +1664,7 @@ class ModelBase(object):
         'lr_plateau_min_ratio': '优化器', 'lr_dropout': '优化器',
         'lr_warmup_steps': '优化器', 'lr_scheduler': '优化器',
         'lr_cos_period': '优化器', 'clipgrad': '优化器',
+        'precision': '精度与显存',
         'use_bf16': '精度与显存', 'gradient_checkpointing': '精度与显存',
         'models_opt_on_gpu': '精度与显存', 'use_fast_generator': '精度与显存',
         'eager_mode': '精度与显存',
@@ -1772,8 +1785,9 @@ class ModelBase(object):
         struct_set = set(struct_keys)
 
         buckets = {}
+        _hidden = set(getattr(self, 'SUMMARY_HIDDEN_KEYS', ()) or ())
         for k in opts:
-            if k in struct_set:
+            if k in struct_set or k in _hidden:
                 continue
             buckets.setdefault(self._summary_group_of(k), []).append(k)
         for k in buckets:
@@ -1838,8 +1852,10 @@ class ModelBase(object):
         # ============================================================
         #   训练参数（self.options 全量，按分组排序）
         # ============================================================
+        # 计数要减掉隐藏的派生键，否则标题写着「全部 N 项」、下面却少一项。
+        _n_hidden = len([k for k in opts if k in _hidden and k not in struct_set])
         summary_text += [_group_header('训练参数（dat 里 options 的全部 %d 项）'
-                                       % (len(opts) - len(struct_set)))]
+                                       % (len(opts) - len(struct_set) - _n_hidden))]
         for g in ordered_groups:
             summary_text += [_group_header('· ' + g)]
             summary_text += _rows([_cell(k, opts[k]) for k in buckets[g]])
