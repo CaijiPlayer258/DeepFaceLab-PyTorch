@@ -7056,9 +7056,10 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
    设备自检 · 骨架屏与进度条
    参考真实数字的宽度铺灰条，shimmer 从左侧扫过。
    ============================================================================ */
-/* 骨架块 —— 复用 .cfgactions .vram .skelbar 那一套参数（app.css:6925）：
-   rgba(140,150,170) 三档 alpha、background-size 400%、1.3s ease 扫光。
-   项目里已经有这个规范，不自造配色。 */
+/* 骨架块：从左往右的流光（shimmer），参数直接搬项目 .cfgactions .vram .skelbar
+   （app.css:6925）—— 三档 alpha、background-size 400%、1.3s ease 扫光。
+   ★ 之前用了扫光但看不见，是因为 paintBench() 每 200ms 用 innerHTML 重建元素，
+     动画每 200ms 从 0 重来；那个定时器已经删掉，现在能正常扫完一轮。 */
 .devbar {
   display: inline-block;
   height: 11px;
@@ -7066,17 +7067,16 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
   vertical-align: middle;
   background: linear-gradient(90deg,
     rgba(140, 150, 170, .10) 25%,
-    rgba(140, 150, 170, .26) 37%,
+    rgba(140, 150, 170, .30) 37%,
     rgba(140, 150, 170, .10) 63%);
   background-size: 400% 100%;
-  animation: devbar 1.3s ease infinite;
+  animation: devshimmer 1.3s linear infinite;
 }
-@keyframes devbar {
-  0%   { background-position: 100% 0; }
-  100% { background-position: 0 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .devbar { animation: none; background: rgba(140, 150, 170, .18); }
+/* 从左往右扫。项目那个 vramshimmer 是 100% -> 0（右往左），方向相反，
+   所以这里单写一个；参数（三档 alpha、400%、1.3s）保持一致。 */
+@keyframes devshimmer {
+  0%   { background-position: 0 0; }
+  100% { background-position: 100% 0; }
 }
 
 /* 整体进度条 */
