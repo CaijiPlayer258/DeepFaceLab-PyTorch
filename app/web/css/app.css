@@ -7051,3 +7051,45 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
   50%      { opacity: 1;   transform: scale(1); }
 }
 
+
+/* ============================================================================
+   设备自检 · 骨架屏与进度条
+   参考真实数字的宽度铺灰条，shimmer 从左侧扫过。
+   ============================================================================ */
+.devbar {
+  display: inline-block;
+  height: 11px;
+  border-radius: 5px;
+  background: linear-gradient(90deg,
+    var(--line) 0%, var(--line-strong) 40%, var(--line) 80%);
+  background-size: 220% 100%;
+  animation: devbar 1.25s ease-in-out infinite;
+}
+/* 还没轮到的那几行：更淡、不闪，表示「有这块但没在动」 */
+.devbar.dim {
+  background: var(--line);
+  animation: none;
+  opacity: .55;
+}
+@keyframes devbar {
+  0%   { background-position: 160% 0; }
+  100% { background-position: -60% 0; }
+}
+
+/* 整体进度条 */
+.devprog {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+.devprog i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width .3s linear;
+}
+
+

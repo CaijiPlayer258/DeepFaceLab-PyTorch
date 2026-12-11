@@ -1640,6 +1640,11 @@
             <button class="btn" id="devRun" type="button">运行自检</button>
             <span id="devState" class="hint"></span>
           </div>
+          <!-- 整体进度条：三组共 30 秒，告诉用户还要等多久 -->
+          <div id="devProg" class="hide" style="margin-bottom:12px">
+            <div class="devprog"><i id="devProgBar"></i></div>
+            <div class="hint" id="devProgTxt" style="margin-top:6px"></div>
+          </div>
           <!-- 骨架屏：测量要跑 3 组 x 10 秒（前 5 秒热身、后 5 秒统计），
                不占位的话这 30 秒就是一片空白，看着像卡死。 -->
           <div id="devSkel" class="hide">

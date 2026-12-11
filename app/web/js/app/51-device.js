@@ -75,25 +75,33 @@
     '<td style="color:var(--ink-3)">波动</td>' +
     '<td style="color:var(--ink-3)">相对 fp32</td></tr>';
 
+  /* 骨架块：一个灰条 + shimmer 扫描。宽度按列不同，模拟真实数字的长度。 */
+  function skel(w, cls) {
+    return '<span class="devbar' + (cls ? " " + cls : "") + '" style="width:' + w + 'px"></span>';
+  }
+
   /* 一行基准。
-     r === undefined -> 还没轮到，显示「排队中」
-     r === 'running' -> 正在测这一组，显示脉动条 + 实时秒数
+     r === undefined -> 还没轮到，整行是更淡的骨架块
+     r === 'running' -> 正在测，整行是亮骨架块 + shimmer
      否则            -> 已完成，显示数字
   */
-  function benchRow(name, r, elapsed) {
+  function benchRow(name, r) {
     var ms, tf, cv, rel;
     if (r === undefined) {
+      // 还没轮到：骨架块但很淡，表示「有这块但还没动」
       return '<tr data-dtype="' + name + '"><td class="mono">' + name + "</td>" +
-             '<td colspan="4" style="color:var(--ink-3)">排队中</td></tr>';
+             '<td>' + skel(56, "dim") + "</td>" +
+             '<td>' + skel(78, "dim") + "</td>" +
+             '<td>' + skel(38, "dim") + "</td>" +
+             '<td>' + skel(46, "dim") + "</td></tr>";
     }
     if (r === "running") {
-      // 真实在跑：脉动条 + 秒数。用户能看出这一组正在干活，不是假的。
-      var sec = (elapsed || 0).toFixed(1);
+      // 正在跑：亮骨架块 + shimmer 扫过，这才是「骨架屏」
       return '<tr data-dtype="' + name + '"><td class="mono">' + name + "</td>" +
-             '<td colspan="4"><span class="devpulse">' +
-             '<i></i><i></i><i></i></span>' +
-             '<span style="color:var(--ink-3);margin-left:10px">测算中 ' + sec +
-             's / 10s（前 5 秒热身）</span></td></tr>';
+             '<td>' + skel(56) + "</td>" +
+             '<td>' + skel(78) + "</td>" +
+             '<td>' + skel(38) + "</td>" +
+             '<td>' + skel(46) + "</td></tr>";
     }
     if (r.ok === false) {
       return '<tr data-dtype="' + name + '"><td class="mono">' + name + "</td>" +
@@ -118,6 +126,48 @@
            '<td class="mono">' + rel + "</td></tr>";
   }
 
+  /* 顶部整体进度条：三组共 30 秒，按已完成组数 + 当前组内的秒数推进。
+     这是「还要等多久」最直接的答案 —— 表格里的骨架块只说明「在动」，
+     进度条说明「还差多少」。
+     到 97% 就停住，不假装跑完。 */
+  var progTimer = null;
+  var progT0 = 0;
+  var progDone = 0;
+  var PROG_TOTAL_S = 33;        // 三组 5+5 秒 × 3，留点余量
+
+  function progStart() {
+    progStop();
+    progT0 = Date.now();
+    progDone = 0;
+    var wrap = el("devProg"), bar = el("devProgBar"), txt = el("devProgTxt");
+    if (wrap) wrap.classList.remove("hide");
+    if (bar) bar.style.width = "0%";
+    function tick() {
+      var sec = (Date.now() - progT0) / 1000;
+      var pct = Math.min(97, sec / PROG_TOTAL_S * 100);
+      if (bar) bar.style.width = pct.toFixed(1) + "%";
+      if (txt) {
+        var left = Math.max(0, PROG_TOTAL_S - sec);
+        txt.textContent = "已完成 " + progDone + "/3 组 · 已用 " + sec.toFixed(1) +
+                          " 秒 · 预计还需 " + left.toFixed(0) + " 秒";
+      }
+    }
+    tick();
+    progTimer = setInterval(tick, 200);
+  }
+
+  function progStep() { progDone = Math.min(3, progDone + 1); }
+
+  function progStop() {
+    if (progTimer) { clearInterval(progTimer); progTimer = null; }
+  }
+
+  function progHide() {
+    progStop();
+    var wrap = el("devProg");
+    if (wrap) wrap.classList.add("hide");
+  }
+
   var runningName = null;      // 当前正在测的 dtype
   var runningT0 = 0;           // 那一组的开始时间戳
   var pulseTimer = null;
@@ -132,7 +182,7 @@
       if (byName[n] !== undefined) {
         h += benchRow(n, byName[n]);
       } else if (n === runningName) {
-        h += benchRow(n, "running", (Date.now() - runningT0) / 1000);
+        h += benchRow(n, "running");
       } else {
         h += benchRow(n, undefined);
       }
@@ -280,6 +330,7 @@
     if (el("devInfo")) el("devInfo").innerHTML = "";
     if (el("devVerdict")) el("devVerdict").innerHTML = "";
     paintBench();
+    progStart();
 
     var info = null;
     var total = Date.now();
@@ -306,6 +357,7 @@
                 runningName = null;
                 pulseStop();
                 rows.push(r);
+                progStep();
                 paintBench();
                 return r;
               })
@@ -327,6 +379,7 @@
           gpus: info.gpus, cap: info.cap, notes: info.notes,
           bench: rows.filter(function (r) { return r && r.dtype; }),
         };
+        progHide();
         if (cp) cp.classList.remove("hide");
         var secs = ((Date.now() - total) / 1000).toFixed(1);
         if (hint) hint.textContent = "已测得（" + new Date().toLocaleTimeString() +
@@ -336,6 +389,7 @@
       .catch(function (e) {
         runningName = null;
         pulseStop();
+        progHide();
         paintBench();
         if (st) st.textContent = "失败：" + (e && e.message ? e.message : e);
       })
