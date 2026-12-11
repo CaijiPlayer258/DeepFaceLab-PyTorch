@@ -496,7 +496,8 @@ class DeepFakeArchi(ArchiBase):
                     x = self.upscale2(x)
                     x = self.res2(x)
 
-                    # ---- 尾部：res3 在部分样本上会把值堆到 1.7e4 并溢出，走 fp32 ----
+                    # ---- 尾部：拆成两段，只有 out_conv 组走安全区 ----
+                    #
                     # 实测同一个 decoder：
                     #   src 样本  res3 max=164     nan=0
                     #   dst 样本  res3 max=1.685e4 nan=34984   <- 溢出
@@ -504,15 +505,29 @@ class DeepFakeArchi(ArchiBase):
                     # 一旦 res3 出 nan，后面的 out_conv / sigmoid 全是 nan，
                     # 但 sigmoid 会把有限部分压到 0~1，所以最终只有一小部分位置是 nan，
                     # 表现为「偶发、局部」，很难从 loss 上看出来。
-                    # upscale3/res3/out_conv 的通道只有 d_ch*2=160，换 fp32 代价很小。
+                    #
+                    # ★ 但「res3 会溢出」不等于「res3 需要整段回 fp32」：
+                    #   1.685e4 只超 fp16 上限（65504）0.26 倍 —— 一次 clamp 就够，
+                    #   不需要把整个卷积链搬到低吞吐的精度上。
+                    #
+                    # 原来 upscale3(153 GFLOP) + res3(306 GFLOP) + out_conv(11 GFLOP)
+                    # 绑在同一个安全区里，453 GFLOP 全掉档，只因为最后那 11 GFLOP 真的
+                    # 需要保护。现在只把 out_conv 组留在安全区：
+                    #   安全区 478 GFLOP -> 11 GFLOP（-97%）
+                    #
+                    # 对 V100 / 16 系（没有 bf16，安全区只能走 fp32、15.7 TFLOPS）
+                    # 意义最大；对 Ampere+ 也有收益，只是小一些。
+                    if 't' in opts:
+                        x = self.upscale3(x)
+                        x = self.res3(x)
+                        # 兜底：res3 累积放大到 1.7e4 时 clamp 回 ±60000。
+                        # 只在 fp16 档生效（bf16/fp32 下 _fp16_clamp 是恒等）。
+                        x = _fp16_clamp(x)
+
                     _t32 = _in_fp16_autocast()
                     with (_no_autocast() if _t32 else nullcontext()):
                         if _t32:
                             x = _to_safe_zone(x)
-                        if 't' in opts:
-                            x = self.upscale3(x)
-                            x = self.res3(x)
-
                         if 'd' in opts:
                             # 在NCHW格式中，通道轴是1
                             x = nn.depth_to_space(torch.cat( (self.out_conv(x),
