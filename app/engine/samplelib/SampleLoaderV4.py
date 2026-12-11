@@ -261,8 +261,8 @@ def _prefetch_process_main(queue, stop_event, cmd_queue, shard_spec,
     # 够了，进程内再开线程只会互抢」。那个前提是**十几个 worker 进程** ——
     # 16 进程 × 32 线程 = 512 条线程抢 32 个核，确实超订。
     #
-    # 本项目默认 DFL_PREFETCH_WORKERS=1（实测多进程反而慢，见 _start_prefetch_workers
-    # 的注释），1 × 32 = 32 条线程正好吃满 32 核，不存在超订。
+    # 预取进程数现在默认 = 核心数（见 _start_prefetch_workers），下面这个
+    # cv2 线程数缺省值保持不变（min(8, cpu//4)）。
     # 而且 setNumThreads(0) 的语义是**禁用内部并行、串行执行**，不是「不抢核」；
     # 对多核但单核弱的机器（比如笔记本 U 系列）等于把唯一的并行手段关掉，
     # resize/warpAffine/GaussianBlur 全变单线程，更慢。
@@ -610,10 +610,22 @@ class SampleLoaderV4:
             _cpu = mp.cpu_count()
         except Exception:
             _cpu = 4
-        # 默认 1 个：实测（32 核 / 2048 素材 / bs=8）8 个 worker 反而慢 9%，
-        # 因为 mp.Queue 的锁竞争 + pickle 开销超过了并行解码省下的时间。
-        # 想试的话设 DFL_PREFETCH_WORKERS=N 覆盖。
-        n = 1
+        # 默认按 CPU 核心数开。
+        #
+        # 历史：这里曾经写死成 1，理由是「实测（32 核 / 2048 素材 / bs=8）
+        # 8 个 worker 反而慢 9%，因为 mp.Queue 的锁竞争 + pickle 开销超过了
+        # 并行解码省下的时间」。那条数据不成立 ——
+        #   · 2048 素材太小，整个目录都在 Windows 文件缓存里，单进程本来就够；
+        #   · 素材到 7000+ 之后命中率掉下来，单进程立刻成为瓶颈：GPU 有空等数据，
+        #     表现就是「换 fp16 不提速」「开关 channels_last 也没区别」—— 因为
+        #     瓶颈根本不在 GPU；
+        #   · 那次测试也没把每 worker 的 cv2 线程数压下来，8 × 32 = 256 线程抢
+        #     32 核，测出来的「慢」是超订，不是多进程本身的问题。
+        #
+        # 现在：n = 核心数（上限 32）。每 worker 的 cv2 线程数仍走
+        # DFL_PREFETCH_CV2_THREADS 的缺省值（min(8, cpu//4)），不动。
+        # 想压测就设 DFL_PREFETCH_WORKERS=N 覆盖。
+        n = max(1, min(int(_cpu), 32))
         _env = os.environ.get("DFL_PREFETCH_WORKERS")
         try:
             if _env:
