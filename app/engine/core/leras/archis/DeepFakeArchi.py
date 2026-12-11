@@ -55,8 +55,20 @@ def _fp16_guard(x):
 
 
 def _to_safe_zone(x):
-    """把张量转成安全区内部的精度：bf16（默认）或旧行为的 fp32。"""
-    if _SAFE_ZONE_BF16:
+    """把张量转成安全区内部的精度：bf16（默认）或旧行为的 fp32。
+
+    ★ 必须同时看 _BF16_OK，不能只看 _SAFE_ZONE_BF16。
+
+    这是 b12 漏掉的一处：当时只给 _no_autocast() 加了硬件判断，忘了这里。
+    在 V100 / 16 系（_BF16_OK=False）上的后果是：
+      _no_autocast() 正确退回 autocast(enabled=False) —— 外层是 fp32；
+      但 _to_safe_zone 照样把张量 .to(bfloat16)；
+      于是 fp32 autocast 上下文里塞进一个 bf16 张量：
+      要么 conv 直接类型不匹配报错，要么隐式升回 fp32 白转一趟（还多一次拷贝）。
+
+    修完之后两条路径是一致的：没有 bf16 就整段走 fp32，和 b10 之前的老行为等价。
+    """
+    if _SAFE_ZONE_BF16 and _BF16_OK:
         return x.to(torch.bfloat16)
     return x.float()
 
