@@ -729,6 +729,13 @@ def model_create(body: dict):
         # 这个键，参数页回填时会标成 missing、用户改完再改回 0 也会被当成"改过"提交。
         "id_loss_power": float(body.get("id_loss_power") or 0.0),
         "vgg_perceptual_power": float(body.get("vgg_perceptual_power") or 0.0),
+        # 固定判别器（weights/GAN，权重永不更新，当感知度量用）。
+        # 显式写进默认值表有两个作用：
+        #   1) _clean_options 拿 0.0 当基准，值会被收敛成 float 而不是原样存字符串；
+        #   2) collectCfgPatch 靠「和基线不同」判断要不要提交 —— 没有基线的话
+        #      界面上改了也不会写进 dat（见上面 max_backups 那段注释踩过的坑）。
+        "fixed_d_feature_power": float(body.get("fixed_d_feature_power") or 0.0),
+        "fixed_d_logit_power": float(body.get("fixed_d_logit_power") or 0.0),
         "pretrain": False,
         # 预训练时只跑 encoder/inter/decoder_src 一条支路，decoder_dst 不参与前向/反向，
         # 保存时权重自动同步过去。设计上预训练就是"训一个共享主干 + 一个解码器"，
