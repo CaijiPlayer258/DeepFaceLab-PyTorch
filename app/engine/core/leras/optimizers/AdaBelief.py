@@ -140,6 +140,7 @@ class AdaBelief(nn.OptimizerBase):
         # 且 get_weights() 全程稳定 —— initialize_variables 要跳过
         # lr_cur（第 1 位）之后新增的那几个标量。
         out = [self.iterations, self.lr_cur] + self.ms + self.vs
+        # 注意：8-bit 模式还要在**最末尾**追加 scale（见函数尾），顺序不能变。
         bl = getattr(self, '_best_loss', None) or {}
         for k in sorted(bl.keys()):
             out.append(torch.nn.Parameter(
@@ -155,6 +156,33 @@ class AdaBelief(nn.OptimizerBase):
         lh = getattr(self, '_loss_hist', None) or []
         out.append(torch.nn.Parameter(
             torch.tensor([float(v) for v in lh], dtype=torch.float32), requires_grad=False))
+        # ★ 8-bit 模式：把 per-block scale 也存下去，**放在最后**。
+        #
+        #   int8 的 m 只有相对量，绝对量级全靠这个 scale。不存的话重启后
+        #   _ms_scale 被重置成 1/127，而旧 m 的 amax 典型在 1e-6~1e-4，
+        #   dequant 出来直接放大 10^3~10^4 倍 —— update = -lr*m/(sqrt(v)+eps)
+        #   一步就是 10^3 倍步长，随后 quant 又按错的新 amax 把这坨值"合法化"，
+        #   要 1/(1-beta1) ≈ 10~30 步才衰减回来，足够毁掉权重。
+        #   （_restore_sched_state 里对应地把这一项摘出来还原。）
+        if getattr(self, '_state_8bit', False) and self._ms_scale:
+            # ★ 必须缓存成成员变量。Saveable.load_weights 的做法是
+            #   wt = self.get_weights() 然后逐项 wt[i].copy_(存档);
+            #   若这里现造一个 torch.cat 临时张量，copy_ 只会改进那个临时对象，
+            #   self._ms_scale 一个字节都不会变 —— scale 就永远读不回来。
+            _n = sum(int(s.numel()) for s in self._ms_scale)
+            _cat = getattr(self, '_scale_cat', None)
+            if _cat is None or int(_cat.numel()) != _n:
+                _cat = torch.zeros(_n, dtype=torch.float32,
+                                   device=self._ms_scale[0].device)
+                self._scale_cat = _cat
+            # 填充而非重建：load_weights 会先 copy_ 进 _cat，随后
+            # _restore_sched_state 又调一次 get_weights()，若这里重建就会把它冲掉。
+            _off = 0
+            for _s in self._ms_scale:
+                _k = int(_s.numel())
+                _cat[_off:_off + _k].copy_(_s.detach().float().reshape(-1))
+                _off += _k
+            out.append(_cat)
         return out
 
     def initialize_variables(self, trainable_weights, vars_on_cpu=True, lr_dropout_on_cpu=False):
@@ -323,6 +351,13 @@ class AdaBelief(nn.OptimizerBase):
     def _restore_sched_state(self):
         """load_weights 是按 param_i 位置存的，调度器状态就写在
         ms/vs 之后，这里按同样顺序读回来。"""
+        # ★ 必须在 get_weights() **之前**抓 scale：get_weights 每次都会
+        #   用当前的 _ms_scale 填充 _scale_cat，调用之后存档值就被冲掉了。
+        _sc_snapshot = None
+        if getattr(self, '_state_8bit', False) and self._ms_scale:
+            _c = getattr(self, '_scale_cat', None)
+            if _c is not None:
+                _sc_snapshot = _c.detach().cpu().clone()
         try:
             w = self.get_weights()
         except Exception:
@@ -349,6 +384,24 @@ class AdaBelief(nn.OptimizerBase):
             bl[k] = float(extra[i].detach().cpu())
         self._best_loss = bl
         rest = extra[len(keys):]
+        # ★ 8-bit 模式：get_weights() 在**最后**追加了一个 cat(_ms_scale) 张量。
+        #   先把它摘出来还原，剩下的才是 _loss_hist，否则 scale 会被当成 loss_hist。
+        #
+        #   为什么必须存档：int8 的 m 只有相对量，绝对量级全靠 per-block scale。
+        #   不存 scale 的话，重启后 _ms_scale 被重置成 1/127，而旧 m 的 amax
+        #   典型在 1e-6~1e-4，dequant 出来直接放大 10^3~10^4 倍 →
+        #   update = -lr*m/(sqrt(v)+eps) 一步就是 10^3 倍步长；
+        #   随后 quant 又按新的（错误的）amax 重新定 scale 把这坨值"合法化"，
+        #   要 1/(1-beta1) ≈ 10~30 步才衰减回真实量级 —— 足够毁掉权重。
+        if getattr(self, '_state_8bit', False) and rest and self._ms_scale and _sc_snapshot is not None:
+            _sc = _sc_snapshot
+            _off = 0
+            for _i, _s in enumerate(self._ms_scale):
+                _k = _s.numel()
+                if _off + _k <= _sc.numel():
+                    self._ms_scale[_i] = _sc[_off:_off + _k].to(_s.device)
+                _off += _k
+            rest = rest[1:]
         if rest and rest[0].numel() > 1:
             self._loss_hist = [float(v) for v in rest[0].detach().cpu().tolist()]
 
