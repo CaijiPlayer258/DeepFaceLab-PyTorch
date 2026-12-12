@@ -737,6 +737,10 @@ def model_create(body: dict):
         "fixed_d_feature_power": float(body.get("fixed_d_feature_power") or 0.0),
         "fixed_d_logit_power": float(body.get("fixed_d_logit_power") or 0.0),
         "pretrain": False,
+        # 预训练数据集路径。引擎侧把空串当「用 options.src」，所以默认空着不写死。
+        # 但**必须显式写进 dat** —— 和 id_loss_power 那几条同理：不写的话参数页回填会
+        # 标成 missing，用户改完再改回空也会被当成「改过」提交。
+        "pretrain_dataset_path": str(body.get("pretrain_dataset_path") or ""),
         # 预训练时只跑 encoder/inter/decoder_src 一条支路，decoder_dst 不参与前向/反向，
         # 保存时权重自动同步过去。设计上预训练就是"训一个共享主干 + 一个解码器"，
         # 所以默认开；只在 pretrain=True 时生效，普通训练完全无视它。

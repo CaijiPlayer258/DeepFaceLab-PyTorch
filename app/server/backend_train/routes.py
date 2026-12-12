@@ -133,8 +133,32 @@ def train_start(body: dict):
     # runctl.py 里有一条靠匹配 stdout 文案的兜底，但它要等进程真的起来、
     # 加载完权重、初始化完 CUDA 才生效（几十秒），而且前端并没有读那个 fatal 字段。
     # 在这里先摸一遍目录，几百微秒就能给出确定答案。
-    def _probe_dataset(sub):
-        d = (WORKSPACE / "data_src" / "aligned") if sub == "src" else (WORKSPACE / "data_dst" / "aligned")
+    # ★ 必须用模型里实际存的 options.src / options.dst / options.pretrain，
+    #   不能硬编码 workspace/data_src/aligned。
+    #
+    #   踩过的坑：这里原来写死 `WORKSPACE/'data_src'/'aligned'`，用户在界面上
+    #   把 src 指到别的目录（比如复用一个已经有对齐脸的目录）时会误报
+    #   「data_src/aligned — 目录里没有图片」—— 查的根本不是用户填的那个路径。
+    #   预训练模式更离谱：pretrain=True 时引擎只用 options.pretrain 那份数据，
+    #   src/dst 根本不读，却还在那儿校验 src/dst。
+    def _resolve_user_path(raw, fallback_sub):
+        """把 dat 里的路径变成绝对路径。相对路径按 WORKSPACE 或仓库根解析。"""
+        s = str(raw or "").strip()
+        if not s:
+            return WORKSPACE / fallback_sub / "aligned"
+        s = s.replace("\\", "/")
+        p0 = Path(s)
+        if p0.is_absolute():
+            return p0
+        # 相对路径：先按 WORKSPACE（界面上的默认值就是 workspace\data_src\aligned），
+        # 再按仓库根（老 dat 里存过 'app/data/...' 这种）
+        for base in (WORKSPACE, WORKSPACE.parent):
+            cand = base / s
+            if cand.is_dir():
+                return cand
+        return WORKSPACE / s
+
+    def _probe_dataset(d):
         if not d.is_dir():
             return "目录不存在：" + str(d)
         pak = d / "faceset.pak"
@@ -151,11 +175,33 @@ def train_start(body: dict):
             return "目录读不了：" + str(_e)[:80]
         return "目录里没有图片"
 
+    # 读模型 dat 里的 options —— 和 _train_worker 用的是同一份文件（_model_dat 负责
+    # 按模型名找到 <name>_<archi>_data.dat，_read_dat 负责 pickle 并做 4.0→4.1 的迁移）。
+    _opts = {}
+    try:
+        from .._common.model_info import _model_dat as _mdat, _read_dat as _rdat
+        _dp = _mdat(str(name))
+        if _dp is not None:
+            _opts = dict((_rdat(_dp) or {}).get("options") or {})
+    except Exception:
+        _opts = {}
+
+    _is_pretrain = bool(_opts.get("pretrain", False))
     _bad_ds = []
-    for _sub, _label in (("src", "data_src/aligned"), ("dst", "data_dst/aligned")):
-        _why = _probe_dataset(_sub)
+    if _is_pretrain:
+        # 预训练只用 options.pretrain_dataset_path 那一份数据，src/dst 不参与。
+        # key 名以 ModelBase.py:1603 的标签表为准（'pretrain_dataset_path': '预训练集'）。
+        # 没填的话退回 src 目录 —— 引擎侧同样把空串当「用 src」。
+        _pd = _resolve_user_path(_opts.get("pretrain_dataset_path") or _opts.get("src"), "data_src")
+        _why = _probe_dataset(_pd)
         if _why:
-            _bad_ds.append(_label + " — " + _why)
+            _bad_ds.append("预训练集（%s）— %s" % (_pd, _why))
+    else:
+        for _key, _label in (("src", "src 人脸集"), ("dst", "dst 人脸集")):
+            _pd = _resolve_user_path(_opts.get(_key), "data_%s" % _key)
+            _why = _probe_dataset(_pd)
+            if _why:
+                _bad_ds.append("%s（%s）— %s" % (_label, _pd, _why))
     if _bad_ds:
         raise HTTPException(400,
                             "训练数据是空的，没有启动训练：\n"
