@@ -156,9 +156,24 @@
       } else if (j.state === "cancelled") {
         tail = '<span class="jobstate">已取消</span>';
       } else {
+        /* 速度只在真的在传数据时才有意义。命中可用地址之前，后端会通过 stage
+           推一句「地址 3/54 返回 404，换下一个」——dash 的候选地址可以多到 54 个，
+           串行试的时候如果不显示这句，界面就是「0% / 0.0 MB/s」一动不动，
+           用户只能以为卡死了。stage 是文字时优先显示它。 */
+        var _st = String(j.stage || "");
+        var _stMap = {
+          downloading_video: "下载视频中",
+          downloading_audio: "下载音频中",
+          merging: "合并音视频",
+          done: "已完成"
+        };
+        var _stText = _stMap[_st] || _st;
+        var _right = _stText
+          ? (_stMap[_st] ? (j.speed || "0.0 MB/s") : _stText)
+          : (j.speed || "0.0 MB/s");
         tail = '<span class="jobbar"><i style="width:' + Math.round(j.pct || 0) + '%"></i></span>' +
           '<span class="jobpct">' + Math.round(j.pct || 0) + "%</span>" +
-          '<span class="jobstate">' + (j.speed || "0.0 MB/s") + "</span>";
+          '<span class="jobstate" title="' + _stText.replace(/"/g, "&quot;") + '">' + _right + "</span>";
       }
       d.innerHTML =
         '<i class="jobdot"></i>' +
@@ -357,6 +372,7 @@
         state: it.state,
         pct: it.pct || 0,
         speed: it.speed ? (Number(it.speed).toFixed(1) + " MB/s") : "",
+        stage: it.stage || "",
         error: it.error || "",
         path: it.path || ""
       });
@@ -579,7 +595,7 @@
     if (hint) hint.textContent = pts.length + " 张 · " + (ANGLE_MODE === "scatter" ? "散点图" : "格子图");
   }
   window.drawAngle = drawAngle;
-
+
   /* ---------- 主页顶部：有新版本时的蓝条 ---------- */
   (function () {
     var bar = document.getElementById("updAlert");

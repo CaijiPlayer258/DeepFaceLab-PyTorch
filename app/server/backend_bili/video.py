@@ -286,28 +286,45 @@ class _Aborted(Exception):
     """progress_callback 返回 False：用户取消。"""
 
 
-def _download_stream(urls, path: Path, cookie_str: str, on_bytes) -> int:
+def _download_stream(urls, path: Path, cookie_str: str, on_bytes, on_stage=None) -> int:
     """按候选地址依次尝试下载；on_bytes(got, total) 返回 False 表示取消。
 
     mcdn 节点 404/断流是常态，所以这里不是「一条地址失败就整体失败」，
     而是换下一个地址（含 backupUrl、同画质不同节点的流）继续。
     """
     last = None
-    for url in urls:
+    n = len(urls)
+    for i, url in enumerate(urls, 1):
+        # ★ 超时拆成 (连接, 读取)，而且都收紧。
+        #
+        #   原来是一个 120。requests 的单个 timeout 同时用作连接和**两次 recv 之间**
+        #   的间隔上限 —— 不是总时长。B 站的 mcdn 节点常常「连上了但几乎不吐数据」，
+        #   每 100 秒挤一个包就永远不超时。而 dash 的候选地址可以有 54 个（4K/1080P60
+        #   会更多），串行试一遍能拖成十几分钟，用户看到的就是「0% / 0.0 MB/s 不动」。
+        #
+        #   实测那份 54 候选的任务：能用的地址只有一个，前两个 404 秒回，之后就是长
+        #   沉默。把连接压到 10s、读取压到 30s，慢节点最多耗 40 秒就被淘汰。
+        #
+        #   注意不用 BiliError 之外的异常类型判断：http.request 会把网络层升成
+        #   BiliError(kind='network')，超时也在里面。
         try:
             resp = http.request('GET', url, headers={'Cookie': cookie_str},
-                                     timeout=120, stream=True)
+                                     timeout=(10, 30), stream=True)
         except BiliError as e:
             last = e
-            print('[bili] 地址失败（%s），换下一个' % e, flush=True)
+            print('[bili] 地址 %d/%d 失败（%s），换下一个' % (i, n, e), flush=True)
+            if on_stage:
+                on_stage('地址 %d/%d 连不上，换下一个' % (i, n))
             continue
         if resp.status_code not in (200, 206):
             last = BiliError('媒体流返回 HTTP %d（%s）'
                              % (resp.status_code, url.split('/')[2]),
                              kind='api', http_status=resp.status_code)
             resp.close()
-            print('[bili] HTTP %d（%s），换下一个' % (resp.status_code, url.split('/')[2]),
-                  flush=True)
+            print('[bili] 地址 %d/%d HTTP %d（%s），换下一个'
+                  % (i, n, resp.status_code, url.split('/')[2]), flush=True)
+            if on_stage:
+                on_stage('地址 %d/%d 返回 %d，换下一个' % (i, n, resp.status_code))
             continue
         total = int(resp.headers.get('Content-Length') or 0)
         got = 0
@@ -438,12 +455,25 @@ def download_single_video(bvid: str, cookie_str: str, output_dir: str,
         stage = 'downloading_audio' if state['done_before'] else 'downloading_video'
         return progress_callback(frac, speed, stage)
 
+    def on_stage(msg):
+        """换候选地址时也要给前端一个信号。
+
+        没有它的话，在命中第一个能用的地址之前，UI 上一直是「0% / 0.0 MB/s」——
+        而 dash 的候选地址可以有 54 个，串行试一遍要好几分钟，看起来就是卡死。
+        这里沿用当前进度，只更新 stage 文本，前端会显示「地址 3/54 返回 404，换下一个」。
+        """
+        if not progress_callback:
+            return
+        whole = total if total > 0 else 1
+        frac = min(0.98, state['done_before'] / max(whole, 1))
+        progress_callback(frac, 0.0, msg)
+
     try:
-        _download_stream(video_urls, v_path, cookie_str, on_bytes)
+        _download_stream(video_urls, v_path, cookie_str, on_bytes, on_stage)
         if audio_urls:
             state['done_before'] = v_path.stat().st_size
             state['started'] = time.time()
-            _download_stream(audio_urls, a_path, cookie_str, on_bytes)
+            _download_stream(audio_urls, a_path, cookie_str, on_bytes, on_stage)
     except (_Aborted, BiliError):
         _cleanup_temp(v_path, a_path)
         raise
