@@ -104,7 +104,16 @@ class AdaBelief(nn.OptimizerBase):
         # 状态存储精度：bf16 时 ms/vs 各占 2B/参数（fp32 是 4B）。
         self._state_dtype = torch.bfloat16 if state_bf16 else torch.float32
 
-        # 8-bit 状态（**默认开启**，DFL_OPT_8BIT=0 可关）：只量化 m，v 保持 fp32。
+        # 8-bit 状态（**默认关闭**，DFL_OPT_8BIT=1 才开）：只量化 m，v 保持 fp32。
+        #
+        # ★★ 实测结论：**负优化，别开**（110 张量 / 21.6M 参数 / fp32 权重 / 40 步均值）
+        #      m=int8 (DFL_OPT_8BIT=1)   66.97 ms   145 MB
+        #      fp32   (DFL_OPT_8BIT=0)   16.96 ms   102 MB
+        #   → 慢 3.95 倍，**而且显存多 43 MB**。
+        #   更费的显存：dequant 出的 fp32 副本(4B)+int8(1B)+fp32 的 v(4B)=9B/参数，
+        #   比纯 fp32 的 m+v=8B 还多；更慢是因为每步两次整张量往返 + 每 2048 块
+        #   起 ~12 个 kernel，全是下发和带宽开销，省下来的一个字都没有。
+        #   要省状态显存用 opt_m_bf16（m 存 bf16，2B，无 dequant 往返）。
         #
         # 状态从 8B/参数（m4+v4）降到 5B，388M 参数下 3.10 GB -> 1.94 GB（省 1.16 GB），
         # m 的每步读写带宽降到 1/4。loss 全程 fp32，不参与量化。
@@ -122,7 +131,7 @@ class AdaBelief(nn.OptimizerBase):
         #   （参数量级 0.04），个别参数直接跑飞。v 跨几个数量级，块内小值塌成 0，
         #   而 update = m/(sqrt(v)+eps) 会把它放大成灾。
         #   想再省显存请用 opt_m_bf16（m 存 bf16），那条是验证过的。
-        self._state_8bit = str(__import__("os").environ.get("DFL_OPT_8BIT", "1")) \
+        self._state_8bit = str(__import__("os").environ.get("DFL_OPT_8BIT", "0")) \
             .strip().lower() not in ("0", "false", "no", "off")
 
         self.iterations = torch.tensor(0, dtype=torch.int64)
