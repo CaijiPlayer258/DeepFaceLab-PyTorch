@@ -41,11 +41,13 @@ def _encWbi(params: dict, img_key: str, sub_key: str):
 
 
 def _getWbiKeys(cookie_str: str):
-    resp = requests.get(
-        'https://api.bilibili.com/x/web-interface/nav',
-        headers={**_HEADERS, 'Cookie': cookie_str},
-        timeout=10,
-    )
+    # ★ 走 http.request，不要用 requests.get：那个函数默认禁系统代理，
+    #   而 requests 的 trust_env=True 在 Windows 上读的是**注册表**里的代理
+    #   （不是环境变量）。本机开着 Steam++ 的 127.0.0.1:26561，它不转发
+    #   bilibili.com，请求会全部卡到超时。详见 http.py 里那段说明。
+    from . import http as _bh
+    resp = _bh.request('GET', 'https://api.bilibili.com/x/web-interface/nav',
+                       headers={'Cookie': cookie_str}, timeout=10)
     resp.raise_for_status()
     j = resp.json()
     img_url = j['data']['wbi_img']['img_url']
@@ -69,7 +71,9 @@ def follow_user(target_uid: int, cookie_str: str) -> bool:
         img_key, sub_key = _getWbiKeys(cookie_str)
         params = _encWbi({'fid': target_uid, 'act': 1, 're_src': 11, 'csrf': csrf}, img_key, sub_key)
         data = {k: str(v) for k, v in params.items()}
-        resp = requests.post(_FOLLOW_URL, headers={**_HEADERS, 'Cookie': cookie_str}, data=data, timeout=10)
+        from . import http as _bh
+        resp = _bh.request('POST', _FOLLOW_URL, headers={'Cookie': cookie_str},
+                           data=data, timeout=10)
         resp.raise_for_status()
         return resp.json().get('code') == 0
     except Exception:
