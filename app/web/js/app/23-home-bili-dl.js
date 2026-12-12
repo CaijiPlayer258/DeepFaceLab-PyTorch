@@ -635,7 +635,10 @@
     s += '<line x1="' + L + '" y1="' + (T + ph) + '" x2="' + (L + pw) + '" y2="' + (T + ph) + '" stroke="var(--line-strong)" stroke-width="1"/>';
     s += '<line x1="' + L + '" y1="' + T + '" x2="' + L + '" y2="' + (T + ph) + '" stroke="var(--line-strong)" stroke-width="1"/>';
     s += '<text x="' + (L + pw) + '" y="' + (H - 6) + '" fill="var(--ink-3)" font-size="10" text-anchor="end">偏航 yaw</text>';
-    s += '<text x="6" y="' + (T + 10) + '" fill="var(--ink-3)" font-size="10">俯仰</text>';
+    /* 纵轴标签竖排。原来写的是 x=6 / y=T+10，和左上角那个「90°」刻度叠在一起，
+       截图里能看到两段字糊成一团。改成绕 (12, 中线) 旋转 -90°，落在 Y 轴左侧空白处。 */
+    s += '<text x="12" y="' + (T + ph / 2) + '" fill="var(--ink-3)" font-size="10"' +
+         ' text-anchor="middle" transform="rotate(-90 12 ' + (T + ph / 2) + ')">俯仰 pitch</text>';
 
     if (ANGLE_MODE === "scatter") {
       pts.forEach(function (pt) {
