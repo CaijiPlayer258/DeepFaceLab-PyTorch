@@ -580,6 +580,7 @@
       ANGLE_LOADED = true;
       if (btn) { btn.disabled = false; btn.textContent = "重新计算"; }
       var msg = (d.with_pose || 0) + " 张有角度";
+      if (d.degenerate) msg += " · " + d.degenerate + " 张姿态求解退化（已剔除）";
       if (d.no_pose) msg += " · " + d.no_pose + " 张缺 landmarks";
       if (d.bad) msg += " · " + d.bad + " 张读不出";
       if (hint) hint.textContent = msg + "（共 " + (d.files || 0) + " 个文件）";
