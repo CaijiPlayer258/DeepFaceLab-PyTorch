@@ -479,9 +479,14 @@
              chartSVG 对全 0 的项会自动跳过，不会画空线。 */
           /* 必须和后端 _loss_parts 的插入顺序**逐字对齐**（Model_pytorch.py 里
              _p(...) / _parts[...] 的书写顺序），错一个就整体错位到后面的列。
-             当前后端顺序：dssim mse em mask edge vgg id style masked_gan d_gan g_gan */
+             当前后端顺序：dssim mse em mask edge vgg id style masked_gan d_gan g_gan
+                           fixed_d_feat fixed_d_feat_dst fixed_d_logit
+             最后三项是固定判别器（weights/GAN，权重永不更新）的原始 loss。
+             后端 2026-12 加了它们但这里没同步，导致折线图读不到 —— 后端写的列
+             比 PKEYS 长时，多出来的会被 silently 忽略。 */
           var PKEYS = ["dssim", "mse", "em", "mask", "edge", "vgg", "id", "style",
-                       "masked_gan", "d_gan", "g_gan"];
+                       "masked_gan", "d_gan", "g_gan",
+                       "fixed_d_feat", "fixed_d_feat_dst", "fixed_d_logit"];
           var PKBASE = 4;              /* 跳过 iter / src / dst / gan */
           var hp = {};
           PKEYS.forEach(function (k) { hp[k] = []; });
@@ -499,7 +504,11 @@
           var box = document.getElementById("chartBox");
           var _last = d.history[d.history.length - 1] || [];
           var sig = hs.length + ":" + hs[hs.length - 1] + ":" + hd[hd.length - 1] +
-                    ":" + _last.length + ":" + (hp.d_gan[hp.d_gan.length - 1] || 0);
+                    ":" + _last.length + ":" + (hp.d_gan[hp.d_gan.length - 1] || 0) +
+                    /* 固定D 是独立的度量，d_gan 不变时它也可能在动（判别器冻结、
+                       生成器在学），不带进 sig 的话曲线会停在原地不刷新。 */
+                    ":" + ((hp.fixed_d_feat && hp.fixed_d_feat[hp.fixed_d_feat.length - 1]) || 0) +
+                    ":" + ((hp.fixed_d_logit && hp.fixed_d_logit[hp.fixed_d_logit.length - 1]) || 0);
           /* 曲线跟着轮询（2 秒）重画，不再额外节流。
            *
            * 曾经为了压 GPU 占用把它限到 5 秒 —— 但后来查明真正的元凶是 app.css
@@ -1376,9 +1385,16 @@
    *   · 加一行 [键名, 颜色] 即可，键名要和 spark.parts 里的键一致
    */
   var PART_META = [
-    ["vgg", "#e07f9f"], ["id", "#ff6b6b"], ["d_gan", "#f0b45a"], ["g_gan", "#7fd1f0"]
+    ["vgg", "#e07f9f"], ["id", "#ff6b6b"], ["d_gan", "#f0b45a"], ["g_gan", "#7fd1f0"],
+    /* 固定判别器（weights/GAN，权重永不更新）的原始 loss。
+       和 d_gan/g_gan 不是一回事：那两个是「在训的判别器」的对抗量，
+       这两个是「冻结的判别器」看着 G 输出时的读数 —— 判别器不变，
+       所以它们下降纯粹反映生成器在接近那份冻结度量，没有 D 也在学的干扰。
+       特征那条是三层特征 L2 的均值（训练里 0.01 量级），对抗那条是裸 BCE。*/
+    ["fixed_d_feat", "#a78bfa"], ["fixed_d_logit", "#34d399"]
   ];
-  var PART_LABEL = { vgg: "VGG", id: "ID", d_gan: "D_gan", g_gan: "G_gan" };
+  var PART_LABEL = { vgg: "VGG", id: "ID", d_gan: "D_gan", g_gan: "G_gan",
+                     fixed_d_feat: "定D特征", fixed_d_logit: "定D对抗" };
 
   function movingAvg(arr, n) {
     var out = [], sum = 0;

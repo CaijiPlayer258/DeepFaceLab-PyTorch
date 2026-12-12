@@ -97,8 +97,14 @@ def _read_dat_info(dat_path: Path):
 # ⚠ 这个元组必须和 Model_SAEHD.onTrainOneIter 的 _out 列表逐项一致（那 3 个主列除外）。
 # 少一项 = 那一列在「静态路径」（刷新页面 / 模型页）上查不到，曲线凭空消失；
 # 因为实时路径读的是 runctl 的完整 15 列，两条路的数据源不同，很容易只改一边。
+# ★ 必须和 Model_pytorch.py 的 _KEYS 逐字对齐（后端写 loss_history 的顺序）。
+#   这里曾经漏了 fixed_d_feat / fixed_d_feat_dst / fixed_d_logit 三项 —— 后果是
+#   dat 里明明写了这三列，前端折线图读不到、图例也不显示，看起来像「功能没生效」。
+#   同一份表在 26-train-live.js 的 PKEYS 里还有一份（那边解析实时日志行），
+#   加字段时三处都要改。
 _LOSS_PART_KEYS = ("dssim", "mse", "em", "mask", "edge", "vgg", "id", "style",
-                   "masked_gan", "d_gan", "g_gan")
+                   "masked_gan", "d_gan", "g_gan",
+                   "fixed_d_feat", "fixed_d_feat_dst", "fixed_d_logit")
 _LOSS_PART_BASE = 3      # 前 3 列是 src_loss / dst_loss / gan_loss
 
 
