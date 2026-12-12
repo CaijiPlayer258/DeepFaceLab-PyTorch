@@ -722,7 +722,16 @@ def dataset_scan(payload: dict):
 
     if mode in ("blur", "repeated"):
         _put(total, total, "done")
-    return {"total": total, "hits": hits[:5000], "count": len(hits),
+    # ★ 以前这里是 hits[:5000]，而 count 是 len(hits)（真实命中数）。
+    #
+    #   前端拿到 d.hits 后直接用它做「移走」的清单，所以命中超过 5000 张时，
+    #   无论扫描出多少，每次最多只能移 5000 张 —— 用户看到「命中 25633 张，
+    #   正在移走…」，实际只动了 5000 张，剩下的要反复点。
+    #
+    #   截断的理由当年大概是怕响应体太大：25633 条路径 × 约 60 字节 ≈ 1.5 MB，
+    #   本地 HTTP 传输完全不是问题（实测整包 JSON 也在几十毫秒内）。
+    #   所以直接去掉截断，hits 和 count 保持一致。
+    return {"total": total, "hits": hits, "count": len(hits),
             "unreadable": bad[:200], "info": info,
             # 数字来源一次性说清楚：数的是哪个目录、一层几张、跳过了哪些子目录
             "dir": str(root), "n_files": total,
