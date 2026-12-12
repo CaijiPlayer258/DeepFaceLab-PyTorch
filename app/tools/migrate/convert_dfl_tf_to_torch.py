@@ -624,7 +624,35 @@ def _ensure_leras_cpu():
     lnn.initialize(lnn.DeviceConfig.CPU(), data_format="NCHW")
 
 
-def _build_saehd_specs(options: dict) -> Tuple[List[SaveableSpec], List[OptimizerSpec]]:
+def _tf_has(base_dir: Optional[Path], suffix: str) -> bool:
+    """TF 源目录里有没有名字含 suffix 的权重文件（.npy / .pth，含 old/ 归档）。
+
+    为什么需要它：TF 版 dat 里的 gan_power / true_face_power 常常是 0.0
+    —— 训练中途把这两项关掉了，但**已经训好的判别器权重还留在盘上**。
+    只按 power != 0 判断的话，那些权重会被静默丢掉，转出来的模型开不了 GAN。
+
+    这里按「目录里存在对应文件」判断，不依赖模型名前缀（调用方不一定拿得到）。
+    """
+    if base_dir is None:
+        return False
+    root = Path(base_dir)
+    for d in (root, root / 'old'):
+        try:
+            if not d.is_dir():
+                continue
+            for f in d.iterdir():
+                if not f.is_file():
+                    continue
+                if f.suffix.lower() not in ('.npy', '.pth'):
+                    continue
+                if suffix.lower() in f.name.lower():
+                    return True
+        except Exception:                                  # noqa: BLE001
+            continue
+    return False
+
+
+def _build_saehd_specs(options: dict, base_dir: Optional[Path] = None) -> Tuple[List[SaveableSpec], List[OptimizerSpec]]:
     from core.leras import nn as lnn
 
     resolution = int(options.get("resolution", 128))
@@ -702,7 +730,11 @@ def _build_saehd_specs(options: dict) -> Tuple[List[SaveableSpec], List[Optimize
             )
         ]
 
-        if true_face_power != 0.0:
+        # 文件存在就转，不看 power（power 只是训练参数，不代表权重不存在）
+        _has_code_d = _tf_has(base_dir, 'code_discriminator')
+        if true_face_power != 0.0 or _has_code_d:
+            if _has_code_d and true_face_power == 0.0:
+                print("[convert] TF 源里有 code_discriminator 权重但 true_face_power=0，仍然转换")
             code_discriminator = lnn.CodeDiscriminator(ae_dims, code_res=inter.get_out_res(), name="dis")
             saveables += [SaveableSpec(scope="dis", obj=code_discriminator, filename="code_discriminator.pth")]
 
@@ -724,7 +756,10 @@ def _build_saehd_specs(options: dict) -> Tuple[List[SaveableSpec], List[Optimize
                 )
             ]
 
-        if gan_power != 0.0:
+        _has_gan = _tf_has(base_dir, 'GAN')
+        if gan_power != 0.0 or _has_gan:
+            if _has_gan and gan_power == 0.0:
+                print("[convert] TF 源里有 GAN 判别器权重但 gan_power=0，仍然转换")
             d_src = lnn.UNetPatchDiscriminator(patch_size=gan_patch_size, in_ch=3, base_ch=gan_dims, name="D_src")
             saveables += [SaveableSpec(scope="D_src", obj=d_src, filename="GAN.pth")]
 
@@ -780,7 +815,10 @@ def _build_saehd_specs(options: dict) -> Tuple[List[SaveableSpec], List[Optimize
             )
         ]
 
-        if gan_power != 0.0:
+        _has_gan = _tf_has(base_dir, 'GAN')
+        if gan_power != 0.0 or _has_gan:
+            if _has_gan and gan_power == 0.0:
+                print("[convert] TF 源里有 GAN 判别器权重但 gan_power=0，仍然转换")
             d_src = lnn.UNetPatchDiscriminator(patch_size=gan_patch_size, in_ch=3, base_ch=gan_dims, name="D_src")
             saveables += [SaveableSpec(scope="D_src", obj=d_src, filename="GAN.pth")]
 
@@ -890,7 +928,7 @@ def _build_xseg_specs(options: dict) -> Tuple[List[SaveableSpec], List[Optimizer
     return saveables, optimizers
 
 
-def _build_amp_specs(options: dict) -> Tuple[List[SaveableSpec], List[OptimizerSpec]]:
+def _build_amp_specs(options: dict, base_dir: Optional[Path] = None) -> Tuple[List[SaveableSpec], List[OptimizerSpec]]:
     """Build AMP modules by importing its PyTorch implementation and instantiating only the submodules.
 
     AMP defines its Encoder/Inter/Decoder classes inside on_initialize, so we instantiate AMPModel
@@ -978,7 +1016,10 @@ def _build_amp_specs(options: dict) -> Tuple[List[SaveableSpec], List[OptimizerS
         )
     ]
 
-    if gan_power != 0.0:
+    _has_gan = _tf_has(base_dir, 'GAN')
+    if gan_power != 0.0 or _has_gan:
+        if _has_gan and gan_power == 0.0:
+            print("[convert] TF 源里有 GAN 判别器权重但 gan_power=0，仍然转换")
         gan = lnn.UNetPatchDiscriminator(patch_size=gan_patch_size, in_ch=3, base_ch=gan_dims, name="GAN")
         saveables += [SaveableSpec(scope="GAN", obj=gan, filename="GAN.pth")]
 
@@ -1002,14 +1043,14 @@ def _build_amp_specs(options: dict) -> Tuple[List[SaveableSpec], List[OptimizerS
     return saveables, optimizers
 
 
-def _build_specs_for_model(model_class: str, options: dict) -> Tuple[List[SaveableSpec], List[OptimizerSpec]]:
+def _build_specs_for_model(model_class: str, options: dict, base_dir: Optional[Path] = None) -> Tuple[List[SaveableSpec], List[OptimizerSpec]]:
     model_class = str(model_class)
     if model_class == "SAEHD":
-        return _build_saehd_specs(options)
+        return _build_saehd_specs(options, base_dir=base_dir)
     if model_class == "Quick96":
         return _build_quick96_specs(options)
     if model_class == "AMP":
-        return _build_amp_specs(options)
+        return _build_amp_specs(options, base_dir=base_dir)
     if model_class == "XSeg":
         return _build_xseg_specs(options)
 
@@ -1044,7 +1085,7 @@ def _convert_one_model(*, src_dir: Path, dst_dir: Path, model_name: str, model_c
     model_data = _read_pickle(src_data)
     options = dict(model_data.get("options", {}))
 
-    saveables, optimizers = _build_specs_for_model(model_class, options)
+    saveables, optimizers = _build_specs_for_model(model_class, options, base_dir=src_data.parent)
 
     dst_dir.mkdir(parents=True, exist_ok=True)
 

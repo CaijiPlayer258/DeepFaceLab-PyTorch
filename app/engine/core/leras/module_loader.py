@@ -130,6 +130,21 @@ def _trim_shapes(res):
             [fnd[i] for i in sel if i < len(fnd)], total, True)
 
 
+def _has_wscale_layers(module) -> bool:
+    """模块里有没有 use_wscale 的层。只对这些模块做尺度校验。
+
+    普通层（encoder/decoder/inter）用 xavier_uniform，std 本来就在 0.02~0.1 量级，
+    拿 [0.5, 2.0] 去判会把所有正常权重都判成坏的。
+    只有 UNetPatchDiscriminator 这一系显式传了 use_wscale=True。
+    """
+    for lay in (getattr(module, 'layers', None) or []):
+        if getattr(lay, 'use_wscale', False):
+            return True
+        if _has_wscale_layers(lay):
+            return True
+    return False
+
+
 def check_weight_scale(module, ratio_floor: float = 0.5) -> dict:
     """检查模块里 use_wscale 层的 kernel std 是否还在合理区间。
 
@@ -366,7 +381,35 @@ def load_or_reset(module, filename, optimizers=(), model_prefix=None,
                               detail="加载器异常 %s: %s" % (type(e).__name__, e))
 
     if res.ok:
-        return True, None
+        # ★★ 形状全对不等于内容正确。
+        #
+        #   docs/56 记过这个坑：判别器权重被兜底洗成 N(0, 0.02) 之后形状完全正常，
+        #   load_weights_ex 返回 ok=True，于是既不重置也不报警 —— 而 use_wscale 的层
+        #   forward 又会再乘一次 wscale，8 层衰减后输出与输入 bit 级无关，dz 精确为 0，
+        #   d_gan 永远等于 2*ln2 = 1.386。看起来像「判别器在纳什平衡」，实际是死的。
+        #   而且实测是单向锁死：从塌缩态再跑 150 步，dzmax 只从 4.2e-15 挪到 2.2e-11，
+        #   训练层面救不回来。所以必须在**加载成功之后**再验一次权重尺度。
+        #
+        #   只对带 use_wscale 的模块做（判别器）；普通层是 xavier，std 本来就不在
+        #   [0.5, 2.0]，一起判会把所有正常权重都判成坏的。
+        try:
+            _bad = 0
+            if _has_wscale_layers(module):
+                _chk = check_weight_scale(module)
+                _bad = int(_chk.get('bad') or 0)
+                if _bad > 0:
+                    io.log_info('[权重] %s 的 use_wscale 层 std 越界：%d/%d 层，最小 %.4f @ %s'
+                                % (module_label(module, res), _bad, _chk['checked'],
+                                   float(_chk['worst_std'] or 0.0), _chk['worst_name']))
+                    io.log_info('[权重] 判定为损坏（应为 N(0,1)，实测接近 0.02 就是被洗过），重置')
+                    res = _lev.LoadResult(module=getattr(module, 'name', None),
+                                          path=str(filename), ok=False,
+                                          reason=_lev.REASON_CORRUPT,
+                                          detail='use_wscale 层 std 越界 [0.5,2.0]')
+            if _bad == 0:
+                return True, None
+        except Exception:                                  # noqa: BLE001
+            return True, None
 
     label = module_label(module, res)
     reset_n = _reset_module_weights(module)
