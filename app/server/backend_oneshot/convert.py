@@ -163,6 +163,27 @@ def _resolve_stem(md: Path, name: str) -> str:
     return name
 
 
+def _npy_missing_msg(md: Path, stem: str) -> str:
+    """源 npy 不在时给一条能直接行动的消息。
+
+    要说清三件事：找的是哪个文件、目录里实际有什么、该怎么办。
+    以前只回一个路径，用户看到 404 会以为是转换脚本丢了。
+    """
+    want = [md / (stem + '_weights.npy'), md / (stem + '_encoder.npy')]
+    try:
+        cands = sorted(p.name for p in md.iterdir() if p.suffix.lower() == '.npy')
+    except Exception:
+        cands = []
+    msg = '权重文件不在：%s（也没有 %s）' % (want[0], want[1].name)
+    if not md.is_dir():
+        return msg + ' —— 目录本身不存在：%s' % md
+    if not cands:
+        return msg + ' —— 该目录下没有任何 .npy 文件，请把 4.0 的权重（*_weights.npy 或 *_encoder.npy）放进 %s' % md
+    show = cands[:8]
+    more = '' if len(cands) <= 8 else ' …共 %d 个' % len(cands)
+    return msg + ' —— 该目录下现有的 .npy：%s%s' % (', '.join(show), more)
+
+
 def start(name: str) -> dict:
     md = model_dir()
     stem = _resolve_stem(md, name)
@@ -175,11 +196,19 @@ def start(name: str) -> dict:
         # 4.0 后期那批模型是「分模块 npy」（<stem>_encoder.npy / _decoder_src.npy …），
         # 本来就不需要转换：导出 dfm 的脚本直接读 npy。以前这里抛 FileNotFoundError，
         # 用户点「转换」只看到一句找不到文件，不知道该怎么办。
-        raise FileNotFoundError(str(npy))
+        #
+        # ★ 报错文案必须说清楚「是权重文件不在」而不是笼统的「源文件或转换脚本」。
+        #   上层 routes_convert.py 把它拼成「找不到源文件或转换脚本：<path>」，
+        #   用户看到 256d_weights.npy 会以为脚本丢了 —— 实际脚本一直在包里，
+        #   是那个 .npy 不在。顺手把目录里真实存在的名字列出来，省一轮来回。
+        raise FileNotFoundError(_npy_missing_msg(md, stem))
     exe = engine_python()
     conv = _migrate_dir() / "convert_tf_to_torch.py"
     if not conv.exists():
-        raise FileNotFoundError(str(conv))
+        # 脚本这一支单独给消息：上次有用户更新时只换了部分文件，
+        # 报出来的路径是 .npy 让他以为是权重丢了，其实缺的是脚本。
+        raise FileNotFoundError(
+            "转换脚本缺失：%s（更新包不完整，把 app/tools/migrate/ 整个目录补上）" % conv)
 
     # 模块清单：**从模型权重里读真实的那几个**，不要套模板。
     # 以前这里过滤 MODULE_SUFFIXES（那是 LIAE 的 encoder/inter_AB/inter_B/decoder），
