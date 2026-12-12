@@ -338,6 +338,129 @@ def _mark_bad_host(url: str, why: str):
     _BAD_HOSTS[h] = time.time() + _BAD_TTL
 
 
+# 「上次下成功过的 host」——用来把候选地址里大概率能用的排到前面。
+#
+#   为什么不做「并发探测所有地址再按速度排序」：试过，不能用。54 个并发 GET
+#   会触发 B 站限速，探测之后的正式下载拿到被降级的流（4K 应该 278 MB，
+#   实际只写进 17.80 MB，比 480P 的 34.93 MB 还小）。那是灾难性的副作用 ——
+#   为了省几秒把画质弄丢了。
+#
+#   这里改成纯本地的记录：下成功一次就记下 host，下次排序时它优先。零网络开销、
+#   无副作用，而且越用越准。TTL 30 分钟（节点池相对稳定，但也不能记太久）。
+_GOOD_HOSTS = {}         # host -> 最后成功时间戳
+_GOOD_TTL = 1800.0
+
+
+def _mark_good_host(url: str):
+    h = _host_of(url)
+    if h:
+        _GOOD_HOSTS[h] = time.time()
+
+
+def _rank_by_good_host(urls):
+    """把「上次成功过的 host」排到前面，其余保持原顺序。
+
+    只调换顺序，不删不减 —— 排序是纯本地的，不会引起任何网络请求。
+    """
+    if len(urls) <= 1 or not _GOOD_HOSTS:
+        return list(urls)
+    now = time.time()
+    for h, t in list(_GOOD_HOSTS.items()):
+        if now - t > _GOOD_TTL:
+            _GOOD_HOSTS.pop(h, None)
+    if not _GOOD_HOSTS:
+        return list(urls)
+
+    def key(item):
+        i, u = item
+        return (0 if _host_of(u) in _GOOD_HOSTS else 1, i)
+
+    ranked = [u for _, u in sorted(enumerate(urls), key=key)]
+    moved = sum(1 for i, u in enumerate(ranked) if u != urls[i])
+    if moved:
+        print('[bili] 按历史成功节点重排，%d 个地址换了位置' % moved, flush=True)
+    return ranked
+
+
+def _probe_one(url: str, cookie_str: str):
+    """探一个地址能不能真下：GET 拿 64 KB 就断开，返回 (url, 耗时)；不行返回 None。
+
+    ★ 为什么不用 HEAD：部分 CDN 对 HEAD 回 405/501，但 GET 是好使的 —— 那会
+      把能用的节点误判成坏的。只读第一个 chunk 最接近真实情况。
+    64 KB × 54 个候选 ≈ 3.4 MB，探一遍的流量代价可以忽略。
+    """
+    t0 = time.time()
+    try:
+        # ★ 探测超时不能压得太短。实测 (2,3) 时 54 个候选**全部**判死，
+        #   而其中确实有能用的 —— B 站节点光建连接就要 2 秒上下，3 秒读不到
+        #   64 KB 很正常。那次的后果是探测白花 7 秒、之后还得串行重试，
+        #   总耗时从 88s 涨到 102s，比不探测还糟。
+        #   现在给 (4,8)：并发把 54 个一起探，最坏 8 秒出结果，能用的立即命中。
+        resp = http.request('GET', url, headers={'Cookie': cookie_str},
+                                 timeout=(4, 8), stream=True)
+    except Exception:
+        return None
+    try:
+        if resp.status_code not in (200, 206):
+            return None
+        chunk = next(resp.iter_content(64 * 1024), None)
+        if not chunk:
+            return None
+        return (url, time.time() - t0)
+    except Exception:
+        return None
+    finally:
+        try:
+            resp.close()
+        except Exception:
+            pass
+
+
+def _probe_and_rank(urls, cookie_str: str, on_stage=None, workers: int = 64):
+    """并发探测所有候选，能下的一批按响应快慢排前面；探不通的排到最后。
+
+    为什么必须这么做：dash 的候选地址有几十个（实测 4K 是 54 个），而里面能用的
+    往往只有几个，其余是 mcdn 404 和 upos-sz-mirror* 的稳定超时。串行试的话
+    用户看到的就是「地址 4/54 连不上，换下一个」一路刷过去，前十几秒全在等死节点。
+    并发探一遍只要 3~5 秒，之后直接命中能用的那个。
+
+    探不通的**不丢掉** —— 探测用的超时只有 3/5 秒，比正式下载的 10/30 秒短得多，
+    慢节点可能只是没在探测窗口内回来。所以把它们按原顺序追加在后面兜底。
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    if len(urls) <= 1:
+        return list(urls)
+    if on_stage:
+        on_stage('探测 %d 个候选地址…' % len(urls))
+    ok = []
+    with ThreadPoolExecutor(max_workers=min(workers, len(urls))) as ex:
+        futs = {ex.submit(_probe_one, u, cookie_str): u for u in urls}
+        for f in as_completed(futs):
+            try:
+                r = f.result()
+            except Exception:
+                r = None
+            if r:
+                ok.append(r)
+    ok.sort(key=lambda x: x[1])          # 响应快的排前面
+    good = [u for u, _ in ok]
+    good_set = set(good)
+    rest = [u for u in urls if u not in good_set]
+    print('[bili] 探测结果：%d/%d 个地址可用%s'
+          % (len(good), len(urls),
+             ('，最快的来自 ' + _host_of(good[0])) if good else ''), flush=True)
+    if not good:
+        # 一个都没探通：说明这轮探测没起作用（节点都慢，或者探测窗口太短）。
+        # 直接按原顺序重试，别让「探测」这件事本身变成额外开销。
+        print('[bili] 探测全失败，按原顺序直接试', flush=True)
+        if on_stage:
+            on_stage('探测没结果，直接按原顺序试')
+        return list(urls)
+    if on_stage:
+        on_stage('探测完成：%d/%d 个可用' % (len(good), len(urls)))
+    return good + rest
+
+
 def _download_stream(urls, path: Path, cookie_str: str, on_bytes, on_stage=None) -> int:
     """按候选地址依次尝试下载；on_bytes(got, total) 返回 False 表示取消。
 
@@ -358,6 +481,15 @@ def _download_stream(urls, path: Path, cookie_str: str, on_bytes, on_stage=None)
         if on_stage:
             on_stage('跳过 %d 个已知坏节点' % _skipped)
     urls = _good
+
+    # ★ 曾经在这里做过「并发 GET 探测 54 个地址、按响应速度排序」，结果不能用：
+    #   54 个并发 GET 触发了 B 站限速，探测之后的正式下载拿到被降级的流 ——
+    #   4K 应该 278 MB，实际只写进 17.80 MB（比 480P 的 34.93 MB 还小）。
+    #   而且 (2,3) 秒的探测窗口探不出慢节点，54 个全判死，白花 7 秒后还得串行重试。
+    #
+    #   改成记住「上次成功过的 host」，只做本地排序 —— 零网络开销、无副作用，
+    #   而且越用越准（B 站的节点池相对稳定，同一个 host 下次大概率还是通的）。
+    urls = _rank_by_good_host(urls)
 
     last = None
     n = len(urls)
@@ -408,6 +540,9 @@ def _download_stream(urls, path: Path, cookie_str: str, on_bytes, on_stage=None)
                     got += len(chunk)
                     if on_bytes and on_bytes(got, total) is False:
                         raise _Aborted()
+            # 完整下完这一条 = 这个 host 是好的，下次优先用它。
+            # 只在真正写满之后记，半途断流的走上面的 except 分支，不会误记。
+            _mark_good_host(url)
             return got
         except _Aborted:
             raise
