@@ -179,6 +179,12 @@ def check_weight_scale(module, ratio_floor: float = 0.5) -> dict:
             continue
         if not getattr(lay, 'use_wscale', False):
             continue
+        # ★ 只判 3x3 层。1x1 卷积（in_conv / out_conv / center_*）的 fan_in 很小
+        #   （in_conv 只有 3），std 天然偏离 1.0 —— 实测一份健康的 TF 判别器转过来，
+        #   in_conv 的 std 是 0.5131，紧贴 0.5 边界，用 [0.5,2.0] 判会误报成损坏。
+        #   而被洗成 N(0,0.02) 的坏档，3x3 层的 std 会平在 0.02，照样抓得住。
+        if int(getattr(lay, 'kernel_size', 0) or 0) != 3:
+            continue
         w = getattr(lay, 'weight', None)
         if w is None or not hasattr(w, 'std'):
             continue
