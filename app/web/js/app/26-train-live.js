@@ -723,6 +723,21 @@
   window.pollTrain = pollTrain;
 
   function startTraining(name) {
+    /* ★ 防重入。
+     *
+     *   这个函数有 3 个调用点（01-dataset 的模型卡、27-tools-remote 的保存并训练、
+     *   40-train-extra 的新建模型），而且按钮没有禁用态 —— 同一帧里被调两次、
+     *   或者用户连点，就会并发发出多个 POST /api/train/start。
+     *
+     *   后端那边以前也没堵住：`running` 只在 _train_worker 里第 613 行才置 True，
+     *   而 worker 之前还有写 dat / 探测设备 / 扫目录 / 释放显存会话这些活，
+     *   实测窗口 2~8 秒。窗口期内每个请求都能通过「已经在训练」的检查，各起一个
+     *   训练进程 —— 每个进程再起 32 个 SampleLoader 预取进程，内存直接爆。
+     *
+     *   现在两边都堵：后端锁内立即抢占（routes.py:train_start），前端这里也挡一层，
+     *   同一时间只有一个请求在飞。name 不参与判断 —— 后端本来就是全局单例，
+     *   换模型也得先停掉旧的。 */
+    if (window.__trainStartInFlight) return window.__trainStartInFlight;
     /* 先把界面切到训练页并打回「启动中」，再发请求：
        /api/train/start 里要释放合成会话、写 dat、探测设备，可能好几秒，
        以前要等它返回才跳转，用户会以为按钮没反应。 */
@@ -731,7 +746,7 @@
       if (window.go) window.go("run");
       if (window.trainStartingUi) window.trainStartingUi();
     } catch (e) {}
-    return fetch("/api/train/start", {
+    var _p = fetch("/api/train/start", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: name })
     }).then(function (r) {
@@ -740,6 +755,10 @@
         return d;
       });
     });
+    window.__trainStartInFlight = _p;
+    var _clear = function () { window.__trainStartInFlight = null; };
+    _p.then(_clear, _clear);
+    return _p;
   }
   window.startTraining = startTraining;
   window.openRun = openRun;

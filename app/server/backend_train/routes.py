@@ -75,151 +75,174 @@ def train_start(body: dict):
         raise HTTPException(404, "找不到模型 %s —— 先用「新建模型」建一个，或检查 workspace/model 里有没有 %s_SAEHD_data.dat" % (name, name))
     if not (_engine_python()).is_file():
         raise HTTPException(500, "找不到 4.0 的引擎（%s）—— 见 app/server/_paths.py：可以写 engine.txt 或设 DFL_ENGINE_ROOT" % _DFL_ROOT)
+    # ★ 锁内**立即抢占** running，而不是等 _train_worker 跑起来再设。
+    #
+    #   以前只在锁里读一下 running，真正的 running=True 在 runctl._train_worker
+    #   第 613 行 —— 而 worker 之前还有 200 多行（读 dat、选设备、写 options、
+    #   _probe_dataset 扫目录、释放显存会话），实测窗口 2~8 秒。
+    #   这期间任何重复的 POST /api/train/start 都能通过检查，各自起一个训练进程：
+    #   用户连点两下 = 两个进程，每个再起 32 个 SampleLoader 预取进程，
+    #   内存直接爆（日志里那个 MemoryError 就是这么来的）。
+    #   「没连点也会启动多个」就是窗口期内前端任何一次重试/重渲染触发的结果。
+    #
+    #   抢占之后所有失败路径都要把它放回去，否则界面会永远卡在「训练中」。
     with _train_job_lock:
         if _train_job["running"]:
             raise HTTPException(409, "已经在训练 " + _train_job["name"])
-    # 可选 options：一次请求就把"参数 + 启动"做完（前端不必先 POST /config 再 start）
-    opts_in = body.get("options")
-    if isinstance(opts_in, dict) and opts_in:
-        from ..routes_models import _clean_options
-        import pickle as _pk
-        try:
-            _data = _pk.loads(dat.read_bytes())
-            _cur = _data.get("options") or {}
-            _clean, _bad = _clean_options(opts_in, _cur)
-            if _bad:
-                raise HTTPException(400, "这些参数类型不对: " + ", ".join(_bad))
-            _cur.update(_clean)
-            _data["options"] = _cur
-            _tmp = dat.with_suffix(".dat.tmp")
-            _tmp.write_bytes(_pk.dumps(_data))
-            _tmp.replace(dat)
+        _train_job["running"] = True
+        _train_job["name"] = name
+        _train_job["stopping"] = False
+    _thread_started = False
+    try:
+        # 可选 options：一次请求就把"参数 + 启动"做完（前端不必先 POST /config 再 start）
+        opts_in = body.get("options")
+        if isinstance(opts_in, dict) and opts_in:
+            from ..routes_models import _clean_options
+            import pickle as _pk
             try:
-                from ..backend_models.routes import _write_opt_cache as _woc
-                _woc(dat, _data.get("iter") or 0, _data.get("options") or {})
+                _data = _pk.loads(dat.read_bytes())
+                _cur = _data.get("options") or {}
+                _clean, _bad = _clean_options(opts_in, _cur)
+                if _bad:
+                    raise HTTPException(400, "这些参数类型不对: " + ", ".join(_bad))
+                _cur.update(_clean)
+                _data["options"] = _cur
+                _tmp = dat.with_suffix(".dat.tmp")
+                _tmp.write_bytes(_pk.dumps(_data))
+                _tmp.replace(dat)
+                try:
+                    from ..backend_models.routes import _write_opt_cache as _woc
+                    _woc(dat, _data.get("iter") or 0, _data.get("options") or {})
+                except Exception:
+                    pass
+            except HTTPException:
+                raise
+            except Exception as _e:
+                raise HTTPException(500, "写入训练参数失败: " + str(_e)[:120])
+        fixed = _repair_option_strings(name)
+        if fixed:
+            print("[trainer] 修好了参数里的说明文字: " + ", ".join(fixed), flush=True)
+
+        # ── 设备：参数已落盘，这里先按 dat 里的 device 验一遍 ──
+        # 放在起线程之前，非法值才能变成一条能读懂的 400（带上可用 GPU 列表）；
+        # 否则错误只会留在后台线程里，前端拿到的仍是 {"ok": true}，用户以为开训了。
+        dev_raw, plan, dev_err = None, None, None
+        try:
+            import pickle as _pk2
+            dev_raw = (_pk2.loads(dat.read_bytes()).get("options") or {}).get("device")
+        except Exception:
+            dev_raw = None
+        try:
+            plan = _tdev.plan(dev_raw, _gpu_list(), _engine_supports_cpu_only())
+        except _tdev.DeviceOptionError as _e:
+            dev_err = str(_e)
+        if dev_err:
+            raise HTTPException(400, dev_err)
+
+        # ── 训练数据前置检查 ──
+        #
+        # 放在起线程之前，理由和上面的设备校验完全一样：非法状态要变成一条
+        # 能读懂的 400，而不是让后台线程报错、前端拿到 {"ok": true}。
+        #
+        # 为什么这条非做不可：4.0 在 data_src / data_dst 没有对齐脸时会抛
+        # ValueError 但**不退出**，继续等 —— 界面就一直停在「加载模型…已等 N 分钟」。
+        # runctl.py 里有一条靠匹配 stdout 文案的兜底，但它要等进程真的起来、
+        # 加载完权重、初始化完 CUDA 才生效（几十秒），而且前端并没有读那个 fatal 字段。
+        # 在这里先摸一遍目录，几百微秒就能给出确定答案。
+        # ★ 必须用模型里实际存的 options.src / options.dst / options.pretrain，
+        #   不能硬编码 workspace/data_src/aligned。
+        #
+        #   踩过的坑：这里原来写死 `WORKSPACE/'data_src'/'aligned'`，用户在界面上
+        #   把 src 指到别的目录（比如复用一个已经有对齐脸的目录）时会误报
+        #   「data_src/aligned — 目录里没有图片」—— 查的根本不是用户填的那个路径。
+        #   预训练模式更离谱：pretrain=True 时引擎只用 options.pretrain 那份数据，
+        #   src/dst 根本不读，却还在那儿校验 src/dst。
+        def _resolve_user_path(raw, fallback_sub):
+            """把 dat 里的路径变成绝对路径。相对路径按 WORKSPACE 或仓库根解析。"""
+            s = str(raw or "").strip()
+            if not s:
+                return WORKSPACE / fallback_sub / "aligned"
+            s = s.replace("\\", "/")
+            p0 = Path(s)
+            if p0.is_absolute():
+                return p0
+            # 相对路径：先按 WORKSPACE（界面上的默认值就是 workspace\data_src\aligned），
+            # 再按仓库根（老 dat 里存过 'app/data/...' 这种）
+            for base in (WORKSPACE, WORKSPACE.parent):
+                cand = base / s
+                if cand.is_dir():
+                    return cand
+            return WORKSPACE / s
+
+        def _probe_dataset(d):
+            if not d.is_dir():
+                return "目录不存在：" + str(d)
+            pak = d / "faceset.pak"
+            try:
+                if pak.is_file() and pak.stat().st_size > 0:
+                    return None          # pak 模式：有打包好的 faceset 就算有数据
             except Exception:
                 pass
-        except HTTPException:
-            raise
-        except Exception as _e:
-            raise HTTPException(500, "写入训练参数失败: " + str(_e)[:120])
-    fixed = _repair_option_strings(name)
-    if fixed:
-        print("[trainer] 修好了参数里的说明文字: " + ", ".join(fixed), flush=True)
+            try:
+                for _p in d.iterdir():
+                    if _p.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                        return None      # 有一张就够，不用扫全目录
+            except Exception as _e:
+                return "目录读不了：" + str(_e)[:80]
+            return "目录里没有图片"
 
-    # ── 设备：参数已落盘，这里先按 dat 里的 device 验一遍 ──
-    # 放在起线程之前，非法值才能变成一条能读懂的 400（带上可用 GPU 列表）；
-    # 否则错误只会留在后台线程里，前端拿到的仍是 {"ok": true}，用户以为开训了。
-    dev_raw, plan, dev_err = None, None, None
-    try:
-        import pickle as _pk2
-        dev_raw = (_pk2.loads(dat.read_bytes()).get("options") or {}).get("device")
-    except Exception:
-        dev_raw = None
-    try:
-        plan = _tdev.plan(dev_raw, _gpu_list(), _engine_supports_cpu_only())
-    except _tdev.DeviceOptionError as _e:
-        dev_err = str(_e)
-    if dev_err:
-        raise HTTPException(400, dev_err)
-
-    # ── 训练数据前置检查 ──
-    #
-    # 放在起线程之前，理由和上面的设备校验完全一样：非法状态要变成一条
-    # 能读懂的 400，而不是让后台线程报错、前端拿到 {"ok": true}。
-    #
-    # 为什么这条非做不可：4.0 在 data_src / data_dst 没有对齐脸时会抛
-    # ValueError 但**不退出**，继续等 —— 界面就一直停在「加载模型…已等 N 分钟」。
-    # runctl.py 里有一条靠匹配 stdout 文案的兜底，但它要等进程真的起来、
-    # 加载完权重、初始化完 CUDA 才生效（几十秒），而且前端并没有读那个 fatal 字段。
-    # 在这里先摸一遍目录，几百微秒就能给出确定答案。
-    # ★ 必须用模型里实际存的 options.src / options.dst / options.pretrain，
-    #   不能硬编码 workspace/data_src/aligned。
-    #
-    #   踩过的坑：这里原来写死 `WORKSPACE/'data_src'/'aligned'`，用户在界面上
-    #   把 src 指到别的目录（比如复用一个已经有对齐脸的目录）时会误报
-    #   「data_src/aligned — 目录里没有图片」—— 查的根本不是用户填的那个路径。
-    #   预训练模式更离谱：pretrain=True 时引擎只用 options.pretrain 那份数据，
-    #   src/dst 根本不读，却还在那儿校验 src/dst。
-    def _resolve_user_path(raw, fallback_sub):
-        """把 dat 里的路径变成绝对路径。相对路径按 WORKSPACE 或仓库根解析。"""
-        s = str(raw or "").strip()
-        if not s:
-            return WORKSPACE / fallback_sub / "aligned"
-        s = s.replace("\\", "/")
-        p0 = Path(s)
-        if p0.is_absolute():
-            return p0
-        # 相对路径：先按 WORKSPACE（界面上的默认值就是 workspace\data_src\aligned），
-        # 再按仓库根（老 dat 里存过 'app/data/...' 这种）
-        for base in (WORKSPACE, WORKSPACE.parent):
-            cand = base / s
-            if cand.is_dir():
-                return cand
-        return WORKSPACE / s
-
-    def _probe_dataset(d):
-        if not d.is_dir():
-            return "目录不存在：" + str(d)
-        pak = d / "faceset.pak"
-        try:
-            if pak.is_file() and pak.stat().st_size > 0:
-                return None          # pak 模式：有打包好的 faceset 就算有数据
-        except Exception:
-            pass
-        try:
-            for _p in d.iterdir():
-                if _p.suffix.lower() in (".jpg", ".jpeg", ".png"):
-                    return None      # 有一张就够，不用扫全目录
-        except Exception as _e:
-            return "目录读不了：" + str(_e)[:80]
-        return "目录里没有图片"
-
-    # 读模型 dat 里的 options —— 和 _train_worker 用的是同一份文件（_model_dat 负责
-    # 按模型名找到 <name>_<archi>_data.dat，_read_dat 负责 pickle 并做 4.0→4.1 的迁移）。
-    _opts = {}
-    try:
-        from .._common.model_info import _model_dat as _mdat, _read_dat as _rdat
-        _dp = _mdat(str(name))
-        if _dp is not None:
-            _opts = dict((_rdat(_dp) or {}).get("options") or {})
-    except Exception:
+        # 读模型 dat 里的 options —— 和 _train_worker 用的是同一份文件（_model_dat 负责
+        # 按模型名找到 <name>_<archi>_data.dat，_read_dat 负责 pickle 并做 4.0→4.1 的迁移）。
         _opts = {}
+        try:
+            from .._common.model_info import _model_dat as _mdat, _read_dat as _rdat
+            _dp = _mdat(str(name))
+            if _dp is not None:
+                _opts = dict((_rdat(_dp) or {}).get("options") or {})
+        except Exception:
+            _opts = {}
 
-    _is_pretrain = bool(_opts.get("pretrain", False))
-    _bad_ds = []
-    if _is_pretrain:
-        # 预训练只用 options.pretrain_dataset_path 那一份数据，src/dst 不参与。
-        # key 名以 ModelBase.py:1603 的标签表为准（'pretrain_dataset_path': '预训练集'）。
-        # 没填的话退回 src 目录 —— 引擎侧同样把空串当「用 src」。
-        _pd = _resolve_user_path(_opts.get("pretrain_dataset_path") or _opts.get("src"), "data_src")
-        _why = _probe_dataset(_pd)
-        if _why:
-            _bad_ds.append("预训练集（%s）— %s" % (_pd, _why))
-    else:
-        for _key, _label in (("src", "src 人脸集"), ("dst", "dst 人脸集")):
-            _pd = _resolve_user_path(_opts.get(_key), "data_%s" % _key)
+        _is_pretrain = bool(_opts.get("pretrain", False))
+        _bad_ds = []
+        if _is_pretrain:
+            # 预训练只用 options.pretrain_dataset_path 那一份数据，src/dst 不参与。
+            # key 名以 ModelBase.py:1603 的标签表为准（'pretrain_dataset_path': '预训练集'）。
+            # 没填的话退回 src 目录 —— 引擎侧同样把空串当「用 src」。
+            _pd = _resolve_user_path(_opts.get("pretrain_dataset_path") or _opts.get("src"), "data_src")
             _why = _probe_dataset(_pd)
             if _why:
-                _bad_ds.append("%s（%s）— %s" % (_label, _pd, _why))
-    if _bad_ds:
-        raise HTTPException(400,
-                            "训练数据是空的，没有启动训练：\n"
-                            + "\n".join("  · " + x for x in _bad_ds)
-                            + "\n\n1) 先跑「提取器」把素材对齐（分辨率要和模型一致）"
-                            "\n2) 或者换一个已经有对齐脸的模型（分辨率必须一致，不做自动缩放）")
+                _bad_ds.append("预训练集（%s）— %s" % (_pd, _why))
+        else:
+            for _key, _label in (("src", "src 人脸集"), ("dst", "dst 人脸集")):
+                _pd = _resolve_user_path(_opts.get(_key), "data_%s" % _key)
+                _why = _probe_dataset(_pd)
+                if _why:
+                    _bad_ds.append("%s（%s）— %s" % (_label, _pd, _why))
+        if _bad_ds:
+            raise HTTPException(400,
+                                "训练数据是空的，没有启动训练：\n"
+                                + "\n".join("  · " + x for x in _bad_ds)
+                                + "\n\n1) 先跑「提取器」把素材对齐（分辨率要和模型一致）"
+                                "\n2) 或者换一个已经有对齐脸的模型（分辨率必须一致，不做自动缩放）")
 
-    # 训练要独占显存：先把合成器/预览 worker 常驻的 dfm / XSeg 会话放掉，
-    # 否则「没在跑合成，却提示显存不足」或训练峰值被挤爆。
-    try:
-        from ..backend_merge import vram as _vram
-        _r1 = _vram._vram_release_inproc("训练启动")
-        _r2 = _vram._free_preview_sessions("训练启动")
-        print("[trainer] 释放合成会话: %s / %s" % (_r1.get("why") or _r1.get("freed"), _r2.get("did")), flush=True)
-    except Exception as _e:
-        print("[trainer] 释放合成会话失败（忽略）: %s" % str(_e)[:120], flush=True)
+        # 训练要独占显存：先把合成器/预览 worker 常驻的 dfm / XSeg 会话放掉，
+        # 否则「没在跑合成，却提示显存不足」或训练峰值被挤爆。
+        try:
+            from ..backend_merge import vram as _vram
+            _r1 = _vram._vram_release_inproc("训练启动")
+            _r2 = _vram._free_preview_sessions("训练启动")
+            print("[trainer] 释放合成会话: %s / %s" % (_r1.get("why") or _r1.get("freed"), _r2.get("did")), flush=True)
+        except Exception as _e:
+            print("[trainer] 释放合成会话失败（忽略）: %s" % str(_e)[:120], flush=True)
 
-    threading.Thread(target=_train_worker, args=(name, bool(body.get("cpu_only"))), daemon=True).start()
+        threading.Thread(target=_train_worker, args=(name, bool(body.get("cpu_only"))), daemon=True).start()
+        _thread_started = True
+    finally:
+        # 抢占了 running 却没成功起线程（校验失败 / 写 options 炸了 / 释显存抛了），
+        # 必须放回去，否则界面永远卡在「训练中」，用户再也开不了训练。
+        if not _thread_started:
+            with _train_job_lock:
+                _train_job["running"] = False
     return {"ok": True, "name": name, "running": True,
             "device": plan, "device_banner": plan["banner"]}
 
