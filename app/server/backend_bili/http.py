@@ -154,7 +154,28 @@ def request(method: str, url: str, *, headers: dict = None, timeout: int = 15,
     if headers:
         h.update(headers)
     host = url.split('//', 1)[-1].split('/', 1)[0].split(':')[0]
-    if host in _LOOPBACK:
+
+    # ★ 默认**不走系统代理**，除非用户显式设了 DFL_BILI_PROXY。
+    #
+    #   这里踩过一个很隐蔽的坑：requests 的 trust_env=True（默认）会调用
+    #   urllib.request.getproxies()，而**在 Windows 上那个函数读的是注册表**
+    #   （HKCU\...\Internet Settings 的 ProxyEnable / ProxyServer），不是环境变量。
+    #   这台机器开着 Steam++ 的 127.0.0.1:26561，于是所有请求都往那个代理送 ——
+    #   它不转发 bilivideo.com，每个连接卡到超时。
+    #
+    #   实测同一个 4K 地址（浏览器侧 HTTP 206 / 332ms）：
+    #     BH.request（走系统代理）    BiliError 15.3s     超时
+    #     Session(trust_env=False)    HTTP 200  0.6s    1605 MB 的流
+    #     Session 显式走 Steam++ 代理  ReadTimeout 15.4s   超时
+    #
+    #   这解释了「下载永远卡在 0%」「地址 1/9 连不上」的全部现象 —— 跟 B 站
+    #   风控、节点质量、候选数量都无关，是本地代理把连接全吃了。
+    #
+    #   想走代理就设 DFL_BILI_PROXY=http://127.0.0.1:26561（或 socks5://...）。
+    _env_proxy = os.environ.get('DFL_BILI_PROXY', '').strip()
+    if _env_proxy:
+        kw['proxies'] = {'http': _env_proxy, 'https': _env_proxy}
+    else:
         kw['proxies'] = {'http': None, 'https': None}
     try:
         return requests.request(method, url, headers=h, timeout=timeout,
