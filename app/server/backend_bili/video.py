@@ -470,51 +470,6 @@ def _probe_one(url: str, cookie_str: str, timeout=(4, 8)):
             pass
 
 
-def _probe_and_rank(urls, cookie_str: str, on_stage=None, workers: int = 64):
-    """并发探测所有候选，能下的一批按响应快慢排前面；探不通的排到最后。
-
-    为什么必须这么做：dash 的候选地址有几十个（实测 4K 是 54 个），而里面能用的
-    往往只有几个，其余是 mcdn 404 和 upos-sz-mirror* 的稳定超时。串行试的话
-    用户看到的就是「地址 4/54 连不上，换下一个」一路刷过去，前十几秒全在等死节点。
-    并发探一遍只要 3~5 秒，之后直接命中能用的那个。
-
-    探不通的**不丢掉** —— 探测用的超时只有 3/5 秒，比正式下载的 10/30 秒短得多，
-    慢节点可能只是没在探测窗口内回来。所以把它们按原顺序追加在后面兜底。
-    """
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-    if len(urls) <= 1:
-        return list(urls)
-    if on_stage:
-        on_stage('探测 %d 个候选地址…' % len(urls))
-    ok = []
-    with ThreadPoolExecutor(max_workers=min(workers, len(urls))) as ex:
-        futs = {ex.submit(_probe_one, u, cookie_str): u for u in urls}
-        for f in as_completed(futs):
-            try:
-                r = f.result()
-            except Exception:
-                r = None
-            if r:
-                ok.append(r)
-    ok.sort(key=lambda x: x[1])          # 响应快的排前面
-    good = [u for u, _ in ok]
-    good_set = set(good)
-    rest = [u for u in urls if u not in good_set]
-    print('[bili] 探测结果：%d/%d 个地址可用%s'
-          % (len(good), len(urls),
-             ('，最快的来自 ' + _host_of(good[0])) if good else ''), flush=True)
-    if not good:
-        # 一个都没探通：说明这轮探测没起作用（节点都慢，或者探测窗口太短）。
-        # 直接按原顺序重试，别让「探测」这件事本身变成额外开销。
-        print('[bili] 探测全失败，按原顺序直接试', flush=True)
-        if on_stage:
-            on_stage('探测没结果，直接按原顺序试')
-        return list(urls)
-    if on_stage:
-        on_stage('探测完成：%d/%d 个可用' % (len(good), len(urls)))
-    return good + rest
-
-
 def _race_first_alive(urls, cookie_str: str, on_stage=None, n: int = 4):
     """并发抢首个可用地址：前 n 个同时连接，谁先能读到数据谁就排最前。
 
