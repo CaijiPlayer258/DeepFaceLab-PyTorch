@@ -2745,13 +2745,21 @@ class SAEHDModel(ModelBase):
             if _fd is not None:
                 try:
                     if _fd_feat_p != 0.0:
+                        # 记录的是**未加权的原始 loss**，不是乘过 power 的值。乘过之后界面上是 0.0006
+                        # 这种数，根本看不出判别器在不在工作；原始值（训练里 0.01 量级、随机图 0.6）
+                        # 才有诊断意义。power 自己知道，除一下就能反推加权量。
                         _fl = nn_fd.feature_loss(_fd, pred_src_src, target_src)
-                        src_loss = src_loss + _p('fixed_d_feat', _fd_feat_p * _fl)
+                        src_loss = src_loss + _fd_feat_p * _fl
+                        _parts['fixed_d_feat'] = _parts.get('fixed_d_feat', 0.0) + float(_fl.detach())
                         _dl = nn_fd.feature_loss(_fd, pred_dst_dst, target_dst)
                         dst_loss = dst_loss + _fd_feat_p * _dl
+                        _parts['fixed_d_feat_dst'] = _parts.get('fixed_d_feat_dst', 0.0) + float(_dl.detach())
                     if _fd_logit_p != 0.0:
+                        # 同上：记原始 BCE(D(pred), 1)，和 gan_power 那条 g_gan 同构 ——
+                        # 能直接对比「冻结的判别器有多容易被骗」vs「在训的判别器有多难骗」。
                         _gl = nn_fd.logit_bce(_fd, pred_src_src)
-                        src_loss = src_loss + _p('fixed_d_logit', _fd_logit_p * _gl)
+                        src_loss = src_loss + _fd_logit_p * _gl
+                        _parts['fixed_d_logit'] = _parts.get('fixed_d_logit', 0.0) + float(_gl.detach())
                 except Exception:                          # noqa: BLE001
                     pass
 
@@ -3786,7 +3794,8 @@ class SAEHDModel(ModelBase):
         # 42 次、每次 5.43 ms，合计占 38.19% 的 step 时间。也就是每次同步
         # 要把 GPU 队列整个抽干再补回来。5 次 → 1 次是直接的收益。
         _KEYS = ('dssim', 'mse', 'em', 'mask', 'edge', 'vgg', 'id', 'style',
-                 'masked_gan', 'd_gan', 'g_gan', 'fixed_d_feat', 'fixed_d_logit')
+                 'masked_gan', 'd_gan', 'g_gan',
+                 'fixed_d_feat', 'fixed_d_feat_dst', 'fixed_d_logit')
         _scal = {}
         _tens = []
         _tkeys = []
