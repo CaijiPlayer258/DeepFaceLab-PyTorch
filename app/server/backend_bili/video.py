@@ -470,6 +470,26 @@ def _probe_one(url: str, cookie_str: str, timeout=(4, 8)):
             pass
 
 
+# 全局探测并发闸门。
+#
+#   批量下载时 queue 会起多个 worker（UI 默认 4），每个 worker 都会调一次
+#   _race_first_alive。如果各自无节制并发，4 × 4 = 16 个同时打开的连接 ——
+#   实测 54 个并发就能触发 B 站限速（表现为后续下载拿到被降级的流），
+#   16 个虽然没到那个量级，但没必要冒险。
+#
+#   这里用一个进程级的信号量把「同时在建连接的探测」压到 8 个以内。
+#   单个 worker 的场景完全不受影响（它本来就只并发 4 个）。
+_PROBE_GATE = None
+
+
+def _probe_gate():
+    global _PROBE_GATE
+    if _PROBE_GATE is None:
+        import threading as _th
+        _PROBE_GATE = _th.BoundedSemaphore(8)
+    return _PROBE_GATE
+
+
 def _race_first_alive(urls, cookie_str: str, on_stage=None, n: int = 4):
     """并发抢首个可用地址：前 n 个同时连接，谁先能读到数据谁就排最前。
 
@@ -494,9 +514,23 @@ def _race_first_alive(urls, cookie_str: str, on_stage=None, n: int = 4):
     if on_stage:
         on_stage('并发试探 %d 个地址…' % len(head))
     alive = []
+
+    def _gated(u):
+        """包一层闸门：同时在建连接的探测总数不超过 8。
+
+        批量下载时外层有多个 worker 各自调本函数，闸门保证它们加起来也不会
+        把连接数堆上去。单个 worker 时（只有 4 个）完全不受影响。
+        """
+        g = _probe_gate()
+        g.acquire()
+        try:
+            return _probe_one(u, cookie_str, (5, 15))
+        finally:
+            g.release()
+
     try:
         with ThreadPoolExecutor(max_workers=len(head)) as ex:
-            futs = {ex.submit(_probe_one, u, cookie_str, (5, 15)): u for u in head}
+            futs = {ex.submit(_gated, u): u for u in head}
             for f in as_completed(futs):
                 try:
                     r = f.result()
