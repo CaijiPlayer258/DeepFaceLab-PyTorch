@@ -2459,11 +2459,27 @@ class SAEHDModel(ModelBase):
             # loss 数值相对差 3.3e-5（梯度等价）。
             #
             # 回退：DFL_DSSIM_DUAL=0。
-            src_loss = _p('dssim', dssim_dual_loss(
-                target_src_masked_opt, pred_src_src_masked_opt, fs1, fs2, 5, 5))
-            dst_loss = (dssim_dual_loss(
-                target_dst_masked_opt, pred_dst_dst_masked_opt, fs1, fs2, 5, 5
-            )) if not skip_dst else torch.zeros_like(src_loss)
+            if skip_dst:
+                src_loss = _p('dssim', dssim_dual_loss(
+                    target_src_masked_opt, pred_src_src_masked_opt, fs1, fs2, 5, 5))
+                dst_loss = torch.zeros_like(src_loss)
+            else:
+                # ★ src/dst 两条链合并成一次 batched 调用。
+                #
+                #   SSIM 的每个算子都是**逐样本独立**的（归约只有 dim=[1,2,3]，
+                #   不跨样本），所以把两组 (a,b) 在 batch 维拼起来算一次，
+                #   结果与分开算等价，但节点数直接减半：
+                #     单链 ≈ 34 fwd + 30 bwd kernel，两条 128 → 合并后 ≈ 66；
+                #     atom 节点数 164 → 84（-49%）。
+                #
+                #   而且这两条链的中间张量本来就同时活在反传图里
+                #   （backward 统一在最后），分开算既没省显存也没省别的。
+                _N = pred_src_src_masked_opt.shape[0]
+                _a2 = torch.cat([target_src_masked_opt, target_dst_masked_opt], 0)
+                _b2 = torch.cat([pred_src_src_masked_opt, pred_dst_dst_masked_opt], 0)
+                _v = dssim_dual_loss(_a2, _b2, fs1, fs2, 5, 5)
+                src_loss = _p('dssim', _v[:_N])
+                dst_loss = _v[_N:]
         else:
             src_loss = _p('dssim', dssim_loss(target_src_masked_opt, pred_src_src_masked_opt, fs1, 5) + dssim_loss(
                 target_src_masked_opt, pred_src_src_masked_opt, fs2, 5
@@ -2472,9 +2488,13 @@ class SAEHDModel(ModelBase):
                 target_dst_masked_opt, pred_dst_dst_masked_opt, fs2, 5
             )) if not skip_dst else torch.zeros_like(src_loss)
 
-        src_loss = src_loss + _p('mse', mse(target_src_masked_opt, pred_src_src_masked_opt, 10))
-        if not skip_dst:
-            dst_loss = dst_loss + mse(target_dst_masked_opt, pred_dst_dst_masked_opt, 10)
+        if skip_dst:
+            src_loss = src_loss + _p('mse', mse(target_src_masked_opt, pred_src_src_masked_opt, 10))
+        else:
+            # 复用上面那对 cat：mse 也从 2 次降成 1 次
+            _m2 = ((_b2 - _a2) ** 2).mean(dim=[1, 2, 3]) * 10.0
+            src_loss = src_loss + _p('mse', _m2[:_N])
+            dst_loss = dst_loss + _m2[_N:]
 
         if self.eyes_mouth_prio:
             _ek = float(getattr(self, 'eyes_scale', 1.0) or 1.0)
