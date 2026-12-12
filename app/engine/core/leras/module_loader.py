@@ -131,33 +131,45 @@ def _trim_shapes(res):
 
 
 def _has_wscale_layers(module) -> bool:
-    """模块里有没有 use_wscale 的层。只对这些模块做尺度校验。
+    """模块里有没有判别器那样的 3x3 卷积层 —— 有才做尺度校验。
 
-    普通层（encoder/decoder/inter）用 xavier_uniform，std 本来就在 0.02~0.1 量级，
-    拿 [0.5, 2.0] 去判会把所有正常权重都判成坏的。
-    只有 UNetPatchDiscriminator 这一系显式传了 use_wscale=True。
+    ★ 2026-12：判别器的 `use_wscale` 已经**全部去掉**（见 PatchDiscriminator.py）。
+    原因：TF 版 `Conv2D` 的 `use_wscale` 默认是 False，iperov 建判别器时一个都不传，
+    走的是 glorot_uniform。我们这边每一层都传了 True —— 两者不是同一个网络。
+
+    wscale 的真正后果不是「初始化不同」这么轻：参数里存 normal_(std=1)，forward 乘
+    wscale = gain/sqrt(fan_in)，于是 dL/dW_raw = wscale * dL/dW_eff。Adam/AdaBelief
+    的 m/sqrt(v) 对梯度**尺度**近似不变，所以有效步长 ≈ lr * wscale。实测各层 wscale
+    差 28 倍（in_conv 0.577 vs convs[4] 0.021）—— 判别器顶层学得飞快、底层几乎不动，
+    而生成器（AE 那些 conv 没有 wscale）是全层统一速度。
+
+    所以现在判据也换了：不再看「std 是否在 [0.5,2.0]」（那是 wscale 存 normal_(std=1)
+    时才能用的），改成看「各层 std 是否被洗成了同一个值」。
     """
     for lay in (getattr(module, 'layers', None) or []):
-        if getattr(lay, 'use_wscale', False):
+        if int(getattr(lay, 'kernel_size', 0) or 0) == 3:
             return True
         if _has_wscale_layers(lay):
             return True
     return False
 
 
-def check_weight_scale(module, ratio_floor: float = 0.5) -> dict:
-    """检查模块里 use_wscale 层的 kernel std 是否还在合理区间。
+def check_weight_scale(module, ratio_floor: float = 2.0) -> dict:
+    """检查判别器各层 3x3 kernel 的 std 分布是否还被洗成了同一个值。
 
-    为什么需要：判别器权重一旦被洗成 std≈0.02，`Conv2D.forward` 里再乘 wscale，
-    8 层衰减后输出与输入**bit 级无关**，`dz = |D(x1)-D(x2)|` 精确为 0，
-    `d_gan` 永远等于 2·ln2 = 1.386 —— 看起来像「判别器在纳什平衡」，实际是死的。
-    而且实测这种状态对编码器一侧是**单向锁死**：从塌缩态跑 150 步，center_out 那一路
-    的 dzmax 只从 4.2e-15 挪到 2.2e-11，放大器都救不回来。所以必须在**加载时**拦住。
+    为什么需要：判别器权重曾被兜底洗成 `normal_(0, 0.02)`（docs/56 记过），
+    形状完全正常、加载 ok=True，但输出与输入 bit 级无关，`dz` 精确为 0，
+    `d_gan` 永远是 2·ln2 —— 看起来像「判别器在纳什平衡」，实际是死的。
+    而且实测是**单向锁死**：从塌缩态再跑 150 步，dzmax 只从 4.2e-15 挪到 2.2e-11。
 
-    判据：use_wscale 层期望 `normal_(std=1)`，所以 std 应落在 [0.5, 2.0]。
-    非 wscale 层（xavier / 自定义 initializer）不参与判断。
+    ★ 判据（2026-12 换过）：`use_wscale` 去掉之后，健康权重的 std 会随 fan_in 变化
+    （实测 0.0755 / 0.0475 / 0.0389 / 0.0341 / 0.0282，比值 2.7），而被洗成常数
+    0.02 的那种，各层 std 几乎完全相同、比值趋近 1。所以判 max/min。
+
+    1x1 卷积（in_conv / out_conv / center_*）的 fan_in 很小，std 天然离群，不参与。
     """
-    info = {'checked': 0, 'bad': 0, 'worst_std': None, 'worst_name': ''}
+    info = {'checked': 0, 'bad': 0, 'worst_std': None, 'worst_name': '',
+            'ratio': None}
     try:
         import torch
     except Exception:
@@ -166,38 +178,43 @@ def check_weight_scale(module, ratio_floor: float = 0.5) -> dict:
     todo = list(layers) if isinstance(layers, (list, tuple)) else []
     if not todo:
         todo = [module]
-    for lay in todo:
-        sub = getattr(lay, 'layers', None)
-        if isinstance(sub, (list, tuple)) and sub:
-            inner = check_weight_scale(lay, ratio_floor)
-            info['checked'] += inner['checked']
-            info['bad'] += inner['bad']
-            if inner['worst_std'] is not None:
-                if info['worst_std'] is None or inner['worst_std'] < info['worst_std']:
-                    info['worst_std'] = inner['worst_std']
-                    info['worst_name'] = inner['worst_name']
-            continue
-        if not getattr(lay, 'use_wscale', False):
-            continue
-        # ★ 只判 3x3 层。1x1 卷积（in_conv / out_conv / center_*）的 fan_in 很小
-        #   （in_conv 只有 3），std 天然偏离 1.0 —— 实测一份健康的 TF 判别器转过来，
-        #   in_conv 的 std 是 0.5131，紧贴 0.5 边界，用 [0.5,2.0] 判会误报成损坏。
-        #   而被洗成 N(0,0.02) 的坏档，3x3 层的 std 会平在 0.02，照样抓得住。
-        if int(getattr(lay, 'kernel_size', 0) or 0) != 3:
-            continue
-        w = getattr(lay, 'weight', None)
-        if w is None or not hasattr(w, 'std'):
-            continue
-        try:
-            s = float(w.detach().float().std())
-        except Exception:                                   # noqa: BLE001
-            continue
-        info['checked'] += 1
-        if info['worst_std'] is None or s < info['worst_std']:
-            info['worst_std'] = s
-            info['worst_name'] = getattr(lay, 'name', None) or type(lay).__name__
-        if s < 0.5 or s > 2.0:
-            info['bad'] += 1
+
+    def _collect(items, stds, names):
+        for lay in items:
+            sub = getattr(lay, 'layers', None)
+            if isinstance(sub, (list, tuple)) and sub:
+                _collect(sub, stds, names)
+                continue
+            if int(getattr(lay, 'kernel_size', 0) or 0) != 3:
+                continue
+            w = getattr(lay, 'weight', None)
+            if w is None or not hasattr(w, 'std'):
+                continue
+            try:
+                stds.append(float(w.detach().float().std()))
+                names.append(getattr(lay, 'name', None) or type(lay).__name__)
+            except Exception:                              # noqa: BLE001
+                continue
+
+    stds, names = [], []
+    _collect(todo, stds, names)
+    info['checked'] = len(stds)
+    if len(stds) < 3:
+        return info
+
+    lo = min(stds)
+    hi = max(stds)
+    info['worst_std'] = lo
+    info['worst_name'] = names[stds.index(lo)]
+    ratio = (hi / lo) if lo > 1e-12 else 0.0
+    info['ratio'] = ratio
+
+    # 被洗成同一个常数时 ratio ≈ 1；健康权重随 fan_in 变化。
+    # 实测：修正后的好档 ratio=4.13，被洗成 N(0,0.02) 的 _sp16 ratio=1.017。
+    # 阈值取 2.0，两边都有足够余量。
+    # 另外单独兜一个「全部塌到接近 0」的情况。
+    if hi < 1e-3 or ratio < float(ratio_floor):
+        info['bad'] = len(stds)
     return info
 
 def _reset_module_weights(module):

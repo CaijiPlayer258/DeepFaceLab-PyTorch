@@ -325,14 +325,14 @@
   {
    "path": "GAN/GAN.pth",
    "size": 38745575,
-   "sha256": "24b15f06c9fd7c371e064a3c0894dd7dac2532f9e08c8955c45725c4940c19c4",
+   "sha256": "0d15c5f818f827f7ca2284ad1b62b18d6600869d87353d747468f83188169811",
    "group": "core",
-   "kind": "torch-patch-discriminator",
+   "kind": "torch-patch-discriminator-glorot",
    "siblings": [
     "GAN/GAN.pth.names.json",
     "GAN/meta.json"
    ],
-   "use": "固定判别器（权重永不更新，当感知度量用）。配套两个文件必须同目录：GAN.pth.names.json 是张量名表，meta.json 记录 patch_size=40 / dims=32 —— 缺 meta.json 重建不出模型（.pth 里只有权重形状，L=5 对应 patch 34~64 一大片，strides 不同前向尺寸就不对）。缺了只是「固定D 感知损失」和「固定D 对抗强度」两个参数无效，训练其它功能完全不受影响。"
+   "use": "固定判别器（权重永不更新，当感知度量用）。权重是 TF 原值（glorot_uniform 训练所得），**不再按 wscale 缩放** —— 2026-12 把判别器的 use_wscale 去掉了，因为 TF 版 Conv2D 的 use_wscale 默认是 False、iperov 建判别器时一个都不传。留着 wscale 会让各层有效学习率差 28 倍（in_conv 0.577 vs convs[4] 0.021），判别器顶层学得飞快、底层不动。配套文件必须同目录：GAN.pth.names.json 是张量名表，meta.json 记录 patch_size=40 / dims=32 —— 缺 meta.json 重建不出模型。"
   }
  ],
  "packages": {
