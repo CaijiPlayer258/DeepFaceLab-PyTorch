@@ -114,14 +114,33 @@ def _bf16_available():
     try:
         if not torch.cuda.is_available():
             return False
-        return bool(torch.cuda.is_bf16_supported())
-    except Exception:                                          # noqa: BLE001
-        # 老版本 torch 没有这个 API：按 compute capability 判断
+        # ★ 必须先按 compute capability 卡一道。
+        #
+        #   torch 2.7 的 is_bf16_supported() 默认 including_emulation=True ——
+        #   「能用 fp32 模拟」也算支持，于是只要 CUDA >= 11 就返回 True。
+        #   V100(sm_70) 会被判成 True，但它**没有 bf16 硬件**：
+        #   那些 conv 会落到 aten::_slow_conv2d（im2col + magma GEMM）回退路径，
+        #   在 V100 上实测 52 次慢速 bf16 卷积吃掉整步 350 ms 里的大部分，
+        #   结果 fp16 反而比 fp32 慢 7%。
+        #
+        #   实测（V100 / liae-udt 256 / bs4，forward+backward）：
+        #     bundle 默认（判成支持 bf16）  fp32 327.5 ms   fp16 351.9 ms  0.93x
+        #     DFL_SAFE_ZONE=fp32            fp32 326.9 ms   fp16 158.0 ms  2.07x
+        #
+        #   所以这里以 sm >= 8 为准，不信任那个 API 的默认行为。
         try:
             major, _minor = torch.cuda.get_device_capability()
-            return major >= 8
-        except Exception:                                      # noqa: BLE001
-            return False
+            if major < 8:
+                return False
+        except Exception:                                  # noqa: BLE001
+            pass
+        try:
+            return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+        except TypeError:
+            # 老版本 torch 没有 including_emulation 参数：上面 sm>=8 已经判过，直接信它
+            return True
+    except Exception:                                      # noqa: BLE001
+        return False
 
 
 _BF16_OK = _bf16_available()
