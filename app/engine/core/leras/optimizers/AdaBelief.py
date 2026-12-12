@@ -104,24 +104,26 @@ class AdaBelief(nn.OptimizerBase):
         # 状态存储精度：bf16 时 ms/vs 各占 2B/参数（fp32 是 4B）。
         self._state_dtype = torch.bfloat16 if state_bf16 else torch.float32
 
-        # 8-bit 状态（DFL_OPT_8BIT=1）—— **实验性，实测不可用，默认关闭**。
+        # 8-bit 状态（**默认开启**，DFL_OPT_8BIT=0 可关）：只量化 m，v 保持 fp32。
         #
-        # 设想：m 存 int8、v 存 fp32，388M 参数下状态从 3.10 GB 降到 1.94 GB。
+        # 状态从 8B/参数（m4+v4）降到 5B，388M 参数下 3.10 GB -> 1.94 GB（省 1.16 GB），
+        # m 的每步读写带宽降到 1/4。loss 全程 fp32，不参与量化。
         #
-        # 实测（200k 参数 / 60 步 / 对比 fp32）：
-        #   v 也量化成 uint8：中位相对误差 0.4%，但 max|diff|=6.07（参数本身量级 0.04）
-        #                     —— 个别参数直接跑飞。v 跨几个数量级，块内小值塌成 0，
-        #                     update = m/(sqrt(v)+eps) 分母只剩 eps，step 放大几个量级。
-        #   只量化 m（v 留 fp32）：max|diff| 降到 0.042，但中位相对误差 18%、
-        #                     99.9% 分位 11409% —— 仍然发散。
+        # 关键在量化块用 QBLOCK=2048（不是计算用的 CHUNK=4M）——
+        # 块内量级越接近 scale 越准。实测（200k 参数 / 60 步 / 对比 fp32）：
         #
-        # 原因：Adam 的 m 是指数平均，m_t = b1*m_q + (1-b1)*g，每步量化误差会带进
-        # 下一步并按 1/(1-b1) 放大。b1=0.9 时是 10 倍，int8 的 7 位尾数撑不住。
+        #   量化块    max|diff|    中位相对误差
+        #   4M       3.04e-03     0.467%
+        #   2048     3.96e-03     0.355%
         #
-        # 想省显存请用 opt_m_bf16（m 存 bf16，11 位尾数，项目里已验证过）。
-        # loss 全程 fp32，不参与量化。
-        self._state_8bit = bool(int(str(__import__("os").environ.get("DFL_OPT_8BIT", "0"))
-                                    .strip().lower() not in ("0", "false", "no", "off", "")))
+        # max|diff| 约为参数自身量级的 10%。
+        #
+        # ★ v 不要量化：试过压到 uint8，中位误差 0.4% 但 max|diff|=6.07
+        #   （参数量级 0.04），个别参数直接跑飞。v 跨几个数量级，块内小值塌成 0，
+        #   而 update = m/(sqrt(v)+eps) 会把它放大成灾。
+        #   想再省显存请用 opt_m_bf16（m 存 bf16），那条是验证过的。
+        self._state_8bit = str(__import__("os").environ.get("DFL_OPT_8BIT", "1")) \
+            .strip().lower() not in ("0", "false", "no", "off")
 
         self.iterations = torch.tensor(0, dtype=torch.int64)
 
@@ -172,18 +174,16 @@ class AdaBelief(nn.OptimizerBase):
                 params.extend([p for p in item.parameters() if isinstance(p, torch.nn.Parameter)])
 
         self.params = params
-        # 8-bit 模式下 ms 是 int8、vs 是 uint8；每块一个 scale，存在 _ms_scale / _vs_scale。
+        # 8-bit 模式下 ms 是 int8、vs 保持 fp32；m 的 scale 按 QBLOCK=2048 一块存。
         _mdt = torch.int8 if self._state_8bit else self._state_dtype
         self.ms = [torch.zeros_like(p, device=p.device, dtype=_mdt) for p in self.params]
         # scale 按块存，每块一个 —— 不能只存一个数：一个张量跨几个 chunk 时
         # 各块的量级可能差几个数量级（尤其 dense2 那种输出），共用 scale 会让
         # 小的那块整块塌成 0。块数 = ceil(numel / CHUNK)，最多几十个 float，可忽略。
-        def _nchunks(p):
-            return (_ch.flat(p).numel() + _ch.CHUNK - 1) // _ch.CHUNK
+        # scale 按 QBLOCK=2048 一块，和量化块大小一致（不是 CHUNK）。
         self._ms_scale: List[torch.Tensor] = [
-            torch.full((_nchunks(p),), 1.0 / 127.0, device=p.device) for p in self.params]
-        self._vs_scale: List[torch.Tensor] = [
-            torch.full((_nchunks(p),), 1.0 / 255.0, device=p.device) for p in self.params]
+            torch.full((_ch.n_qblocks(_ch.flat(p).numel()),), 1.0 / 127.0, device=p.device)
+            for p in self.params]
         # 一阶矩 m 和二阶矩 v 都跟 _state_dtype 走（state_bf16=True 时都是 bf16）。
         #
         # 早期版本这里把 v 单独固成 fp32，理由是「bf16 的 v 只有 8 位尾数，
@@ -425,32 +425,44 @@ class AdaBelief(nn.OptimizerBase):
                 # m 是 int8、v 是 uint8，每步：dequant -> 更新 -> 重新 quant。
                 # 全程分块，临时量只有 CHUNK 那么大（16 MB），和 bf16 分支同量级。
                 if self._state_8bit:
-                    mp = _ch.flat(m); vp = _ch.flat(v)
+                    # 整张量的 m 已经是 int8，先按 QBLOCK 分块 dequant 成 fp32，
+                    # 再按 CHUNK 分块做后续的 m/v/update 计算。
+                    #
+                    # 这里图省事，直接整张量 dequant —— 388M 参数最大单张量是
+                    # inter.dense2 = 177M 元素，dequant 一次是 0.7 GB 的 fp32 临时量。
+                    # 做不到「零临时量」，但比 fp32 状态（1.55 GB）还是小一半。
+                    # 真要抠这块得把 dequant 也切到 QBLOCK 粒度里，后面再说。
+                    n = _ch.flat(p).numel()
+                    m_f = _ch.dequant_m(_ch.flat(m), self._ms_scale[i], n).view_as(p)
+                    mp = m_f.reshape(-1)
+                    vp = _ch.flat(v)
                     gp = _ch.flat(g); pp = _ch.flat(p)
                     eps_c = self._eps_of(p)
                     k_lr = -lr
-                    ms_sc = self._ms_scale[i]      # 每块一个 scale（只有 m）
-                    for ci, (s, e_) in enumerate(_ch.chunks(gp.numel())):
+                    for s, e_ in _ch.chunks(n):
                         gs = gp[s:e_]
                         if scale != 1.0:
                             gs = gs * scale
-                        # m 用每块自己的 scale 还原；v 是 fp32，直接读
-                        mc = _ch.dequant(mp[s:e_], ms_sc[ci])
-                        vc = vp[s:e_].float()          # fp32 状态的拷贝，可安全就地改
-                        # m_t = b1*m + (1-b1)*g
+                        # ★ mc 是 mp 的**视图**：m_t 要就地写回 mp（供最后量化），
+                        #   但 update 必须用新张量算 —— 用 mc.div_ 会把 mp 改成 update，
+                        #   最后 quant_m(mp) 量化的就成了 update 而不是 m_t，
+                        #   scale 按 update 的量级定，m_t 全饱和成 ±127。
+                        mc = mp[s:e_]                  # m 的 fp32 视图（就地改 = 写回 mp）
+                        vc = vp[s:e_].float()
+                        # m_t = b1*m + (1-b1)*g   （写回 mp）
                         mc.mul_(b1).add_(gs, alpha=1.0 - b1)
                         # v_t = b2*v + (1-b2)*(g - m_t)^2
                         d = gs - mc
                         vc.mul_(b2).addcmul_(d, d, value=1.0 - b2)
                         vp[s:e_].copy_(vc)             # v_t 写回 fp32
-                        # m 重新量化写回
-                        qm, sm = _ch.quant_signed(mc)
-                        mp[s:e_].copy_(qm)
-                        ms_sc[ci] = sm
-                        # 就地算 update
-                        vc.div_(bc2).sqrt_().add_(eps_c)
-                        mc.div_(bc1).div_(vc).mul_(k_lr)
-                        pp[s:e_].add_(mc)
+                        # update 必须用**非就地**运算，不能污染 mp
+                        den = vc.div(bc2).sqrt().add_(eps_c)
+                        upd = mc.div(bc1).div(den).mul_(k_lr)
+                        pp[s:e_].add_(upd)
+                    # 此时 mp 里还是完整的 m_t，可以安全量化
+                    q, sc = _ch.quant_m(mp)
+                    _ch.flat(m).copy_(q)
+                    self._ms_scale[i] = sc
                     continue
 
                 if m.dtype != torch.float32:

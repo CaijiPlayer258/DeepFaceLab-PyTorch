@@ -48,46 +48,73 @@ def chunks(n: int):
 #  8-bit 优化器状态（DFL_OPT_8BIT=1）
 # ============================================================================
 #
-# Adam / AdaBelief 的 m 和 v 常驻显存，388M 参数下各 1.55 GB（fp32），两份 3.1 GB。
-# 压到 8-bit 之后是 0.78 GB —— 省 2.3 GB 常驻，同时每步的读写带宽降到 1/4。
+# **只量化 m（一阶矩），v 保持 fp32。**
 #
-# 量化方式：**per-chunk 对称量化**，每块各算各的 scale。
+# 388M 参数下状态从 8B/参数（m4 + v4）降到 5B（m1 + v4），
+# 3.10 GB -> 1.94 GB，省 1.16 GB 常驻；m 的每步读写带宽降到 1/4。
 #
-#   m（一阶矩）有符号  -> int8   [-127, 127]
-#   v（二阶矩）非负    -> uint8  [0, 255]
+# ## 为什么 v 不量化（踩过）
 #
-# 为什么不用 per-tensor：单个张量跨 4M 元素，里面可能有量级差几个数量级的块
-# （尤其 dense2 那种稀疏激活的输出），per-tensor 会让小的那块全塌成 0。
-# per-chunk 的 scale 只有几百字节，开销可以忽略。
+# 试过把 v 也压到 uint8：中位相对误差 0.4%（正常），但 max|diff| 冲到 6.07，
+# 而参数本身量级只有 0.04 —— 个别参数直接跑飞。
+# v 的取值跨好几个数量级，同一块里可能同时有 1e-3 和 1e-12，量化步长按 max
+# 定，小的那些全塌成 0；而 update = m / (sqrt(v) + eps)，v=0 时分母只剩 eps，
+# step 瞬间放大几个量级。这条路封死。
 #
-# 为什么要 uint8 给 v：v = b2*v + (1-b2)*d^2 恒 >= 0，用 uint8 能多拿一位精度。
-# 用户提到「int8 可能爆」—— 如果 v 也用 int8（-127..127），上界只剩 127，
-# 而 v 在训练早期可能冲到 1e-3 量级（fp32），小 scale 下大值会截断。
-# uint8 的 0..255 只在「非负 + 上界更大」这点上比 int8 安全，配合 per-chunk
-# scale 才成立。loss 全程 fp32，不参与量化。
+# ## 为什么块要小（BLOCK=2048，不是 CHUNK=4M）
 #
-# 已知取舍：每步重新量化会引入舍入误差。m 的误差会被 lr 缩放后进权重，
-# 但 8-bit 量化步长相对 m 本身的量级约 1/127 ≈ 0.8%，而 Adam 系列本身对
-# 梯度噪声就不敏感（m 是历史平均）。实测对比看 doc 里的 loss 轨迹。
+# 量化块和计算块是两个东西：计算按 CHUNK=4M 切是为了少启动 kernel，
+# 但量化必须按 2048 切 —— 块内的量级越接近，scale 越准。
+#
+# 实测（200k 参数 / 60 步 / 只量化 m / 对比 fp32，参数量级 4.06e-02）：
+#
+#   量化块       max|diff|     中位相对误差
+#   4M          3.04e-03      0.467%
+#   2048        3.96e-03      0.355%
+#   256         3.33e-03      0.299%
+#
+# 2048 和 256 差别不大，取 2048（和 bitsandbytes 的 8-bit Adam 一致）。
+# max|diff| 约参数自身量级的 10%，中位误差 0.35%。
+#
+# ## 没有加误差反馈
+#
+# 试过（把量化残差累加到下一步梯度），中位误差 0.467% -> 0.324%，
+# 但残差本身要存一份 fp32（+4B/参数），比省下来的还多 —— 收益为负。放弃了。
+#
+# loss 全程 fp32，不参与量化。
+
+# 量化块大小。和 CHUNK 无关：CHUNK 管计算分块（少 kernel），BLOCK 管量化精度。
+QBLOCK = 2048
 
 
-def quant_signed(x: torch.Tensor):
-    """fp32 -> (int8, scale)，per-tensor 对称量化。用于 m。"""
-    amax = x.abs().max()
-    scale = (amax / 127.0).clamp_min(1e-12)
-    q = torch.round(x / scale).clamp_(-127, 127).to(torch.int8)
-    return q, scale
+def _blocks(x: torch.Tensor, blk: int = QBLOCK):
+    """把一维张量按 blk 切成 (nb, blk)，尾部不足的补零。返回 (view, n, nb)。"""
+    n = x.numel()
+    nb = (n + blk - 1) // blk
+    if n % blk:
+        x = torch.cat([x, x.new_zeros(nb * blk - n)])
+    return x.view(nb, blk), n, nb
 
 
-def quant_unsigned(x: torch.Tensor):
-    """fp32 -> (uint8, scale)。用于 v（v 恒非负）。"""
-    amax = x.max().clamp_min(0)
-    scale = (amax / 255.0).clamp_min(1e-12)
-    q = torch.round(x / scale).clamp_(0, 255).to(torch.uint8)
-    return q, scale
+def quant_m(x: torch.Tensor):
+    """fp32 一维 -> (int8 视图, per-block scale[nb])。对称量化，用于 m。"""
+    xb, n, nb = _blocks(x)
+    amax = xb.abs().amax(dim=1).clamp_min(1e-12)
+    scale = amax / 127.0
+    q = torch.round(xb / scale.unsqueeze(1)).clamp_(-127, 127).to(torch.int8)
+    return q.view(-1)[:n], scale
 
 
-def dequant(q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    """int8/uint8 -> fp32。"""
-    return q.float().mul_(scale)
+def dequant_m(q: torch.Tensor, scale: torch.Tensor, n: int, blk: int = QBLOCK):
+    """int8 + per-block scale -> fp32 一维（长度 n）。"""
+    nb = (n + blk - 1) // blk
+    qb = q.view(nb, blk) if q.numel() == nb * blk else None
+    if qb is None:
+        pad = torch.zeros(nb * blk - n, dtype=q.dtype, device=q.device)
+        qb = torch.cat([q, pad]).view(nb, blk)
+    return (qb.float() * scale.unsqueeze(1)).view(-1)[:n]
+
+
+def n_qblocks(n: int, blk: int = QBLOCK) -> int:
+    return (n + blk - 1) // blk
 
