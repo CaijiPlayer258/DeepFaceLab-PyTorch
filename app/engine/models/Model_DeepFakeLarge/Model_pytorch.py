@@ -593,8 +593,15 @@ class DeepFakeLargeModel(ModelBase):
             )
 
             if gan_power != 0.0:
+                # ★ 不能用 .parameters()：UNetPatchDiscriminator 的 convs / upconvs 是
+                #   普通 Python list（见 PatchDiscriminator.py 的注释），不进 _modules，
+                #   .parameters() 只能看到 in_conv / out_conv / center_out / center_conv
+                #   这 4 个模块 = 8 个张量，剩下 28 个（98.6% 的元素）被静默冻结 ——
+                #   判别器主干永远停在初始化状态，每次重启还重新随机。
+                #   get_weights() 走 ModelBase.layers（build 时 _build_sub 把 list 展开），
+                #   拿到全部 36 个。
                 self.D_optimizer = torch.optim.Adam(
-                    self.D_src.parameters(), lr=lr, betas=(0.5, 0.999),
+                    self.D_src.get_weights(), lr=lr, betas=(0.5, 0.999),
                 )
 
             # -- LR scheduler --
@@ -679,12 +686,14 @@ class DeepFakeLargeModel(ModelBase):
             gan_path = self._pth_path('GAN.pth')
             if Path(gan_path).exists() and not self.is_first_run():
                 try:
-                    sd = torch.load(gan_path, map_location=self.device)
-                    self.D_src.load_state_dict(sd)
+                    # 和存盘对称：走 Saveable 的 zip+npy 格式，能读回全部 36 个张量。
+                    # 旧的 torch.save(state_dict) 档只有 8 个，形状对不上会被判损坏 ——
+                    # 那是正确行为（那 28 个张量本来就没训过，重来即可）。
+                    self.D_src.load_weights(gan_path)
                     io.log_info(f'  loaded {Path(gan_path).name}')
                 except Exception as e:
                     io.log_info(f'  GAN load: {e}')
-            gan_params = sum(p.numel() for p in self.D_src.parameters())
+            gan_params = sum(p.numel() for p in self.D_src.get_weights())
             self._module_info_list.append(('Discriminator', gan_params, '训练中'))
 
         # -- Data generators (强制快速加载器 V4 + V2) --
@@ -803,7 +812,9 @@ class DeepFakeLargeModel(ModelBase):
             }
             self._save_pth('opt.pth', opt_sd)
         if self.gan_power != 0.0 and hasattr(self, 'D_src'):
-            self._save_pth('GAN.pth', self.D_src.state_dict())
+            # 不能用 _save_pth(... state_dict())：那只会存 4 个模块 8 个张量。
+            # Saveable.save_weights 遍历 self.layers，36 个全在。
+            self.D_src.save_weights(self._pth_path('GAN.pth'))
 
     # ── DFM export (ONNX) ──────────────────────────────────────────
 

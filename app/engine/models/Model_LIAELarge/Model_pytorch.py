@@ -547,8 +547,13 @@ class LIAELargeModel(ModelBase):
                 train_params, lr=lr, betas=(0.5, 0.999),
             )
             if gan_power != 0.0:
+                # ★ 不能用 .parameters()：ModelBase 的层都挂在 self.layers 里、
+                #   没注册进 _parameters，所以 D_src.parameters() 是**空**的 ——
+                #   torch.optim.Adam 会直接抛「got an empty parameter list」，
+                #   gan_power != 0 时模型根本起不来。
+                #   get_weights() 走 layers，拿到全部 36 个张量。
                 self.D_optimizer = torch.optim.Adam(
-                    self.D_src.parameters(), lr=lr, betas=(0.5, 0.999),
+                    self.D_src.get_weights(), lr=lr, betas=(0.5, 0.999),
                 )
 
             lr_policy = self.options.get('lr_policy', 'CosineAnnealingLR')
@@ -623,8 +628,9 @@ class LIAELargeModel(ModelBase):
             gan_path = self._pth_path('GAN.pth')
             if Path(gan_path).exists() and not self.is_first_run():
                 try:
-                    sd = torch.load(gan_path, map_location=self.device)
-                    self.D_src.load_state_dict(sd)
+                    # 和存盘对称：走 Saveable 的 zip+npy 格式，能读回全部 36 个张量。
+                    # state_dict() 只有 8 个（4 个直接赋值的模块），往返会丢 32 个。
+                    self.D_src.load_weights(gan_path)
                     io.log_info(f'  loaded {Path(gan_path).name}')
                 except Exception as e:
                     io.log_info(f'  GAN load: {e}')
@@ -720,7 +726,10 @@ class LIAELargeModel(ModelBase):
             }
             self._save_pth('opt.pth', opt_sd)
         if self.gan_power != 0.0 and hasattr(self, 'D_src'):
-            self._save_pth('GAN.pth', self.D_src.state_dict())
+            # 不能用 _save_pth(... state_dict())：那只有 4 个模块 8 个张量，
+            # 实测往返只恢复 4/36，其余 32 个每次重启都重新随机。
+            # Saveable.save_weights 遍历 self.layers，36 个全在（往返 |diff|max=0）。
+            self.D_src.save_weights(self._pth_path('GAN.pth'))
 
     # ── DFM export (ONNX) ──────────────────────────────────────────
 
