@@ -542,25 +542,73 @@
     }
   })();
 
-  /* ---------- 角度可视化：坐标轴 + 散点 / 格子图 ---------- */
-  var ANGLE_PTS = null;
-  function anglePoints() {
-    if (ANGLE_PTS) return ANGLE_PTS;
-    var pts = [];
-    var rnd = (function (s) { return function () { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; }; })(42);
-    function gauss(mu, sd) {
-      var u = 1 - rnd(), v = rnd();
-      return mu + sd * Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  /* ---------- 角度可视化：坐标轴 + 散点 / 格子图 ----------
+   *
+   *   以前 anglePoints() 返回的是 gauss(0, 22) 生成的**随机假点** —— 图能画出来，
+   *   但跟用户的数据毫无关系；而且页面上没有任何触发计算的按钮，数据集路径框
+   *   也从来没被读过。整个功能就是个空壳。
+   *
+   *   现在数据来自 /api/dataset/angles：后端逐张读 DFLJPG 的 meta，用 source_landmarks
+   *   现场算 yaw/pitch/roll（实测 762 张/秒）。前端只负责画。
+   */
+  var ANGLE_PTS = [];
+  var ANGLE_STATS = null;
+  var ANGLE_LOADED = false;
+
+  function angleLoad() {
+    var dirEl = $("angleDir");
+    var btn = $("angleRun");
+    var hint = $("angleHint");
+    var dir = dirEl ? String(dirEl.value || "").trim() : "";
+    if (!dir) {
+      if (window.toast) window.toast("缺少路径", "先填数据集目录（含 DFLJPG 的 aligned 目录）", "error");
+      return;
     }
-    for (var i = 0; i < 900; i++) {
-      var yaw = gauss(0, 22);
-      var pitch = gauss(2, 14);
-      if (yaw < -90 || yaw > 90 || pitch < -90 || pitch > 90) continue;
-      pts.push({ y: yaw, p: pitch });
-    }
-    ANGLE_PTS = pts;
-    return pts;
+    if (btn) { btn.disabled = true; btn.textContent = "计算中…"; }
+    if (hint) hint.textContent = "正在读取…";
+    fetch("/api/dataset/angles", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dir: dir })
+    }).then(function (r) {
+      return r.json().then(function (d) {
+        if (!r.ok) throw new Error((d && d.detail) || "读取失败");
+        return d;
+      });
+    }).then(function (d) {
+      ANGLE_PTS = (d.points || []).map(function (x) { return { y: x.y, p: x.p }; });
+      ANGLE_STATS = d;
+      ANGLE_LOADED = true;
+      if (btn) { btn.disabled = false; btn.textContent = "重新计算"; }
+      var msg = (d.with_pose || 0) + " 张有角度";
+      if (d.no_pose) msg += " · " + d.no_pose + " 张缺 landmarks";
+      if (d.bad) msg += " · " + d.bad + " 张读不出";
+      if (hint) hint.textContent = msg + "（共 " + (d.files || 0) + " 个文件）";
+      /* 统计行：让用户一眼看出这批素材偏不偏 */
+      function fmt(st) {
+        if (!st) return "—";
+        return "中位 " + st.med + "°（" + st.p25 + "° ~ " + st.p75 + "°，范围 " + st.min + "° ~ " + st.max + "°）";
+      }
+      var yEl = $("angleYaw"), pEl = $("anglePitch");
+      if (yEl) yEl.textContent = fmt(d.yaw);
+      if (pEl) pEl.textContent = fmt(d.pitch);
+      var s1 = $("angleStats"), s2 = $("angleStats2");
+      if (s1) s1.style.display = d.yaw ? "" : "none";
+      if (s2) s2.style.display = d.pitch ? "" : "none";
+      drawAngle();
+      if (window.toast) {
+        window.toast(d.with_pose ? "角度读取完成" : "没读到角度",
+                     d.with_pose ? (d.with_pose + " 张，来自 " + d.dir) : "这个目录里没有带 landmarks 的 DFLJPG",
+                     d.with_pose ? "success" : "warn");
+      }
+    }).catch(function (e) {
+      if (btn) { btn.disabled = false; btn.textContent = "开始计算角度"; }
+      if (hint) hint.textContent = "读取失败：" + (e && e.message || e);
+      if (window.toast) window.toast("角度读取失败", String((e && e.message) || e), "error");
+    });
   }
+  window.angleLoad = angleLoad;
+
+  function anglePoints() { return ANGLE_PTS; }
 
   var ANGLE_MODE = "scatter";
 
@@ -616,8 +664,15 @@
     s += "</svg>";
     box.innerHTML = s;
 
+    /* stage 文本的归属：没加载过时提示「去点按钮」，加载过之后由 angleLoad 写统计。
+       以前这里无条件覆盖成「N 张 · 散点图」，会把「4523 张有角度 · 12 张缺 landmarks」
+       这类更有用的信息冲掉。 */
     var hint = document.querySelector("#p-tool-angle .cardhd .hint");
-    if (hint) hint.textContent = pts.length + " 张 · " + (ANGLE_MODE === "scatter" ? "散点图" : "格子图");
+    if (hint && !ANGLE_LOADED) {
+      hint.textContent = pts.length
+        ? (pts.length + " 张 · " + (ANGLE_MODE === "scatter" ? "散点图" : "格子图"))
+        : "尚未加载数据 —— 点上面的「开始计算角度」";
+    }
   }
   window.drawAngle = drawAngle;
 

@@ -652,13 +652,22 @@
     openCfg(window.__cfgModel || (window.MODELS || [])[0] || MODELS[0]);
   });
 
-  document.querySelectorAll("#p-tool-angle .dbgrow .seg b").forEach(function (b, i) {
+  /* 角度可视化：图表切换 + 计算按钮。
+     以前这里只有切换，末尾那句 drawAngle() 画的是 anglePoints() 里 gauss(0,22)
+     生成的假点 —— 图能出来，但跟用户的数据无关，而且页面上根本没有触发计算的
+     按钮。现在数据来自 /api/dataset/angles（后端读 DFLJPG 的 landmarks 算姿态），
+     所以一开始不画（会是一张空图），等用户点按钮拿到真数据再画。 */
+  document.querySelectorAll("#p-tool-angle .seg b").forEach(function (b, i) {
     b.addEventListener("click", function () {
       ANGLE_MODE = i === 0 ? "scatter" : "grid";
-      drawAngle();
+      document.querySelectorAll("#p-tool-angle .seg b").forEach(function (x, k) {
+        x.classList.toggle("on", k === i);
+      });
+      if (ANGLE_LOADED) drawAngle();
     });
   });
-  drawAngle();
+  var _angleRunBtn = $("angleRun");
+  if (_angleRunBtn) _angleRunBtn.addEventListener("click", angleLoad);
 
   var procHint = document.querySelector("#p-tool-bili .cardhd .hint");
   if (procHint && procHint.textContent.indexOf("并发") >= 0) procHint.textContent = "并发 " + BILI_JOBS.length;

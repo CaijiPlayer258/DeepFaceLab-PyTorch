@@ -586,17 +586,29 @@
       <div class="page" id="p-tool-angle">
         <div class="title">角度可视化</div>
         <div class="card" style="margin-top:14px">
-          <div class="dbgrow"><div class="inp mono pathinp"><span class="lb">数据集</span><input class="pathval" value="workspace&#92;data_src&#92;" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off">
+          <div class="dbgrow"><div class="inp mono pathinp"><span class="lb">数据集</span><input class="pathval" id="angleDir" value="workspace&#92;data_src&#92;aligned" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off">
               <span class="pill iconpill" title="选择目录"><svg class="ic"><use href="#i-folder"/></svg></span></div>
           </div>
           <div class="cfgrow">
             <span class="cl">图表</span>
-            <span class="cc"><div class="seg"><b class="on">散点图</b><b>格子图</b></div></span>
+            <span class="cc"><div class="seg" id="angleSeg"><b class="on">散点图</b><b>格子图</b></div></span>
+          </div>
+          <!-- 这个页面以前是个半成品：有输入框、有图表切换，但没有触发计算的按钮，
+               画出来的还是 gauss(0,22) 的假数据。现在接了 /api/dataset/angles，
+               读每张 DFLJPG 的 landmarks 现场算 yaw/pitch/roll。 -->
+          <div class="dbgacts" style="margin-top:12px">
+            <button class="btn pri" id="angleRun">开始计算角度</button>
           </div>
         </div>
         <div class="card" style="margin-top:14px">
-          <div class="cardhd"><b>分布</b><span class="hint">尚未加载数据</span></div>
+          <div class="cardhd"><b>分布</b><span class="hint" id="angleHint">尚未加载数据 —— 点上面的「开始计算角度」</span></div>
           <div class="chartbox" style="height:220px" id="angleBox"></div>
+          <div class="cfgrow" id="angleStats" style="display:none">
+            <span class="cl">偏航 yaw</span><span class="cc" id="angleYaw">—</span>
+          </div>
+          <div class="cfgrow" id="angleStats2" style="display:none">
+            <span class="cl">俯仰 pitch</span><span class="cc" id="anglePitch">—</span>
+          </div>
         </div>
       </div>
 
