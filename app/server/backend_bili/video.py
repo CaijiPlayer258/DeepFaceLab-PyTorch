@@ -238,7 +238,11 @@ def _stream_url(stream: dict) -> str:
 #
 #   取前 3 个：足够应付「主节点挂了换镜像」，又不至于让列表膨胀。
 #   故意不取 1 —— 实测出现过 baseUrl 404、第二个 backupUrl 才通的情况。
-_BACKUP_PER_STREAM = 3
+#
+#   实测再往下砍到 2：4.0 的参考实现是「只取 baseUrl 一次 GET，失败就 return False」
+#   （core/biliauth/video_api.py:248），所以它从不卡住。我们要保留换地址的能力,
+#   但不需要 3 个镜像 —— baseUrl + 2 个 backup 已经能覆盖常见情况。
+_BACKUP_PER_STREAM = 2
 
 
 def _stream_urls(stream: dict, limit_backups: int = None) -> list:
@@ -314,6 +318,16 @@ def _rank_streams(streams, qn: int, only_top: bool = True) -> list:
     if only_top:
         top = max(int(s.get('id') or 0) for s in capped)
         capped = [s for s in capped if int(s.get('id') or 0) == top]
+    # 保留最高画质的**所有编码**（avc / hev / av01）。
+    #
+    #   试过只留排序第一的那条（实测 avc 排最前），结果 3 个地址全是坏的：
+    #     HTTP 502（mcdn） / ReadTimeout（upos-sz-mirrorhwo1） / ReadTimeout（hw）
+    #   而之前能用的 upos-sz-mirrorcoso1 在**别的编码**的流上，被砍掉了。
+    #   B 站不同编码的流走不同的转码集群，节点池不一样 —— 只试一种编码等于把
+    #   自己关进一个可能整批挂掉的子集里。
+    #
+    #   所以按编码保留 3 条流（3 × (1 base + 2 backup) = 9 个地址），
+    #   靠下面的并发试探压掉等待时间，而不是靠砍候选。
     return sorted(capped, key=_stream_score, reverse=True)
 
 
@@ -422,7 +436,7 @@ def _rank_by_good_host(urls):
     return ranked
 
 
-def _probe_one(url: str, cookie_str: str):
+def _probe_one(url: str, cookie_str: str, timeout=(4, 8)):
     """探一个地址能不能真下：GET 拿 64 KB 就断开，返回 (url, 耗时)；不行返回 None。
 
     ★ 为什么不用 HEAD：部分 CDN 对 HEAD 回 405/501，但 GET 是好使的 —— 那会
@@ -437,7 +451,7 @@ def _probe_one(url: str, cookie_str: str):
         #   总耗时从 88s 涨到 102s，比不探测还糟。
         #   现在给 (4,8)：并发把 54 个一起探，最坏 8 秒出结果，能用的立即命中。
         resp = http.request('GET', url, headers={'Cookie': cookie_str},
-                                 timeout=(4, 8), stream=True)
+                                 timeout=timeout, stream=True)
     except Exception:
         return None
     try:
@@ -501,6 +515,59 @@ def _probe_and_rank(urls, cookie_str: str, on_stage=None, workers: int = 64):
     return good + rest
 
 
+def _race_first_alive(urls, cookie_str: str, on_stage=None, n: int = 4):
+    """并发抢首个可用地址：前 n 个同时连接，谁先能读到数据谁就排最前。
+
+    ★ 只并发 n 个（默认 4），不是全部。
+
+      之前对 54 个地址做过全并发探测，出了两个问题：
+        1. timeout=(2,3) 太短，54 个全判死，白花 7 秒还得串行重试
+        2. 放宽到 (4,8) 后能探出结果了，但 54 个并发触发了 B 站限速，
+           之后的正式下载拿到被降级的流（4K 只写进 17.80 MB）
+
+      现在只并发 n=4（对应 3~4 条流的第一个地址），连接数和正常播放器起播时
+      是一个量级，不会触发风控。目标也不是「探测全部」，而是「尽快知道第一个
+      能用的在哪」，好把用户等待从「串行等满超时」压到「并发等一次超时」。
+
+    返回：能用的（按响应快慢）+ 没探通的（按原顺序）+ 没参与探测的（原样）。
+    """
+    if len(urls) <= 1:
+        return list(urls)
+    head = list(urls[:n])
+    tail = list(urls[n:])
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    if on_stage:
+        on_stage('并发试探 %d 个地址…' % len(head))
+    alive = []
+    try:
+        with ThreadPoolExecutor(max_workers=len(head)) as ex:
+            futs = {ex.submit(_probe_one, u, cookie_str, (5, 15)): u for u in head}
+            for f in as_completed(futs):
+                try:
+                    r = f.result()
+                except Exception:
+                    r = None
+                if r:
+                    alive.append(r)
+    except Exception as e:
+        print('[bili] 并发试探出错（忽略，按原顺序继续）: %s' % str(e)[:100], flush=True)
+        return list(urls)
+    if not alive:
+        print('[bili] 前 %d 个地址并发试探全部失败，按原顺序串行继续' % len(head), flush=True)
+        if on_stage:
+            on_stage('前 %d 个都不通，继续逐个试' % len(head))
+        return list(urls)
+    alive.sort(key=lambda x: x[1])
+    good = [u for u, _ in alive]
+    gs = set(good)
+    dead = [u for u in head if u not in gs]
+    print('[bili] 并发试探：%d/%d 可用，最快来自 %s'
+          % (len(good), len(head), _host_of(good[0])), flush=True)
+    if on_stage:
+        on_stage('已连上 %s' % _host_of(good[0]))
+    return good + dead + tail
+
+
 def _download_stream(urls, path: Path, cookie_str: str, on_bytes, on_stage=None) -> int:
     """按候选地址依次尝试下载；on_bytes(got, total) 返回 False 表示取消。
 
@@ -531,6 +598,17 @@ def _download_stream(urls, path: Path, cookie_str: str, on_bytes, on_stage=None)
     #   而且越用越准（B 站的节点池相对稳定，同一个 host 下次大概率还是通的）。
     urls = _rank_by_good_host(urls)
 
+    # ★ 并发抢首个可用：对**每个流的第一个地址**同时发起连接，谁先连上就用谁。
+    #
+    #   这里只并发 3~4 个（每个流一条），不是之前那个 54 并发 —— 那次触发了
+    #   B 站限速，探测之后的正式下载拿到被降级的流（4K 只写进 17.80 MB）。
+    #   3 个并发跟正常播放器起播时的连接数是一个量级，不会触发风控。
+    #
+    #   为什么值得做：串行试的时候，第一个节点挂掉要等满 (5,15) 超时才开始试第二
+    #   个。实测轮 1 花了 64 秒才失败，用户看到的就是「等了半天」。并发之后最坏
+    #   15 秒就知道有没有能用的。
+    urls = _race_first_alive(urls, cookie_str, on_stage=on_stage)
+
     last = None
     n = len(urls)
     for i, url in enumerate(urls, 1):
@@ -547,8 +625,13 @@ def _download_stream(urls, path: Path, cookie_str: str, on_bytes, on_stage=None)
         #   注意不用 BiliError 之外的异常类型判断：http.request 会把网络层升成
         #   BiliError(kind='network')，超时也在里面。
         try:
+            # ★ 超时对齐 4.0 的体感：4.0 是「取 video[0].baseUrl 一次 GET，失败就
+            #   返回 False 让用户重试」，所以从不卡住。我们这边有 9 个候选，如果每个
+            #   都等满 40 秒，最坏 6 分钟 —— 用户看到的就是「地址 1/9 连不上」干等。
+            #   压到 (5, 15)：建连 5 秒够快，读取 15 秒对慢速节点也还算宽容。
+            #   9 个全废最坏 3 分钟，但正常情况下第 1~3 个就通了。
             resp = http.request('GET', url, headers={'Cookie': cookie_str},
-                                     timeout=(10, 30), stream=True)
+                                     timeout=(5, 15), stream=True)
         except BiliError as e:
             last = e
             print('[bili] 地址 %d/%d 失败（%s），换下一个' % (i, n, e), flush=True)
