@@ -80,6 +80,13 @@ def _from_safe_zone(x, want_fp16=True):
     return x.half()
 
 
+# act() 的 leaky_relu 是否原地执行。
+# 省显存（每 act 少一份全尺寸张量），时间≈0 —— 原地只省分配，kernel 数和访存量不变。
+# DFL_ACT_INPLACE=0 可回退到 out-of-place 做 A/B。
+_ACT_INPLACE = str(__import__("os").environ.get("DFL_ACT_INPLACE", "1")) \
+    .strip().lower() not in ("0", "false", "no", "off")
+
+
 def _fp16_clamp(x, limit=_FP16_SAFE_MAX):
     """fp16 下把超范围的值截断，防止 inf 往下传。其它 dtype 原样返回。
 
@@ -279,6 +286,20 @@ class DeepFakeArchi(ArchiBase):
                 # 使用LeakyReLU激活
                 # fp16 下顺手裁剪：正常情况下输入远小于 60000，clamp 是恒等变换；
                 # 只有在个别样本把激活值推到 6.5e4 时才截断，挡住 inf。
+                #
+                # ★ 原地化（DFL_ACT_INPLACE，默认 1）：
+                #   out-of-place 时 leaky_relu 的 backward 要保存**输入**（conv 输出），
+                #   而 clamp/下游保存**输出** —— 每个 act 点位在图上留两份同尺寸张量。
+                #   全步共 52 个 act 点位（2×encoder 9 + 2×decoder 17），
+                #   df-udt416 实测每样本因此多留 123.7M 元素 ≈ 247 MB。
+                #
+                #   原地安全：每个调用点的 x 都是刚产出的新张量
+                #   （Downscale/Upscale/ResidualBlock 的 conv 输出，或 inp+clamp(x) 的临时和），
+                #   没有任何别处持有它的引用。leaky 的 backward 只需要符号，原地写不改符号。
+                #   注意不能连 clamp 也写成原地：同一条链上两个 in-place 会撞
+                #   「one of the variables needed for gradient computation has been modified」。
+                if _ACT_INPLACE and torch.is_tensor(x):
+                    return _fp16_clamp(F.leaky_relu_(x, alpha))
                 return _fp16_clamp(F.leaky_relu(x, negative_slope=alpha))
 
         if mod is None:
