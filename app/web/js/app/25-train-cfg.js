@@ -90,13 +90,9 @@
       { k: "gan_dims", l: "GAN 维度", t: "num", v: "16",
         d: "判别器通道数。同样会重建判别器，改完等于从头训 GAN" },
       { k: "fixed_d_feature_power", l: "固定D 特征强度", t: "num", v: "0.0",
-        d: "用 weights/GAN 里那份「权重永不更新」的判别器做感知损失（LPIPS 式）。" +
-          "0 = 关闭。这是安全的用法：特征图逐位置比对，不会让输出坍缩成同一张脸。" +
-          "建议从 0.05 起步；判别器越强值要越小，看 src_loss 别涨太多" },
+        d: "LPIPS 式感知损失，用 weights/GAN 里权重不更新的判别器。0 = 关闭，建议 0.5 起" },
       { k: "fixed_d_logit_power", l: "固定D 对抗强度", t: "num", v: "0.0",
-        d: "直接让生成器对抗那份冻结的判别器。★会坍缩：D 不变时" +
-          "「不管输入都输出 D 最认可的那张图」就是最优解。只在很小的值" +
-          "（0.0005~0.002）下当纹理增强用，别当主目标" }
+        d: "对抗冻结的判别器。★会坍缩，只在 0.0005~0.002 下当纹理增强" }
     ]},
     { t: "补丁参数", note: "0 = 关闭", rows: [
       { k: "true_face_power", l: "真脸强度", t: "num", v: "0.0", d: "CodeDiscriminator 真脸损失权重" },
@@ -699,4 +695,4 @@
     setTimeout(function () { if (window.markHotRows) window.markHotRows(); }, 0);
   }
   window.openCfg = openCfg;
-
+
