@@ -717,11 +717,12 @@ def _train_worker(name: str, cpu_only: bool):
                       "日志停在 SampleLoaderV4 之后不再出迭代。", flush=True)
                 print("[vram]   建议按顺序试（省得越多越靠前）：", flush=True)
                 print("[vram]     1) 关掉占显卡的程序（浏览器硬件加速 / 游戏 / 另一个导出）", flush=True)
-                print("[vram]     2) 打开 opt_m_bf16「优化器一阶矩 BF16」—— 省 1/4 优化器显存，", flush=True)
-                print("[vram]        约 384 MB，速度无变化（docs/47 实测 -0.76 GB@更大模型）", flush=True)
-                print("[vram]     3) batch_size 从 2 降到 1（激活 3552 -> 1776 MB）", flush=True)
-                print("[vram]     4) 打开 gradient_checkpointing（激活减半，保住 batch=2）", flush=True)
-                # 把账直接算出来：开 GAN 时差的那几百兆，opt_m_bf16 一项就够
+                print("[vram]     2) batch_size 降一档（激活按比例缩，最直接）", flush=True)
+                print("[vram]     3) 打开 gradient_checkpointing（激活减半，代价是慢）", flush=True)
+                print("[vram]     4) 训练配置里关掉 GAN / 降 resolution / ae_dims", flush=True)
+                # 注：opt_m_bf16 已于 2026-12 移除 —— 实测 m/v 降到 bf16 后与 fp32 的
+                # p/g 混 dtype，优化器主循环每步都要 cast（19.36 -> 38.71 ms，慢 2 倍），
+                # 省下的显存不够付转换成本。所以不再建议用户开它。
                 try:
                     from .model_info import _model_dat as _md
                     _dp = _md(str(_train_job.get("name") or ""))
@@ -732,17 +733,14 @@ def _train_worker(name: str, cpu_only: bool):
                     if _opts is not None:
                         _bs = int(_opts.get("batch_size") or 1)
                         _gan = float(_opts.get("gan_power") or 0.0)
-                        _mb = bool(_opts.get("opt_m_bf16"))
                         _gc = bool(_opts.get("gradient_checkpointing"))
-                        print("[vram]   当前配置：batch_size=%d  gan_power=%.3g  opt_m_bf16=%s  "
+                        print("[vram]   当前配置：batch_size=%d  gan_power=%.3g  "
                               "gradient_checkpointing=%s" % (
-                                  _bs, _gan, "on" if _mb else "off", "on" if _gc else "off"),
+                                  _bs, _gan, "on" if _gc else "off"),
                               flush=True)
-                        # 粗略账：优化器 = 参数 x 8B（m+v），m 换 BF16 后是 x6B
                         _p = 201524124 if _gan else 183200894
-                        _opt = _p * (6 if _mb else 8) / 1048576.0
-                        print("[vram]   （仅优化器一项：%.0f MB；打开 opt_m_bf16 后约省 %.0f MB）"
-                              % (_opt, _p * 2 / 1048576.0), flush=True)
+                        _opt = _p * 8 / 1048576.0
+                        print("[vram]   （优化器 m+v fp32 常驻约 %.0f MB）" % _opt, flush=True)
                 except Exception:                              # noqa: BLE001
                     pass
     except Exception:                                      # noqa: BLE001

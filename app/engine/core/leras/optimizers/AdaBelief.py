@@ -113,7 +113,11 @@ class AdaBelief(nn.OptimizerBase):
         #   更费的显存：dequant 出的 fp32 副本(4B)+int8(1B)+fp32 的 v(4B)=9B/参数，
         #   比纯 fp32 的 m+v=8B 还多；更慢是因为每步两次整张量往返 + 每 2048 块
         #   起 ~12 个 kernel，全是下发和带宽开销，省下来的一个字都没有。
-        #   要省状态显存用 opt_m_bf16（m 存 bf16，2B，无 dequant 往返）。
+        #   ★ 也别试 bf16 状态（原来的 opt_m_bf16）—— 同样混 dtype，同样负优化：
+        #     39M 参数实测 m+v fp32 19.36 ms vs bf16 38.71 ms（慢 2 倍）。
+        #     那个开关已从配置里移除（后端 state_bf16 参数保留供复现）。
+        #   ⇒ 优化器状态这条路**已经到头**：只要权重是 fp32，任何把 m/v 压到
+        #     低精度的做法都会在每步付 dtype 转换成本，省下的显存不够补性能。
         #
         # 状态从 8B/参数（m4+v4）降到 5B，388M 参数下 3.10 GB -> 1.94 GB（省 1.16 GB），
         # m 的每步读写带宽降到 1/4。loss 全程 fp32，不参与量化。
@@ -130,7 +134,7 @@ class AdaBelief(nn.OptimizerBase):
         # ★ v 不要量化：试过压到 uint8，中位误差 0.4% 但 max|diff|=6.07
         #   （参数量级 0.04），个别参数直接跑飞。v 跨几个数量级，块内小值塌成 0，
         #   而 update = m/(sqrt(v)+eps) 会把它放大成灾。
-        #   想再省显存请用 opt_m_bf16（m 存 bf16），那条是验证过的。
+        #   想再省显存只能降 bs / 降 resolution / 降 ae_dims，优化器这边没有余量了。
         self._state_8bit = str(__import__("os").environ.get("DFL_OPT_8BIT", "0")) \
             .strip().lower() not in ("0", "false", "no", "off")
 
