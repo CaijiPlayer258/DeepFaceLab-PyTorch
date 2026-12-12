@@ -911,7 +911,12 @@ class ModelBase(object):
     #   · 目标是符号链接时拒绝（否则等于让人拿模型名写到别处）
     #   · 先写 .tmp 再 os.replace，读的人永远看不到半个文件
     #   · 全程 try/except，写失败绝不影响训练
-    _PREVIEW_SNAPSHOT_INTERVAL = 30.0
+    # 30s -> 120s：原来每 30 秒在**训练线程里**跑一次完整 encoder+inter+双 decoder 前向
+    # 来生成模型卡片图（get_previews 不能丢后台线程，会跟训练抢 CUDA）。
+    # 项目自己量过：416/bs2 一次预览让那一步多花 98 ms（256/ae320 是 161 ms）。
+    # 它只影响单步耗时序列里的尖刺，不影响均值 —— 摊薄 4 倍纯粹是让曲线好看点。
+    # 真要彻底省掉得让 WebUI 预览路径复用已经算过的那次前向，那是另一件事。
+    _PREVIEW_SNAPSHOT_INTERVAL = 120.0
     _PREVIEW_SNAPSHOT_MAX_W = 1280
 
     def get_preview_snapshot_paths(self):
