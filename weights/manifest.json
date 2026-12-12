@@ -1,6 +1,6 @@
 {
  "version": 2,
- "note": "本目录只放二进制权重（无代码，代码在 app/engine/）。布局是**平铺**的：所有 .onnx/.pth/.pt/.ubj 直接在 weights/ 根下，文件名 = 模型名 + 原文件名；唯一保留的子目录是 bert-base-uncased/（tokenizer 必须和权重同目录）。按功能包下载：--group core（必需）| --group sam（遮罩绘制可选）。有对应权重即解锁对应功能。",
+ "note": "本目录只放二进制权重（无代码，代码在 app/engine/）。布局是**平铺**的：所有 .onnx/.pth/.pt/.ubj 直接在 weights/ 根下，文件名 = 模型名 + 原文件名；保留的子目录是 bert-base-uncased/ 和 GAN/（tokenizer 必须和权重同目录）。按功能包下载：--group core（必需）| --group sam（遮罩绘制可选）。有对应权重即解锁对应功能。",
  "files": [
   {
    "path": "bisenet_model_final.pth",
@@ -321,6 +321,18 @@
    "size": 48,
    "sha256": "a025160ef0431f1a392f6f050c1310f4c5d9fb6f275932dbccba73c4d214bf10",
    "group": "sam"
+  },
+  {
+   "path": "GAN/GAN.pth",
+   "size": 38745575,
+   "sha256": "24b15f06c9fd7c371e064a3c0894dd7dac2532f9e08c8955c45725c4940c19c4",
+   "group": "core",
+   "kind": "torch-patch-discriminator",
+   "siblings": [
+    "GAN/GAN.pth.names.json",
+    "GAN/meta.json"
+   ],
+   "use": "固定判别器（权重永不更新，当感知度量用）。配套两个文件必须同目录：GAN.pth.names.json 是张量名表，meta.json 记录 patch_size=40 / dims=32 —— 缺 meta.json 重建不出模型（.pth 里只有权重形状，L=5 对应 patch 34~64 一大片，strides 不同前向尺寸就不对）。缺了只是「固定D 感知损失」和「固定D 对抗强度」两个参数无效，训练其它功能完全不受影响。"
   }
  ],
  "packages": {
