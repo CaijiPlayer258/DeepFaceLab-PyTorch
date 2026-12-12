@@ -229,20 +229,39 @@ def _stream_url(stream: dict) -> str:
     return ''
 
 
-def _stream_urls(stream: dict) -> list:
-    """一条流的候选地址：主地址 + B 站给的 backupUrl。
+# 每条流最多展开几个 backupUrl。
+#
+#   B 站在 dash 里给一条流配十几个 backupUrl，全是同一个文件的镜像（不同 CDN 节点）。
+#   全部展开的话，一个 4K 视频 3 种编码 × 18 个地址 = 54 个候选 —— 日志里
+#   「候选地址=54/9」就是这么来的。但真正能用的往往只有一两个，其余是
+#   mcdn 404 和 upos-sz-mirror* 的稳定超时，串行试它们纯属浪费时间。
+#
+#   取前 3 个：足够应付「主节点挂了换镜像」，又不至于让列表膨胀。
+#   故意不取 1 —— 实测出现过 baseUrl 404、第二个 backupUrl 才通的情况。
+_BACKUP_PER_STREAM = 3
+
+
+def _stream_urls(stream: dict, limit_backups: int = None) -> list:
+    """一条流的候选地址：主地址 + 前 N 个 backupUrl（默认 3）。
 
     mcdn / PCDN 节点经常 404（跨网、代理、节点下线），必须能换地址重试，
-    否则就会把「这个节点挂了」错报成「下载失败」。
+    否则就会把「这个节点挂了」错报成「下载失败」。但也不能把十几个镜像全排上，
+    见 _BACKUP_PER_STREAM 的说明。
     """
+    if limit_backups is None:
+        limit_backups = _BACKUP_PER_STREAM
     out = []
     for k in ('baseUrl', 'base_url', 'url'):
         if stream.get(k):
             out.append(stream[k])
+    _nb = 0
     for k in ('backupUrl', 'backup_url'):
         for u in (stream.get(k) or []):
             if u:
+                if _nb >= limit_backups:
+                    break
                 out.append(u)
+                _nb += 1
     seen = set()
     uniq = []
     for u in out:
@@ -268,12 +287,33 @@ def _stream_score(s: dict):
     return (int(s.get('id') or 0), pref, stable, int(s.get('bandwidth') or 0))
 
 
-def _rank_streams(streams, qn: int) -> list:
-    """返回按优先级排好序的候选流（同画质不同编码/节点都保留，失败可换）。"""
+def _rank_streams(streams, qn: int, only_top: bool = True) -> list:
+    """返回按优先级排好序的候选流。
+
+    ★ only_top=True（默认）只保留**最高画质那一档**。
+
+      原来 `id <= qn` 会把所有不高于目标画质的流全收进来 —— 一个 4K 视频的 dash
+      里通常有 120(4K) / 116(1080P60) / 80(1080P) / 64(720P) / 32(480P) / 16(360P)
+      六档，每档又有 avc/hev/av01 三种编码，合计 18 条流。每条流再展开 baseUrl +
+      3 个 backupUrl，就是日志里那个「候选地址=54/9」。
+
+      这 54 个里有 51 个是**低画质**的等价镜像，试它们只在两种情况下有意义：
+      高画质全挂了（那是真没辙，降级总比下不到强），或者用户本来就要低画质
+      （那 qn 本身就低，最高档就是他要的）。
+
+      所以只留最高档：18 条 → 3 条（三种编码），54 个地址 → 9 个。
+      试错量降 6 倍，而且**不会静默降级**——以前最高档的节点失败后会悄悄换成
+      720P 的流，下完才发现画质不对。
+
+    only_top=False 保留旧的「全档排序」行为，给以后需要降级兜底的地方用。
+    """
     cands = [s for s in (streams or []) if _stream_url(s)]
     if not cands:
         return []
     capped = [s for s in cands if int(s.get('id') or 0) <= qn] or cands
+    if only_top:
+        top = max(int(s.get('id') or 0) for s in capped)
+        capped = [s for s in capped if int(s.get('id') or 0) == top]
     return sorted(capped, key=_stream_score, reverse=True)
 
 
