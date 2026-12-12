@@ -695,4 +695,4 @@
     setTimeout(function () { if (window.markHotRows) window.markHotRows(); }, 0);
   }
   window.openCfg = openCfg;
-
+
