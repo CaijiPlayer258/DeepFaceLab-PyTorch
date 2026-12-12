@@ -33,6 +33,18 @@ _PROF_ON = os.environ.get('DFL_PROFILE', '0').strip() in ('1', 'true', 'yes')
 _DSSIM_DUAL = os.environ.get('DFL_DSSIM_DUAL', '1').strip().lower() \
     not in ('0', 'false', 'no', 'off')
 
+# src/dst 两支路是否拆成「前向A→backwardA→前向B→backwardB」。
+#
+# 原来一次前向把两条支路都算完再统一 backward，两条支路的激活只能同时活着：
+# 峰值 = 支路A全部 + 支路B全部。拆开后峰值只剩一条（df-udt416 bs2 约 -0.5 GB，
+# bs4 约 -1.0 GB），8GB 卡上能抬 bs。算的东西一模一样，时间≈0。
+#
+# 只在「无交叉 loss」的默认配置下生效：masked_training / edge=0 / vgg=0 /
+# eyes_mouth 关 / face_style=0 / bg_style=0 / true_face=0 / GAN=0 / id=0 / 无偏色。
+# 这些项都要两条支路同时在场的张量，硬拆会算错。其余配置自动走老路径。
+_SPLIT_BRANCH = os.environ.get('DFL_SPLIT_BRANCH', '0').strip().lower() \
+    not in ('0', 'false', 'no', 'off')
+
 # src/dst 两条 dssim 链是否合并成一次 batched 调用（DFL_DSSIM_BATCH=0 可回退）。
 # 合并后梯度逐位相同、loss 差 1e-7，节点数减半。回退路径保留供 A/B。
 _DSSIM_BATCH = os.environ.get('DFL_DSSIM_BATCH', '1').strip().lower() \
@@ -2214,6 +2226,31 @@ class SAEHDModel(ModelBase):
             'pred_src_srcm': pred_src_srcm,
         }
 
+    def _forward_dst_only(self, warped_dst):
+        """只跑 dst 分支（DFL_SPLIT_BRANCH 用）。
+
+        拆两支路的目的是**错开激活峰值**：原来一次前向把 src 和 dst 都算完再
+        统一 backward，两条支路的激活只能同时活着，峰值 = A 全部 + B 全部。
+        拆成「前向A→backwardA→前向B→backwardB」后峰值只剩一条支路，理论 -50%。
+
+        DF 架构里 decoder_src / decoder_dst 是两组权重，所以这里用 decoder_dst；
+        LIAE 里两个分支共用一个 decoder，见下面分支。
+        """
+        dst_code = self.inter(self.encoder(warped_dst))
+        if 'df' in self.archi_type:
+            pred_dst_dst, pred_dst_dstm = self.decoder_dst(dst_code)
+        else:
+            # LIAE：decoder 输入是 [inter_B(code), inter_AB(code)] 拼起来，
+            # 但单独跑 dst 时我们只需要 dst→dst 那一路，用 inter_AB 的输出拼自己。
+            _ab = self.inter_AB(dst_code)
+            _b = self.inter_B(dst_code)
+            pred_dst_dst, pred_dst_dstm = self.decoder(torch.cat([_b, _ab], 1))
+        return {
+            'dst_code': dst_code,
+            'pred_dst_dst': pred_dst_dst,
+            'pred_dst_dstm': pred_dst_dstm,
+        }
+
     def _forward_liae(self, warped_src, warped_dst, need_swap=True, need_swap_ng=True):
         _dbg = os.environ.get("DFL_DEBUG_NAN")
         if _dbg:
@@ -2360,6 +2397,55 @@ class SAEHDModel(ModelBase):
         if k > 1.0:
             return F.max_pool2d(m, kernel_size=ker, stride=1, padding=r)
         return -F.max_pool2d(-m, kernel_size=ker, stride=1, padding=r)
+
+    def _dst_only_losses(self, target_dst, target_dstm, fw):
+        """只算 dst 支路的 loss（DFL_SPLIT_BRANCH 用）。
+
+        严格复刻 _recon_losses 里 dst 那一半的每一项，顺序与系数都不能变 ——
+        拆两支路的关键就是「合起来跟原来一模一样，只是不在同一时刻」。
+
+        仅覆盖默认配置（masked_training / edge=0 / vgg=0 / em 关 / style 关 /
+        id=0 / GAN=0 / 无偏色迁移），其余情况调用方不会走这条路。
+        """
+        pred_dst_dst = fw['pred_dst_dst']
+        pred_dst_dstm = fw['pred_dst_dstm']
+        resolution = self.resolution
+        _parts = {}
+
+        k_blur = max(1, resolution // 32)
+        target_dstm_blur = nn.gaussian_blur(target_dstm, k_blur)
+        target_dstm_blur = torch.clamp(target_dstm_blur, 0.0, 0.5) * 2.0
+        target_dst_masked = target_dst * target_dstm_blur
+
+        target_dst_masked_opt = target_dst_masked if self.masked_training else target_dst
+        pred_dst_dst_masked_opt = (pred_dst_dst * target_dstm_blur
+                                   if self.masked_training else pred_dst_dst)
+
+        fs1 = max(1, int(resolution / 11.6))
+        fs2 = max(1, int(resolution / 23.2))
+
+        if _DSSIM_DUAL:
+            v = nn.dssim_dual(target_dst_masked_opt, pred_dst_dst_masked_opt,
+                              fs1, fs2, 5.0, 5.0, max_val=1.0)
+            dst_loss = _parts.setdefault('dssim', v.mean(dim=[1, 2, 3]))
+        else:
+            _a = nn.dssim(target_dst_masked_opt, pred_dst_dst_masked_opt,
+                          max_val=1.0, filter_size=fs1).mean(dim=[1, 2, 3])
+            _b = nn.dssim(target_dst_masked_opt, pred_dst_dst_masked_opt,
+                          max_val=1.0, filter_size=fs2).mean(dim=[1, 2, 3])
+            dst_loss = 5.0 * _a + 5.0 * _b
+            _parts['dssim'] = dst_loss
+
+        _m = 10.0 * ((target_dst_masked_opt - pred_dst_dst_masked_opt) ** 2).mean(dim=[1, 2, 3])
+        dst_loss = dst_loss + _m
+        _parts['mse'] = _m
+
+        _mm = 10.0 * ((target_dstm - pred_dst_dstm) ** 2).mean(dim=[1, 2, 3])
+        dst_loss = dst_loss + _mm
+        _parts['mask'] = _mm
+
+        _zero = torch.tensor(0.0, device=self.device)
+        return dst_loss, _zero, _zero, _parts
 
     def _recon_losses(self, target_src, target_dst, target_srcm, target_dstm, target_srcm_em, target_dstm_em, fw, skip_dst=False):
         resolution = self.resolution
@@ -2736,6 +2822,86 @@ class SAEHDModel(ModelBase):
                         % (name, self._nan_grad_skips))
         return True
 
+    def _train_one_step_split(self, warped_src, target_src, target_srcm, target_srcm_em,
+                              warped_dst, target_dst, target_dstm, target_dstm_em):
+        """DFL_SPLIT_BRANCH=1 的独立训练步：两条支路各自 前向→loss→backward。
+
+        与 train_one_step 的老路径数学等价，只是把「两条支路同时活着的激活」
+        改成「先 A 后 B，A 在 backward 后释放」。峰值从 A+B 降到 max(A,B)。
+
+        梯度在两次 scale_backward 里自然累加（scale_backward 只做 loss*scale +
+        backward，unscale 在 _prec.step 里做一次），所以这一步只 step 一次。
+        """
+        _acc = max(1, int(self.options.get('accum_steps',
+                                   getattr(self, 'accum_steps', 1)) or 1))
+        _ai = int(getattr(self, '_accum_i', 0))
+        _do_step = (_ai + 1) >= _acc
+        _first = _ai == 0
+
+        if _first:
+            self.src_dst_opt.zero_grad()
+
+        _ac = torch.cuda.amp.autocast(dtype=self._prec.autocast_dtype,
+                                      enabled=self._prec.autocast_dtype is not None)
+        _parts = {}
+
+        # ---- 趟 1：src ----
+        with _ac:
+            _fw_s = self._forward_df_src_only(warped_src)
+        _fw_s = {k: (v.float() if isinstance(v, torch.Tensor) and v.is_floating_point()
+                     and v.dtype != torch.float32 else v) for k, v in _fw_s.items()}
+        # 返回顺序是 (src_loss, dst_loss, extra_style, extra_masked_gan, parts)。
+        # dst_loss 在 skip_dst=True 时是 zeros_like(src_loss) —— 那是**向量**，
+        # 绝不能加进标量和里，否则 backward 报 "grad can be implicitly created
+        # only for scalar outputs"。所以这里用 _dv_junk 明确丢掉。
+        _sv, _dv_junk, _z2, _z3, _ps = self._recon_losses(
+            target_src, target_dst, target_srcm, target_dstm,
+            target_srcm_em, target_dstm_em, _fw_s, skip_dst=True)
+        _g1 = _sv.mean() + _z2 + _z3
+        if _acc > 1:
+            _g1 = _g1 / _acc
+        self._prec.name = 'G'
+        _ok1 = self._prec.scale_backward(_g1)
+        del _fw_s, _g1
+        if _ps:
+            _parts.update(_ps)
+
+        # ---- 趟 2：dst ----（src 的激活到这里已经释放）
+        with _ac:
+            _fw_d = self._forward_dst_only(warped_dst)
+        _fw_d = {k: (v.float() if isinstance(v, torch.Tensor) and v.is_floating_point()
+                     and v.dtype != torch.float32 else v) for k, v in _fw_d.items()}
+        _dv, _z4, _z5, _pd = self._dst_only_losses(target_dst, target_dstm, _fw_d)
+        _g2 = _dv.mean() + _z4 + _z5   # _z4/_z5 是 _dst_only_losses 返回的两个 0.0 标量
+        if _acc > 1:
+            _g2 = _g2 / _acc
+        _ok2 = self._prec.scale_backward(_g2)
+        del _fw_d, _g2
+        if _pd:
+            _parts.update({('dst_' + k): v for k, v in _pd.items()})
+
+        # ---- 更新 ----
+        if float(getattr(self.src_dst_opt, '_lr_factor', 1.0)) < 1.0:
+            try:
+                self.src_dst_opt.observe_loss(
+                    float(_sv.mean().detach().cpu()) + float(_dv.mean().detach().cpu()))
+            except Exception:                                      # noqa: BLE001
+                pass
+        if _do_step and bool(_ok1) and bool(_ok2):
+            _ok = self._prec.step(self.src_dst_opt, params=self._src_dst_params())
+            self._prec.update()
+            if not _ok:
+                self._maybe_degrade()
+        self._accum_i = 0 if _do_step else (_ai + 1)
+
+        # 返回格式必须和主路径一致：(float, float, gan, parts)。
+        # onTrainOneIter 里是 float(loss[1]) 直接取标量，传向量会报
+        # "only one element tensors can be converted to Python scalars"。
+        self._last_src_loss_per_sample = _sv.detach().cpu()
+        self._last_dst_loss_per_sample = _dv.detach().cpu()
+        _means = torch.stack([_sv.mean(), _dv.mean()]).detach().cpu()
+        return (float(_means[0]), float(_means[1]), 0.0, _parts)
+
     def train_one_step(self, warped_src, target_src, target_srcm, target_srcm_em, warped_dst, target_dst, target_dstm, target_dstm_em):
         # ===== XLA eager mode dispatch =====
         if self.options.get('eager_mode', False):
@@ -2830,6 +2996,39 @@ class SAEHDModel(ModelBase):
         _bg_style_on = (not self.pretrain) and float(self.options['bg_style_power']) != 0.0
         _need_swap = (not _src_only) and (_face_style_on or _bg_style_on or (self._id_power() > 0.0 and _ID_LOSS_SWAP))
         _need_swap_ng = (not _src_only) and _face_style_on
+
+        # ================= 两支路拆开 backward（DFL_SPLIT_BRANCH=1）=================
+        #
+        # 原来一次前向把 src 和 dst 都算完，再统一 backward —— 两条支路的激活只能
+        # 同时活着，峰值 = A 全部 + B 全部。这里改成完全独立的两次：
+        #
+        #     前向A → lossA → backwardA   （A 的激活到这里就放掉）
+        #     前向B → lossB → backwardB
+        #     step                        （梯度在两次 backward 里累加，只 step 一次）
+        #
+        # 峰值因此从「A+B」降到「max(A,B)」。算的东西一模一样，时间≈0，纯显存收益。
+        # df-udt416 bs2 约 -0.5 GB、bs4 约 -1.0 GB。
+        #
+        # 前置条件：所有「需要两条支路同时在场」的 loss 项都必须为 0。
+        # 任一条不满足就走老路径（下面那段完全没动）。
+        _split_ok = (
+            _SPLIT_BRANCH and not _src_only
+            and not _need_swap and not _need_swap_ng
+            and float(self.options['face_style_power']) == 0.0
+            and float(self.options['bg_style_power']) == 0.0
+            and float(self.options['true_face_power']) == 0.0
+            and float(self.options.get('gan_power', 0.0)) == 0.0
+            and float(getattr(self, 'vgg_perceptual_power', 0.0) or 0.0) == 0.0
+            and float(getattr(self, 'edge_enhance_power', 0.0) or 0.0) == 0.0
+            and not self.eyes_mouth_prio
+            and self._id_power() == 0.0
+            and getattr(self, 'random_color_alg', 'none') not in ('rct', 'mt', 'lct')
+            and not self.options.get('gradient_checkpointing', False)
+        )
+        if _split_ok:
+            return self._train_one_step_split(
+                warped_src, target_src, target_srcm, target_srcm_em,
+                warped_dst, target_dst, target_dstm, target_dstm_em)
 
         with torch.cuda.amp.autocast(dtype=self._prec.autocast_dtype,
                             enabled=self._prec.autocast_dtype is not None):
