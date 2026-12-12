@@ -352,6 +352,31 @@
 
   /* ---------- 下载：真队列，进度来自 /api/bili/batch/status ---------- */
   function biliConcurrency() { return DL_THREADS; }
+  /* 把真实的 ffmpeg 路径填进设置页那个框。
+     那个框以前是硬编码的 `_internal\ffmpeg.exe`，而且前后端都不读它 ——
+     用户以为要手动放一个 exe 在那儿，实际路径由 imageio-ffmpeg 提供，改了也没用。
+     现在显示真实路径并置灰，想换只能设环境变量 DFL_FFMPEG。 */
+  function biliLoadFfmpeg() {
+    var el = $("biliFfmpeg");
+    if (!el) return;
+    fetch("/api/bili/ffmpeg").then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.ok) {
+          el.value = d.path;
+          el.placeholder = "";
+          el.title = "实际使用的 ffmpeg（来源：" + (d.source || "?") + "）。想换请设环境变量 DFL_FFMPEG";
+        } else {
+          el.value = "";
+          el.placeholder = "未找到 ffmpeg";
+          el.title = (d && d.error) || "未找到 ffmpeg";
+        }
+      })
+      .catch(function () {
+        el.placeholder = "检测失败";
+      });
+  }
+  window.biliLoadFfmpeg = biliLoadFfmpeg;
+
   function biliSetThreads(n) { DL_THREADS = n; }
   window.biliSetThreads = biliSetThreads;
   function biliSetQuality(q) { BILI_QUALITY = q || "best"; }
@@ -642,4 +667,10 @@
         try { localStorage.setItem(KEY, (d && (d.remote || d.tag)) || "1"); } catch (e) {}
       }).catch(function () {});
     });
+
+    /* 设置页那个 FFmpeg 输入框要显示真实路径。
+       以前它是 index.html 里写死的 `_internal\ffmpeg.exe`，而前后端都不读它 ——
+       用户点「选择文件」换个 exe 也没用，下载时后端照旧 resolve_ffmpeg()。
+       现在改成只读展示，内容由 /api/bili/ffmpeg 提供。 */
+    try { biliLoadFfmpeg(); } catch (e) {}
   })();

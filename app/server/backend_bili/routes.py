@@ -132,6 +132,27 @@ def bili_poll(payload: dict = None):
 # ============================================================
 # B 站下载：真下 DASH 音视频，写 workspace/raw/
 # ============================================================
+@router.get("/api/bili/ffmpeg")
+def bili_ffmpeg():
+    """返回实际会用的 ffmpeg 路径，给设置页那个输入框显示用。
+
+    ★ 那个输入框以前是硬编码的 `_internal\\ffmpeg.exe`，而且**前后端都没人读它** ——
+      后端在下载时自己调 resolve_ffmpeg()，前端也不提交这个值。结果是用户看到
+      「FFmpeg: _internal\\ffmpeg.exe」，以为要手动放一个 exe 在那里，实际那个
+      路径根本不存在也不影响下载（真实路径是 imageio-ffmpeg 自带的分发包）。
+      这个接口把真实路径吐出来，前端填进去并置灰，避免继续误导。
+    """
+    from .video import resolve_ffmpeg
+    from .http import BiliError
+    try:
+        path = resolve_ffmpeg()
+        return {"ok": True, "path": path,
+                "source": ("imageio-ffmpeg" if 'imageio_ffmpeg' in path else
+                           ("DFL_FFMPEG" if __import__('os').environ.get('DFL_FFMPEG') else "PATH"))}
+    except BiliError as e:
+        return {"ok": False, "path": "", "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "path": "", "error": str(e)[:200]}
 @router.post("/api/bili/download")
 def bili_download(body: dict):
     """下载一条视频。

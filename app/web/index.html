@@ -316,8 +316,11 @@
 
           <div class="inp mono pathinp" style="margin-bottom:10px">
             <span class="lb">FFmpeg</span>
-            <input class="pathval" value="_internal&#92;ffmpeg.exe" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off">
-            <span class="pill iconpill" title="选择文件"><svg class="ic"><use href="#i-folder"/></svg></span>
+            <!-- 这个框只读，显示的是后端实际会用的 ffmpeg（由 /api/bili/ffmpeg 填）。
+                 以前 value 写死成 _internal\ffmpeg.exe 且前后端都不读它，
+                 右边的「选择文件」按钮也没有任何事件绑定 —— 两个都是纯误导，
+                 用户以为要手动放个 exe 进去。想换 ffmpeg 请设环境变量 DFL_FFMPEG。 -->
+            <input class="pathval" id="biliFfmpeg" value="" placeholder="正在检测…" readonly spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" title="实际使用的 ffmpeg（自动检测，不可编辑）。想换的话设环境变量 DFL_FFMPEG">
           </div>
 
           <div class="cfgrow">
