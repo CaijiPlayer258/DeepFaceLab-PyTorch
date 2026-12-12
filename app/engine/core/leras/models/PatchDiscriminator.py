@@ -184,6 +184,43 @@ class UNetPatchDiscriminator(nn.ModelBase):
         self.center_conv =  nn.Conv2D( level_chs[len(layers)-1], level_chs[len(layers)-1], kernel_size=1, padding='VALID', use_wscale=True, dtype=conv_dtype)
 
 
+    def features(self, x, levels='auto'):
+        """返回判别器中间层的特征图，供「固定判别器特征匹配」用。
+
+        用途：把一份权重**永不更新**的判别器当感知损失（LPIPS 那套做法）。
+        和直接用 logit 的区别很关键 ——
+          logit 是标量，D 冻结后最优 G 会退化成常数函数（mode collapse 的极端形式）；
+          特征图逐位置保留了空间结构，target 不同最优解就不同，不会坍缩。
+
+        为什么不能只用 center_conv：它是瓶颈，输入 416、strides=[2,2,1,2,2]，
+        特征图只有 13x13，空间信息几乎没了，拿它做 L2 等于只比「整体风格」。
+        所以取 upconvs 上采样过程中的中间层，分辨率和通道都更合理。
+
+        levels: 'auto' 取三层（center_conv 后 + upconvs 第 2、4 个拼接后）
+                也可以传 list[int] 指定 upconv 的索引。
+        返回 list[Tensor]，从低分辨率到高分辨率。
+        """
+        if self.use_fp16:
+            x = x.to(torch.float16)
+        x = F.leaky_relu(self.in_conv(x), 0.2)
+        encs = []
+        for conv in self.convs:
+            encs.insert(0, x)
+            x = F.leaky_relu(conv(x), 0.2)
+        _, x = self.center_out(x), F.leaky_relu(self.center_conv(x), 0.2)
+        feats = [x]
+        n_up = len(self.upconvs)
+        if levels == 'auto':
+            want = {n_up // 2, n_up - 1}          # 中间和最后一级
+        else:
+            want = set(int(v) for v in levels)
+        for i, (upconv, enc) in enumerate(zip(self.upconvs, encs)):
+            x = F.leaky_relu(upconv(x), 0.2)
+            x = torch.cat([enc, x], dim=1)
+            if i in want:
+                feats.append(x)
+        return feats
+
     def forward(self, x):
         if self.use_fp16:
             x = x.to(torch.float16)

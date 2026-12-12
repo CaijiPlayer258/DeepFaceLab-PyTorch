@@ -30,6 +30,9 @@ _PROF_ON = os.environ.get('DFL_PROFILE', '0').strip() in ('1', 'true', 'yes')
 
 # 双尺度 DSSIM 合并开关：默认开，DFL_DSSIM_DUAL=0 回退成两次独立 dssim。
 # 背景见 ops.dssim_dual() 的说明 —— sigma 固定 1.5 时 fs=35 和 fs=17 算的是同一个量。
+# 固定判别器模块（懒加载，只在 fixed_d_*_power != 0 时真正用到）
+import core.fixed_discriminator as nn_fd
+
 _DSSIM_DUAL = os.environ.get('DFL_DSSIM_DUAL', '1').strip().lower() \
     not in ('0', 'false', 'no', 'off')
 
@@ -2403,6 +2406,30 @@ class SAEHDModel(ModelBase):
             return F.max_pool2d(m, kernel_size=ker, stride=1, padding=r)
         return -F.max_pool2d(-m, kernel_size=ker, stride=1, padding=r)
 
+    def _get_fixed_D(self):
+        """懒加载 weights/GAN 里的固定判别器。拿不到就返回 None（静默跳过）。
+
+        只加载一次。D 是 eval + 全参数 requires_grad=False，绝不进优化器。
+        """
+        if getattr(self, '_fixed_D_tried', False):
+            return getattr(self, '_fixed_D', None)
+        self._fixed_D_tried = True
+        self._fixed_D = None
+        try:
+            from core import fixed_discriminator as _fd
+            dev = 'cuda' if torch.cuda.is_available() else 'cpu'
+            D, meta = _fd.load_fixed_discriminator(device=dev)
+            if D is not None:
+                self._fixed_D = D
+                io.log_info('[固定D] 已加载 weights/GAN：patch=%s dims=%s 参数量=%.2fM'
+                            % (meta.get('patch_size'), meta.get('dims'),
+                               sum(p.numel() for p in D.get_weights()) / 1e6))
+            else:
+                io.log_info('[固定D] weights/GAN 里没有可用的 GAN.pth 或 meta.json，跳过')
+        except Exception as e:                             # noqa: BLE001
+            io.log_info('[固定D] 加载失败，跳过：%s' % str(e)[:80])
+        return self._fixed_D
+
     def _dst_only_losses(self, target_dst, target_dstm, fw):
         """只算 dst 支路的 loss（DFL_SPLIT_BRANCH 用）。
 
@@ -2701,6 +2728,32 @@ class SAEHDModel(ModelBase):
                     # DFL_ID_LOSS_MODE=recon 时**只**约束重建，不碰这里。
                     _l_id = _l_id + self._id_loss(_sw, target_src, mask=_id_mask)
             src_loss = src_loss + _p('id', self._id_power() * _l_id)
+
+        # ---- 固定判别器（权重永不更新，当作感知度量）----
+        #
+        # 权重约定在 <项目根>/weights/GAN/（GAN.pth + meta.json），见 core/fixed_discriminator.py。
+        #
+        # 两条路分开控制，默认都是 0（完全不影响现有行为）：
+        #   fixed_d_feature_power  LPIPS 式特征匹配 —— 安全，推荐
+        #   fixed_d_logit_power    直接对抗固定 D —— **会坍缩**：D 是常数时
+        #      「不管输入都输出 D 最认可的那张图」就是最优解。只在很小权重下
+        #      当纹理增强用，别当主目标。
+        _fd_feat_p = float(self.options.get('fixed_d_feature_power', 0.0) or 0.0)
+        _fd_logit_p = float(self.options.get('fixed_d_logit_power', 0.0) or 0.0)
+        if (_fd_feat_p != 0.0 or _fd_logit_p != 0.0) and not skip_dst:
+            _fd = self._get_fixed_D()
+            if _fd is not None:
+                try:
+                    if _fd_feat_p != 0.0:
+                        _fl = nn_fd.feature_loss(_fd, pred_src_src, target_src)
+                        src_loss = src_loss + _p('fixed_d_feat', _fd_feat_p * _fl)
+                        _dl = nn_fd.feature_loss(_fd, pred_dst_dst, target_dst)
+                        dst_loss = dst_loss + _fd_feat_p * _dl
+                    if _fd_logit_p != 0.0:
+                        _gl = nn_fd.logit_bce(_fd, pred_src_src)
+                        src_loss = src_loss + _p('fixed_d_logit', _fd_logit_p * _gl)
+                except Exception:                          # noqa: BLE001
+                    pass
 
         _parts['style'] = extra_style_loss
         _parts['masked_gan'] = extra_masked_gan_loss
@@ -3733,7 +3786,7 @@ class SAEHDModel(ModelBase):
         # 42 次、每次 5.43 ms，合计占 38.19% 的 step 时间。也就是每次同步
         # 要把 GPU 队列整个抽干再补回来。5 次 → 1 次是直接的收益。
         _KEYS = ('dssim', 'mse', 'em', 'mask', 'edge', 'vgg', 'id', 'style',
-                 'masked_gan', 'd_gan', 'g_gan')
+                 'masked_gan', 'd_gan', 'g_gan', 'fixed_d_feat', 'fixed_d_logit')
         _scal = {}
         _tens = []
         _tkeys = []

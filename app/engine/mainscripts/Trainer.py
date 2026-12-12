@@ -1,4 +1,4 @@
-import os
+﻿import os
 import sys
 import traceback
 import queue
@@ -411,7 +411,7 @@ def trainerThread (s2c, c2s, e,
                               'random_src_flip', 'random_dst_flip',
                               'eyes_mouth_prio', 'uniform_yaw', 'blur_out_mask', 'use_fast_generator',
                               'gradient_checkpointing', 'pretrain', 'true_face_power', 'face_style_power',
-                              'bg_style_power', 'vgg_perceptual_power', 'masked_training', 'write_preview_history', 'target_iter'):
+                              'bg_style_power', 'vgg_perceptual_power', 'fixed_d_feature_power', 'fixed_d_logit_power', 'masked_training', 'write_preview_history', 'target_iter'):
                         if k in model.options:
                             mo[k] = model.options[k]
                     mo['model_name'] = model.get_model_name()
