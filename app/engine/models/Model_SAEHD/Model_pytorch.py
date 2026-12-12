@@ -33,6 +33,11 @@ _PROF_ON = os.environ.get('DFL_PROFILE', '0').strip() in ('1', 'true', 'yes')
 _DSSIM_DUAL = os.environ.get('DFL_DSSIM_DUAL', '1').strip().lower() \
     not in ('0', 'false', 'no', 'off')
 
+# src/dst 两条 dssim 链是否合并成一次 batched 调用（DFL_DSSIM_BATCH=0 可回退）。
+# 合并后梯度逐位相同、loss 差 1e-7，节点数减半。回退路径保留供 A/B。
+_DSSIM_BATCH = os.environ.get('DFL_DSSIM_BATCH', '1').strip().lower() \
+    not in ('0', 'false', 'no', 'off')
+
 # torch.profiler 开关：DFL_TORCH_PROF=<起始步>:<步数>，例如 60:4。
 # 采完把最耗时的 kernel 打进日志 —— 定位「哪个算子吃了时间」，比 [PROF] 细两个量级。
 _TPROF_SPEC = os.environ.get('DFL_TORCH_PROF', '').strip()
@@ -2463,17 +2468,29 @@ class SAEHDModel(ModelBase):
                 src_loss = _p('dssim', dssim_dual_loss(
                     target_src_masked_opt, pred_src_src_masked_opt, fs1, fs2, 5, 5))
                 dst_loss = torch.zeros_like(src_loss)
+            elif not _DSSIM_BATCH:
+                # 回退路径（DFL_DSSIM_BATCH=0），两条链分开算，供 A/B 用。
+                src_loss = _p('dssim', dssim_dual_loss(
+                    target_src_masked_opt, pred_src_src_masked_opt, fs1, fs2, 5, 5))
+                dst_loss = dssim_dual_loss(
+                    target_dst_masked_opt, pred_dst_dst_masked_opt, fs1, fs2, 5, 5)
             else:
-                # ★ src/dst 两条链合并成一次 batched 调用。
+                # src/dst 两条链合并成一次 batched 调用。
                 #
                 #   SSIM 的每个算子都是**逐样本独立**的（归约只有 dim=[1,2,3]，
                 #   不跨样本），所以把两组 (a,b) 在 batch 维拼起来算一次，
-                #   结果与分开算等价，但节点数直接减半：
+                #   结果与分开算等价，节点数减半：
                 #     单链 ≈ 34 fwd + 30 bwd kernel，两条 128 → 合并后 ≈ 66；
-                #     atom 节点数 164 → 84（-49%）。
-                #
+                #     节点数 164 → 84（-49%）。
                 #   而且这两条链的中间张量本来就同时活在反传图里
                 #   （backward 统一在最后），分开算既没省显存也没省别的。
+                #
+                # ★ 实测：**没有提速**（res256/bs4，12 步中位）
+                #     separate 133 ms  前向+损失 50 ms
+                #     batched  133 ms  前向+损失 50 ms
+                #   说明这套配置是 GPU 算力受限，不是下发/分配受限 ——
+                #   少发一半 kernel 并不会少算一个 FLOP。
+                #   保留这段是因为它梯度逐位相同、代码更简洁，别指望提速。
                 _N = pred_src_src_masked_opt.shape[0]
                 _a2 = torch.cat([target_src_masked_opt, target_dst_masked_opt], 0)
                 _b2 = torch.cat([pred_src_src_masked_opt, pred_dst_dst_masked_opt], 0)
@@ -2488,8 +2505,10 @@ class SAEHDModel(ModelBase):
                 target_dst_masked_opt, pred_dst_dst_masked_opt, fs2, 5
             )) if not skip_dst else torch.zeros_like(src_loss)
 
-        if skip_dst:
+        if skip_dst or not _DSSIM_BATCH:
             src_loss = src_loss + _p('mse', mse(target_src_masked_opt, pred_src_src_masked_opt, 10))
+            if not skip_dst:
+                dst_loss = dst_loss + mse(target_dst_masked_opt, pred_dst_dst_masked_opt, 10)
         else:
             # 复用上面那对 cat：mse 也从 2 次降成 1 次
             _m2 = ((_b2 - _a2) ** 2).mean(dim=[1, 2, 3]) * 10.0
