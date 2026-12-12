@@ -449,9 +449,24 @@
     if (!knownTotal) dsRefreshCount(dirArg);      /* 数还没到手：先要，别拿别的目录凑 */
     if (knownTotal > 0) dsRunPaint({ pct: 2, done: 0, total: knownTotal, speed: null, elapsed: 0,
                                     msg: "已读取 " + knownTotal + " 张" });
-    if (mode === "faceid" || mode === "blur" || mode === "repeated") { DS_MODE = mode; dsPollStart(); }
-    dsTickStart(mode === "faceid" ? "正在提取人脸特征并聚类…（这一步要跑引擎进程，通常 5~10 秒）"
-               : (mode === "errface" ? "正在读取 68 点并分类…" : "正在统计数据集…"), knownTotal);
+    /* ★ 只允许**一个**绘制来源，否则两块 UI 会互相覆盖 —— 界面就一闪一闪的。
+     *
+     *   以前这两种模式同时起了两个定时器：
+     *     dsPollStart()  → 每 400ms 读后端真实进度，画「正在计算哈希 29896/29896」
+     *     dsTickStart()  → 每 220ms 画本地计时，画「正在统计数据集 0/29896」
+     *   两者都在调 dsRunPaint()，数字就在 29896 和 0 之间来回跳，进度条也跟着抖。
+     *
+     *   有真进度的模式（faceid / blur / repeated）只走轮询，它自己也算了 elapsed；
+     *   没有进度的模式（errface / 纯扫描）才用本地计时器，那种情况下它画的
+     *   「已用时间」是唯一能动的信息，有意义。
+     */
+    var _hasRealProgress = (mode === "faceid" || mode === "blur" || mode === "repeated");
+    if (_hasRealProgress) {
+      DS_MODE = mode;
+      dsPollStart();
+    } else {
+      dsTickStart(mode === "errface" ? "正在读取 68 点并分类…" : "正在统计数据集…", knownTotal);
+    }
     fetch("/api/dataset/scan", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(dsScanBody(mode, dirArg))
