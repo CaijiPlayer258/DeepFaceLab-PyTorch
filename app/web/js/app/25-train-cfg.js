@@ -80,6 +80,9 @@
          存进 dat 还是老格式的 50 —— 老模型回填时除以 50 显示成 1.0，不会看起来"没动"。 */
       { k: "vgg_perceptual_power", l: "感知损失", t: "num", v: "0.0", mul: 50, max: 2,
         d: "Perceptual Loss（Johnson 2016）。VGG16 特征 L1，按「相对重建损失的倍数」填：1.0 ≈ 等权" },
+      { k: "fixed_d_feature_power", l: "固定D 感知损失", t: "num", v: "0.0", max: 10,
+        d: "同上，但用 weights/GAN 里那份权重不更新的判别器当特征提取器（LPIPS 式）。" +
+          "和 VGG 那条二选一或叠加都行；不吃显存，判别器只在 loss 里跑一次" },
       { k: "id_loss_power", l: "身份损失", t: "num", v: "0.0", max: 1,
         d: "Identity Loss（ArcFace）。同样按倍数；0.15 安全，超过 0.3 前 2000 迭代会塌（实测）" }
     ]},
@@ -89,8 +92,6 @@
         d: "判别器的感受野。改这个会重建判别器——之前的 GAN 进度全部作废，建议新建模型时就定好" },
       { k: "gan_dims", l: "GAN 维度", t: "num", v: "16",
         d: "判别器通道数。同样会重建判别器，改完等于从头训 GAN" },
-      { k: "fixed_d_feature_power", l: "固定D 特征强度", t: "num", v: "0.0",
-        d: "LPIPS 式感知损失，用 weights/GAN 里权重不更新的判别器。0 = 关闭，建议 0.5 起" },
       { k: "fixed_d_logit_power", l: "固定D 对抗强度", t: "num", v: "0.0",
         d: "对抗冻结的判别器。★会坍缩，只在 0.0005~0.002 下当纹理增强" }
     ]},
