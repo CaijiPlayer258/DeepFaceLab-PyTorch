@@ -147,10 +147,19 @@ def _log(line: str):
             CONVERT_JOB["log"] = CONVERT_JOB["log"][-200:]
 
 
-def _resolve_stem(md: Path, name: str) -> str:
-    """模型卡片上写的是显示名（DF-UDT416），文件却是 DF-UDT416_SAEHD_*.npy。
+def _resolve_stem(md: Path, name: str):
+    """模型卡片上写的是显示名（DF-UDT416），文件却是 DF-UDT416_SAEHD_encoder.npy。
 
-    这里把两种写法都认下来：精确的 stem 直接用；否则按 <name>_* 去 glob 一次。
+    两种写法都认：精确的 stem 直接用；否则按 <name>_* 去 glob 一次。
+
+    ★ 找不到时返回 None，**不再把传进来的 name 原样返回**。
+
+    以前返回 name 会让 start() 拼出 `<name>_weights.npy` 这种根本不存在的文件名，
+    然后当成「文件丢失」报出去。而 TF 版（iperov 4.0）的真实命名是
+    `<模型名>_<archi>_encoder.npy` —— ModelBase.get_strpath_storage_for_file 里是
+    `get_model_name() + '_' + filename`，filename 只可能是 encoder.npy /
+    inter.npy / decoder_src.npy / GAN.npy 这些，全仓库搜 'weights.npy' 零命中。
+    所以那个名字是我们自己拼的，不是任何版本真实存在的文件，报「文件丢失」是误导。
     """
     name = str(name).strip()
     for suf in ("_weights.npy", "_encoder.npy"):
@@ -160,36 +169,52 @@ def _resolve_stem(md: Path, name: str) -> str:
         hits = sorted(md.glob(name + "_*" + suf))
         if hits:
             return hits[0].name[: -len(suf)]
-    return name
+    return None
 
 
-def _npy_missing_msg(md: Path, stem: str) -> str:
-    """源 npy 不在时给一条能直接行动的消息。
+def _npy_missing_msg(md: Path, name: str) -> str:
+    """找不到名为 name 的 TF 模型时给一条能直接行动的消息。
 
-    要说清三件事：找的是哪个文件、目录里实际有什么、该怎么办。
-    以前只回一个路径，用户看到 404 会以为是转换脚本丢了。
+    语义是「没有这个模型」，不是「文件丢了」。TF 版的权重文件名是
+    `<模型名>_<archi>_encoder.npy`（4.0 用分模块），以前我们拼一个
+    `<name>_weights.npy` 当成缺失文件报出来 —— 那个名字任何版本都不存在，
+    用户看到只会更困惑：「这文件本来就没有啊」。
+
+    所以改成列现有的模型名，让用户直接对照该点哪个。
     """
-    want = [md / (stem + '_weights.npy'), md / (stem + '_encoder.npy')]
+    if not md.is_dir():
+        return '模型目录不存在：%s' % md
     try:
         cands = sorted(p.name for p in md.iterdir() if p.suffix.lower() == '.npy')
-    except Exception:
-        cands = []
-    msg = '权重文件不在：%s（也没有 %s）' % (want[0], want[1].name)
-    if not md.is_dir():
-        return msg + ' —— 目录本身不存在：%s' % md
+    except Exception as e:
+        return '模型目录读不了：%s（%s）' % (md, e)
     if not cands:
-        return msg + ' —— 该目录下没有任何 .npy 文件，请把 4.0 的权重（*_weights.npy 或 *_encoder.npy）放进 %s' % md
-    show = cands[:8]
-    more = '' if len(cands) <= 8 else ' …共 %d 个' % len(cands)
-    return msg + ' —— 该目录下现有的 .npy：%s%s' % (', '.join(show), more)
+        return '目录里没有任何 .npy：%s' % md
+    stems = []
+    for n in cands:
+        for suf in ('_encoder.npy', '_weights.npy'):
+            if n.endswith(suf):
+                stems.append(n[: -len(suf)])
+                break
+    stems = sorted(set(stems))
+    if not stems:
+        return '目录里有 .npy 但都不像 TF 模型权重（要 *_encoder.npy 或 *_weights.npy）：%s' % md
+    body = '目录里找不到模型「%s」。可转换的：%s' % (name, ', '.join(stems[:10]))
+    if len(stems) > 10:
+        body += ' …共 %d 个' % len(stems)
+    return body + '（目录：%s）' % md
 
 
 def start(name: str) -> dict:
     md = model_dir()
+    if not str(name or "").strip():
+        raise ValueError("缺少模型名")
     stem = _resolve_stem(md, name)
     _log("resolve %s -> %s" % (name, stem))
-    if not stem:
-        raise ValueError("缺少模型名")
+    if stem is None:
+        # 「找不到这个模型」用 FileNotFoundError（上层映射成 404），但消息说的是
+        # 目录里现有哪个能点，而不是拼一个不存在的 <name>_weights.npy 当丢失文件。
+        raise FileNotFoundError(_npy_missing_msg(md, str(name).strip()))
     npy = md / (stem + "_weights.npy")
     _mods_npy = md / (stem + "_encoder.npy")
     if not npy.exists() and not _mods_npy.exists():
