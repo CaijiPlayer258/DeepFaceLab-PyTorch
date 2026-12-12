@@ -2709,8 +2709,27 @@ class SAEHDModel(ModelBase):
             )
 
         # masked training extras with gan
+        #
+        # 抄自 iperov 的 Model.py:542-545，注释原文是
+        #   「Minimal src-src-bg rec with total_variation_mse to suppress random bright dots from gan」
+        # —— 他很清楚 GAN 会往**遮罩外**乱加东西，所以配了 0.02·MSE(遮罩外) 把它摁住，
+        #   再加 1e-6·TV 摁随机亮点。
+        #
+        # ★ 触发条件原来只有 `self.gan_power != 0.0`，这在「只开默认 GAN」时是对的，
+        #   但加了固定D 之后漏了一种情况：用户把 gan_power 设 0、只开 fixed_d_logit，
+        #   对抗项生效而这条正则不生效 —— 等于只放不摁。
+        #
+        #   为什么这条对固定D 尤其重要：实测固定D 对**遮罩外纯黑区**的 logit 约 0.0025，
+        #   σ(0.0025)=0.5，梯度 σ−1 = −0.499（接近满额）；而它对整张有脸的图饱和到 |z|≈218、
+        #   梯度约 1e-10。所以固定D 的对抗力**几乎全落在遮罩外**：遮罩内梯度 5.4e-4、
+        #   遮罩外 2.25e-3（实测，pred·mask 输入）。没有这条正则，生成器就往背景堆纹理，
+        #   而且纹理沿判别器的下采样格排列（gan_patch_size=40 → 总 stride 16 → 416/16 = 26 px），
+        #   视觉上就是规则的方格。
+        _fd_logit_p = float(self.options.get('fixed_d_logit_power', 0.0) or 0.0)
+        _fd_feat_p = float(self.options.get('fixed_d_feature_power', 0.0) or 0.0)
+        _gan_like_on = (self.gan_power != 0.0) or (_fd_logit_p != 0.0) or (_fd_feat_p != 0.0)
         extra_masked_gan_loss = torch.tensor(0.0, device=self.device)
-        if self.masked_training and self.gan_power != 0.0:
+        if self.masked_training and _gan_like_on:
             extra_masked_gan_loss = extra_masked_gan_loss + 0.000001 * nn.total_variation_mse(pred_src_src)
             extra_masked_gan_loss = extra_masked_gan_loss + 0.02 * ((pred_src_src_anti_masked - target_src_anti_masked) ** 2).mean()
 
