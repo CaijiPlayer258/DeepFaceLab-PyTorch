@@ -286,12 +286,79 @@ class _Aborted(Exception):
     """progress_callback 返回 False：用户取消。"""
 
 
+# ----------------------------------------------------------------
+# 坏节点黑名单（按 host，带 TTL）
+#
+#   实测 4K 那次（qn=120，候选地址 54 个）里：
+#     upos-sz-mirrorhwo1.bilivideo.com   ReadTimeout
+#     upos-sz-mirrorhw.bilivideo.com     ReadTimeout
+#     xy221x178x103x75xy.mcdn.bilivideo.cn  HTTP 404
+#   upos-sz-mirror* 这一串是**稳定**超时的，不是偶发。54 个候选里如果夹着
+#   十几个这种节点，每个都要等满连接/读取超时才换下一个，4K 下一个视频能拖到
+#   95 秒以上。记住它们、下次直接跳过，能省掉这串无效等待。
+#
+# ★ 只记**网络层**失败（超时 / 连不上）。HTTP 404 不记 ——
+#   404 是「这个节点上没有这个文件」，同一个 host 上的另一个视频可能好好的，
+#   拉黑整个 host 会误伤。
+#
+# TTL 10 分钟：B 站的节点是动态分配的，过一阵可能就好了，不能永久拉黑。
+# 只在本次进程内有效，不落盘。
+_BAD_HOSTS = {}          # host -> 过期时间戳
+_BAD_TTL = 600.0
+
+
+def _host_of(url: str) -> str:
+    try:
+        from urllib.parse import urlparse
+        return urlparse(url).netloc or ''
+    except Exception:
+        return ''
+
+
+def _is_bad_host(url: str) -> bool:
+    h = _host_of(url)
+    if not h:
+        return False
+    exp = _BAD_HOSTS.get(h)
+    if exp is None:
+        return False
+    if time.time() >= exp:
+        _BAD_HOSTS.pop(h, None)
+        return False
+    return True
+
+
+def _mark_bad_host(url: str, why: str):
+    h = _host_of(url)
+    if not h:
+        return
+    if h not in _BAD_HOSTS:
+        print('[bili] 拉黑节点 %s（%s），%.0f 分钟内不再尝试' % (h, why, _BAD_TTL / 60),
+              flush=True)
+    _BAD_HOSTS[h] = time.time() + _BAD_TTL
+
+
 def _download_stream(urls, path: Path, cookie_str: str, on_bytes, on_stage=None) -> int:
     """按候选地址依次尝试下载；on_bytes(got, total) 返回 False 表示取消。
 
     mcdn 节点 404/断流是常态，所以这里不是「一条地址失败就整体失败」，
     而是换下一个地址（含 backupUrl、同画质不同节点的流）继续。
     """
+    # 先把已知坏节点剔掉。全被剔掉时保留原列表 —— 黑名单可能已经过时（TTL 到了
+    # 但还没被清理），宁可再试一次也不能让候选变成空的。
+    _all = list(urls)
+    _good = [u for u in _all if not _is_bad_host(u)]
+    _skipped = len(_all) - len(_good)
+    if _skipped and not _good:
+        print('[bili] %d 个候选全在黑名单里，忽略黑名单重试' % _skipped, flush=True)
+        _good = _all
+        _skipped = 0
+    elif _skipped:
+        print('[bili] 跳过 %d 个已知坏节点（黑名单）' % _skipped, flush=True)
+        if on_stage:
+            on_stage('跳过 %d 个已知坏节点' % _skipped)
+    urls = _good
+
     last = None
     n = len(urls)
     for i, url in enumerate(urls, 1):
@@ -313,6 +380,10 @@ def _download_stream(urls, path: Path, cookie_str: str, on_bytes, on_stage=None)
         except BiliError as e:
             last = e
             print('[bili] 地址 %d/%d 失败（%s），换下一个' % (i, n, e), flush=True)
+            # kind='network' 才是超时 / 连不上 —— 这类才拉黑。
+            # 其它（api / risk_control / not_logged_in）是业务层面的，跟节点无关。
+            if getattr(e, 'kind', '') == 'network':
+                _mark_bad_host(url, 'network')
             if on_stage:
                 on_stage('地址 %d/%d 连不上，换下一个' % (i, n))
             continue
@@ -343,6 +414,10 @@ def _download_stream(urls, path: Path, cookie_str: str, on_bytes, on_stage=None)
         except Exception as e:            # 断流 / 超时：换地址重试
             last = BiliError('下载中断：%s' % e, kind='network')
             print('[bili] 下载中断（%s），换下一个地址' % e, flush=True)
+            # 下到一半断流，说明这个节点撑不住，也拉黑。
+            _mark_bad_host(url, '断流')
+            if on_stage:
+                on_stage('地址 %d/%d 下载中断，换下一个' % (i, n))
             continue
         finally:
             resp.close()
