@@ -494,6 +494,11 @@ def _prefetch_process_main(queue, stop_event, cmd_queue, shard_spec,
 # 加载器
 # ------------------------------------------------------------------
 
+# 本进程已经起过的预取进程总数。跨所有 loader 共享 —— 训练时 src / dst 是两个
+# 独立实例，各算各的会把内存预算算两遍。见 _start_prefetch_workers 里的内存封顶。
+_WORKERS_STARTED_TOTAL = 0
+
+
 class SampleLoaderV4:
     """高性能动态样本加载器 - 多进程验证 + 预取缓冲"""
 
@@ -635,16 +640,73 @@ class SampleLoaderV4:
         #
         # 每 worker 的 cv2 线程数仍走 DFL_PREFETCH_CV2_THREADS 的缺省值
         # （min(8, cpu//4)），不在这里动。
-        # 想压测就设 DFL_PREFETCH_WORKERS=N 覆盖（此时不再受素材量限制）。
+        # 想压测就设 DFL_PREFETCH_WORKERS=N 覆盖（不再受素材量限制，
+        # 但**仍然受内存封顶** —— 否则设个大值就能把机器打爆）。
         MIN_PER_WORKER = 64
         _n_samp = max(1, len(self.file_paths))
         n = max(1, min(int(_cpu), 32, _n_samp // MIN_PER_WORKER or 1))
+
         _env = os.environ.get("DFL_PREFETCH_WORKERS")
         try:
             if _env:
                 n = max(1, min(int(_env), 32))
         except Exception:
             pass
+
+        # ★★ 再按**可用内存**封顶，而且所有 loader 共享同一份预算。
+        #
+        #   上面那句只看 cpu 和素材量，完全不管内存。而训练时**至少有两个**
+        #   loader（src + dst），各自独立算，各起 32 个进程，加起来 64 个。
+        #   每个约 300 MB（注释里的实测值），64 × 300 MB = 19.2 GB ——
+        #   16 GB 内存的机器必然 Memory allocation failure。
+        #
+        #   实测症状（New416 416px，src 4561 张 / dst 40646 张）：
+        #     两个 loader 各起 32 个，随后主进程连 cv2.resize 的 1.7 MB 都分不出来：
+        #       cv2.error: Insufficient memory, Failed to allocate 1752192 bytes
+        #     栈在 ModelBase:424 update_sample_for_preview → gen_warp_params。
+        #   同机器上 DF-UDT416 不炸，是因为它的 dst 只有 4561 张 —— 两个 loader
+        #   都只起了少量 worker。所以「参数差不多却一个炸一个不炸」取决于素材量。
+        #
+        #   预算取可用内存的一半（主进程还要放模型 / 激活 / 优化器 / 预览图），
+        #   再减掉**本进程里已经起过的** worker 数 —— 模块级计数器，跨 loader 共享。
+        global _WORKERS_STARTED_TOTAL
+        try:
+            _avail_mb = None
+            try:
+                import psutil as _psm
+                _avail_mb = _psm.virtual_memory().available / (1024.0 * 1024.0)
+            except Exception:
+                try:
+                    _avail_mb = os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / (1024.0 * 1024.0)
+                except Exception:
+                    _avail_mb = None
+            if _avail_mb:
+                _MB_PER_WORKER = 300.0
+                _total = int((_avail_mb * 0.5) / _MB_PER_WORKER)
+                _remaining = max(1, _total - _WORKERS_STARTED_TOTAL)
+                # ★ 单个 loader 最多拿总预算的**一半**。
+                #
+                #   训练时 src 和 dst 两个 loader 同时活跃（不是先后用完就释放），
+                #   按「剩余量」分会让先创建的吃光预算：实测 src 拿走 11 个，
+                #   dst 只剩 1 个 —— 而 dst 往往素材更多（40646 vs 4561），
+                #   1 个 worker 要扛 40646 张的解码，训练线程立刻就饿死。
+                #   对半分之后是 5 + 5，两个 loader 都够用，总量也没超预算。
+                #
+                #   只有一个 loader 的场景（合成 / 导出）会少用一半核，
+                #   但那是闲着的机器才在意的事 —— 训练时不饿死更重要。
+                _cap = max(1, min(_remaining, max(1, _total // 2)))
+                if _cap < n:
+                    # 素材量允许更多，但内存只够这么多 —— 说清楚为什么降，
+                    # 免得用户以为是素材量封顶。
+                    print('[SampleLoaderV4] 内存封顶：可用 %.0f MB / 每个预取进程约 %.0f MB / '
+                          '总预算 %d（已起 %d）-> 本 loader 限 %d 个（原 %d）'
+                          % (_avail_mb, _MB_PER_WORKER, _total,
+                             _WORKERS_STARTED_TOTAL, _cap, n))
+                    n = _cap
+            _WORKERS_STARTED_TOTAL += n
+        except Exception:
+            pass
+
         print("[SampleLoaderV4] 预取进程决策: cpu=%d env=%r -> n=%d"
               % (_cpu, _env, n))
 
