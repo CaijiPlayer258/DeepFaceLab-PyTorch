@@ -622,10 +622,23 @@ class SampleLoaderV4:
         #   · 那次测试也没把每 worker 的 cv2 线程数压下来，8 × 32 = 256 线程抢
         #     32 核，测出来的「慢」是超订，不是多进程本身的问题。
         #
-        # 现在：n = 核心数（上限 32）。每 worker 的 cv2 线程数仍走
-        # DFL_PREFETCH_CV2_THREADS 的缺省值（min(8, cpu//4)），不动。
-        # 想压测就设 DFL_PREFETCH_WORKERS=N 覆盖。
-        n = max(1, min(int(_cpu), 32))
+        # 现在：n = 核心数（上限 32），但**还要按素材量封顶**。
+        #
+        # ★ 只在素材多的时候才值得开满。每个预取进程都是一个完整解释器，
+        #   要 import torch/numpy/cv2，实测约 300 MB 常驻：
+        #     32 进程 ≈ 9.6 GB —— 15 GB 内存的机器直接 Memory allocation failure。
+        #   而且素材少的时候分片会很离谱：120 张分给 32 个进程，每进程 3 张，
+        #   起进程的开销远超并行收益。
+        #
+        #   约束：每个进程至少分到 MIN_PER_WORKER 张。素材 7326 张 -> 32 个进程
+        #   （每进程 229 张，合理）；120 张 -> 2 个进程（60 张/进程）。
+        #
+        # 每 worker 的 cv2 线程数仍走 DFL_PREFETCH_CV2_THREADS 的缺省值
+        # （min(8, cpu//4)），不在这里动。
+        # 想压测就设 DFL_PREFETCH_WORKERS=N 覆盖（此时不再受素材量限制）。
+        MIN_PER_WORKER = 64
+        _n_samp = max(1, len(self.file_paths))
+        n = max(1, min(int(_cpu), 32, _n_samp // MIN_PER_WORKER or 1))
         _env = os.environ.get("DFL_PREFETCH_WORKERS")
         try:
             if _env:
