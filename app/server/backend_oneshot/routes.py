@@ -39,11 +39,37 @@ _oneshot_lock = threading.Lock()
 
 # ---------------- 数据集目录解析 / 计数（唯一口径） ----------------
 def _norm_target(target) -> str:
-    """workspace 下的相对目录名。绝对路径会把基路径整个替换掉，一律拒绝。"""
-    s = str(target or "data_src").replace("\\", "/").strip("/")
-    if os.path.isabs(s) or ".." in s.split("/") or ":" in s:
+    """数据集目录 → 可以喂给 Path 的字符串。
+
+    两种写法都支持：
+      · **绝对路径**（C:/Users/.../aligned、D:/素材/x）—— 原样返回。
+        用户的素材完全可能在 Tencent Files、移动硬盘、别的盘上，
+        没有理由强迫它待在 workspace 里。
+      · **workspace 下的相对目录**（data_src、data_src/aligned）—— 原样返回，
+        由 _resolve_root 拼到 WORKSPACE 上。
+
+    以前这里无条件拒绝任何含冒号或 absolute 的输入，前端也因此加了一条
+    「有盘符就丢回 data_src」的兜底（01-dataset.js:214）。结果是用户填
+    C:/Users/.../aligned 时，界面报「目录不存在：<workspace>/data_src」——
+    一个跟输入毫无关系的路径。这条限制没有安全意义（用户自己的机器、
+    自己的目录），纯粹是早期只考虑了 workspace 内部布局。
+
+    仍然拒绝：相对路径里的 .. 越级。
+    """
+    s = str(target or "data_src").strip().strip('"“”').strip()
+    if not s:
+        return "data_src"
+    s = s.replace("\\", "/").rstrip("/")
+    if not s:
+        return "data_src"
+    # 绝对路径原样返回（盘符 C:/x、C:x，或 UNC //server/share）。
+    # 以前这里无条件拒绝，导致用户填自己盘上的 aligned 目录时，
+    # 前端把值丢回 data_src，界面报一个跟输入毫无关系的路径。
+    if os.path.isabs(s) or (len(s) >= 2 and s[1] == ":") or s.startswith("//"):
+        return s
+    if ".." in s.split("/"):
         raise HTTPException(400, "非法的数据集目录: " + s)
-    return s or "data_src"
+    return s
 
 
 # 目录清单缓存：key = 目录路径, value = (mtime_ns, files, skipped)。
@@ -78,7 +104,10 @@ def _resolve_root(target):
     报 1204 张是同一类「数的是别的目录」的坑）。
     判据只有一条：**这一层自己有图，就按它；自己没图，才下探 aligned。**
     """
-    root = WORKSPACE / _norm_target(target)
+    _t = _norm_target(target)
+    # 绝对路径直接用；相对路径才拼到 WORKSPACE 下。
+    _p = Path(_t)
+    root = _p if _p.is_absolute() else (WORKSPACE / _t)
     if not root.is_dir():
         raise HTTPException(404, "目录不存在：%s" % root)
     redirected = False

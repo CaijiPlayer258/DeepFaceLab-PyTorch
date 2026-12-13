@@ -211,6 +211,13 @@ def dataset_angles(payload: dict | None = None):
         if y is None or pi is None:
             no_pose += 1
             continue
+        # ★ 退化检查放在**出口**，不是只在 PnP 分支里。
+        #   meta 里直接带 yaw/pitch/roll 的模型走的是上面那条捷径，如果只在
+        #   `if d:` 里检查，这类记录里的 ±90 就会漏过去 —— 实测那次 1870 张里
+        #   有 1 个 `pitch=90.0 r=-90.0`，degenerate 却是 0，就是漏在这。
+        if abs(float(r or 0.0)) >= 89.9 or abs(float(pi)) >= 89.9:
+            degenerate += 1
+            continue
         try:
             pts.append({"y": round(float(y), 2), "p": round(float(pi), 2),
                         "r": round(float(r or 0.0), 2), "n": f.name})

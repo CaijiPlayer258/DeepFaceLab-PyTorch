@@ -203,19 +203,46 @@
   }
 
   function dsDirArg() {
-    /* 后端只认 workspace 下的相对目录；拖进来的绝对路径要先裁掉前缀 */
+    /* 返回要交给后端的目录参数。
+     *
+     *   ★ 绝对路径**原样返回**。以前这里有一条：
+     *       if (p.indexOf(":") >= 0) return "data_src";
+     *     意思是「带盘符就丢回默认值」，配合后端 _norm_target 里同样的拒绝，
+     *     导致用户填 C:\\Users\\...\\aligned 时界面报
+     *     「目录不存在：<workspace>\\data_src」—— 一个跟输入毫无关系的路径。
+     *
+     *     素材在 Tencent Files、移动硬盘、别的盘上是很正常的情况，
+     *     现在后端也接受绝对路径了，这里没必要再裁。
+     *
+     *   兼容处理：如果填的是 workspace 里面的路径，仍然转成相对形式
+     *   （这样 dataset 面板的「N 张」缓存 key 才不会因为盘符写法不同而失效）。
+     */
     var inp = document.getElementById("dsPathVal");
     var raw = String((inp && inp.value) || DSB.dir || "data_src").trim();
     if (!raw) return "data_src";
-    var p = raw.replace(/\//g, "\\");
+
+    var p = raw.replace(/\//g, "\\").replace(/\\+$/, "");
+
+    /* workspace 内的路径 → 相对形式（data_src/aligned 这种） */
     var i = p.toLowerCase().lastIndexOf("workspace\\");
-    if (i >= 0) p = p.slice(i + 10);
-    p = p.replace(/^\\+/, "");
-    if (p.indexOf(":") >= 0) return "data_src";
-    var parts = p.split("\\").filter(Boolean);
-    var k = parts.indexOf("data_src");
-    if (k >= 0) parts = parts.slice(k);
-    return parts.join("/") || "data_src";
+    if (i >= 0) {
+      p = p.slice(i + 10).replace(/^\\+/, "");
+      var parts = p.split("\\").filter(Boolean);
+      var k = parts.indexOf("data_src");
+      if (k < 0) k = parts.indexOf("data_dst");
+      if (k >= 0) parts = parts.slice(k);
+      return parts.join("/") || "data_src";
+    }
+
+    /* 盘符路径 / UNC（\\server\share）→ 原样交给后端 */
+    if (/^[A-Za-z]:\\/.test(p) || /^\\\\/.test(p)) return p.replace(/\\/g, "/");
+
+    /* 剩下的当 workspace 相对路径 */
+    var ps = p.replace(/^\\+/, "").split("\\").filter(Boolean);
+    var kk = ps.indexOf("data_src");
+    if (kk < 0) kk = ps.indexOf("data_dst");
+    if (kk >= 0) ps = ps.slice(kk);
+    return ps.join("/") || "data_src";
   }
 
   /* ---------- 「这一层有几张」只有一个来源：后端 /api/dataset/count ----------
