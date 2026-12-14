@@ -1554,6 +1554,39 @@ class SAEHDModel(ModelBase):
                         _new_module_list[-2] = (nm, pc - _mask_pc, st)
         self._module_info_list = _new_module_list
 
+        # ── 「只重置 inter、两头却冻结」的提醒 ──────────────────────────────
+        #
+        # 实测场景：用户删掉 inter.pth 让加载器自己重置（或关预训练触发
+        # pretrain_reset_inter），同时 freeze_encoder / freeze_decoder_mask 是 True。
+        # inter 是 code 的生成器，decoder 的唯一输入就是它：
+        #
+        #     encoder(冻结) → inter(随机) → decoder_src(含 mask 头，冻结)
+        #
+        # 两头都学不动，中间是噪声 —— 输出自然是乱的（mask 经过 sigmoid 后
+        # 落在 0.5 附近，看起来像「遮罩不解码」）。这不是加载失败，也不是坏了，
+        # 是配置层面的自锁。以前没有任何提示，用户只会觉得模型废了。
+        try:
+            _st = {nm: s for nm, _pc, s in self._module_info_list}
+            _inter_reset = any(v == '已重置' for k, v in _st.items()
+                               if k in ('inter', 'inter_AB', 'inter_B'))
+            if _inter_reset and self.is_training:
+                _locks = []
+                if self.options.get('freeze_encoder', False):
+                    _locks.append('freeze_encoder')
+                if self.options.get('freeze_decoder_mask', False):
+                    _locks.append('freeze_decoder_mask')
+                if self.options.get('freeze_decoder_dst', False):
+                    _locks.append('freeze_decoder_dst')
+                if _locks:
+                    io.log_info('[notice] inter 已被重置为随机初始化，但 %s 仍处于冻结状态。'
+                                % '、'.join(_locks))
+                    io.log_info('[notice] inter 是 decoder 的唯一输入（code = inter(encoder(x))）——')
+                    io.log_info('[notice] 两头冻结 + 中间随机，decoder 和遮罩头学不到内容，输出会一直是噪声。')
+                    io.log_info('[notice] 要恢复，请在参数里关掉冻结（至少解冻 encoder 和 freeze_decoder_mask），')
+                    io.log_info('[notice] 或者把 inter 的备份放回去继续原来的训练。')
+        except Exception:
+            pass
+
         # Persistent GAN freeze: when GAN is active, freeze encoder + inter layers
         # to prevent GAN training from corrupting feature extractors.
         if self.is_training and self.gan_power != 0.0:
