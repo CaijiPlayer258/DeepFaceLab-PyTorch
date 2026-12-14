@@ -223,7 +223,20 @@
 
     var p = raw.replace(/\//g, "\\").replace(/\\+$/, "");
 
-    /* workspace 内的路径 → 相对形式（data_src/aligned 这种） */
+    /* ★ 绝对路径**直接**原样交给后端。
+     *
+     *   以前这里是先找 `workspace\` 做裁剪，再判断绝对路径 —— 顺序错了：
+     *   任何带 workspace\ 的路径都会被裁成相对形式，**不管那个 workspace 是不是
+     *   当前项目的**。用户的素材目录在另一个项目里（比如旧版 DeepFaceLab-PyTorch
+     *   下的 workspace\eec3b6bf...\aligned），就会被裁成 eec3b6bf.../aligned，
+     *   后端再拼到 4.1 的 WORKSPACE 上 → 「目录不存在」。
+     *
+     *   而「遮罩应用」走的是另一条路径（直接读前端传的原始字符串，不经这里），
+     *   所以同一个目录它能用、排序器和过滤器不能用。
+     */
+    if (/^[A-Za-z]:\\/.test(p) || /^\\\\/.test(p)) return p.replace(/\\/g, "/");
+
+    /* 相对写法才需要归一化（workspace 内的路径 → data_src/aligned 这种） */
     var i = p.toLowerCase().lastIndexOf("workspace\\");
     if (i >= 0) {
       p = p.slice(i + 10).replace(/^\\+/, "");
@@ -233,9 +246,6 @@
       if (k >= 0) parts = parts.slice(k);
       return parts.join("/") || "data_src";
     }
-
-    /* 盘符路径 / UNC（\\server\share）→ 原样交给后端 */
-    if (/^[A-Za-z]:\\/.test(p) || /^\\\\/.test(p)) return p.replace(/\\/g, "/");
 
     /* 剩下的当 workspace 相对路径 */
     var ps = p.replace(/^\\+/, "").split("\\").filter(Boolean);
