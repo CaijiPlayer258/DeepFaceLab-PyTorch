@@ -2759,7 +2759,14 @@ class SAEHDModel(ModelBase):
         #      当纹理增强用，别当主目标。
         _fd_feat_p = float(self.options.get('fixed_d_feature_power', 0.0) or 0.0)
         _fd_logit_p = float(self.options.get('fixed_d_logit_power', 0.0) or 0.0)
-        if (_fd_feat_p != 0.0 or _fd_logit_p != 0.0) and not skip_dst:
+        # ★ 不要写 `and not skip_dst` —— 那个标志的意思是「dst 支路不参与训练」，
+        #   而这里的 **src 部分根本不依赖 dst**：
+        #     · fixed_d_logit 只算 pred_src_src
+        #     · fixed_d_feat 的 src 部分算 pred_src_src vs target_src
+        #   以前把它们一起挡掉，导致「冻结 dst 解码器（freeze_decoder_dst）」时
+        #   固定 GAN 整块不生效 —— 用户在这个模式下调 fixed_d_*_power 完全没反应。
+        #   只有 dst 那两条（pred_dst_dst / target_dst）才该跟着 skip_dst 跳过。
+        if _fd_feat_p != 0.0 or _fd_logit_p != 0.0:
             _fd = self._get_fixed_D()
             if _fd is not None:
                 try:
@@ -2770,9 +2777,12 @@ class SAEHDModel(ModelBase):
                         _fl = nn_fd.feature_loss(_fd, pred_src_src, target_src)
                         src_loss = src_loss + _fd_feat_p * _fl
                         _parts['fixed_d_feat'] = _parts.get('fixed_d_feat', 0.0) + float(_fl.detach())
-                        _dl = nn_fd.feature_loss(_fd, pred_dst_dst, target_dst)
-                        dst_loss = dst_loss + _fd_feat_p * _dl
-                        _parts['fixed_d_feat_dst'] = _parts.get('fixed_d_feat_dst', 0.0) + float(_dl.detach())
+                        # dst 支路：skip_dst 时 pred_dst_dst 根本没算（前向被 _forward_df_src_only
+                        # 跳过了），所以这两条必须跟着跳过。
+                        if not skip_dst:
+                            _dl = nn_fd.feature_loss(_fd, pred_dst_dst, target_dst)
+                            dst_loss = dst_loss + _fd_feat_p * _dl
+                            _parts['fixed_d_feat_dst'] = _parts.get('fixed_d_feat_dst', 0.0) + float(_dl.detach())
                     if _fd_logit_p != 0.0:
                         # 同上：记原始 BCE(D(pred), 1)，和 gan_power 那条 g_gan 同构 ——
                         # 能直接对比「冻结的判别器有多容易被骗」vs「在训的判别器有多难骗」。
