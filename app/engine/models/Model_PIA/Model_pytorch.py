@@ -192,6 +192,8 @@ class PIAModel(ModelBase):
         # 注意：不能靠 is_first_run()（那是 iter==0）—— 界面 /api/models/create 建的
         # dat 是 iter=1，is_first_run() 恒 False，预训练就永远加载不上（踩过）。
         _has_gen = Path(self.get_strpath_storage_for_file('generator.pth')).is_file()
+        _has_ids = (Path(self.get_strpath_storage_for_file('id_src.pth')).is_file()
+                    and Path(self.get_strpath_storage_for_file('id_dst.pth')).is_file())
         for _model, _fn in self.model_filename_list:
             if not self.is_first_run():
                 _model.load_weights(str(Path(self.get_strpath_storage_for_file(_fn))))
@@ -199,8 +201,8 @@ class PIAModel(ModelBase):
                 _model.init_weights()
         if not _has_gen:
             self._try_load_simswap_pretrained()
-            if not self.pretrain:
-                self._init_id_vectors_from_data()
+        if (not self.pretrain) and ((not _has_gen) or (not _has_ids)):
+            self._init_id_vectors_from_data()
 
     def _try_load_simswap_pretrained(self):
         """首次运行：把 simswap_256.pth 灌进 generator（键名一致 → 直接 load）。"""
