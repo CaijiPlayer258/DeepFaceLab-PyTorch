@@ -1,13 +1,22 @@
 """
-PIA: Per-Identity Adapter —— 把"身份"从主干里搬到一个极小的适配块里。
+PIA: SimSwap 结构（Per-Identity AdaIN 注入）—— 身份记在模型里，推理只喂一张图。
 
-主干与 DF-Single 完全一致（Encoder / Inter / decoder_src），但**全程冻结**：
-只有两个 IdentityAdapter（adapter_src / adapter_dst）参与训练和更新，
-参数量约为 DF 主干 decoder_src 的 1/100。
+结构照 SimSwap（Chen et al., CVPRW 2021）：
+    Encoder → ID Injection Module（n 个 IDBlock，残差块 + AdaIN）→ Decoder
+  · IDBlock 就是 SimSwap 的 ID-Block：3x3 残差块，BN 换成 AdaIN —— 由身份向量 v
+    经线性层生成 gamma / beta，对特征逐通道缩放平移；
+  · 注入模块放在 Encoder 和 Decoder 之间（SimSwap 的 ID Injection Module 位置）；
+  · 与 SimSwap 的差别：SimSwap 的 v 是从 source 图经 ArcFace 现算的，
+    这里 v 是模型内的**可学习向量**（IDVector：id_src / id_dst），
+    训练时随权重一起更新，推理时只用 DST 一张图，不需要第二张参考图。
 
-  - 训练：每分支自己的重建损失 + 循环一致损失（dst->src->dst），全自监督
-  - 推理：decoder_src(adapter_src(inter(encoder(dst))))，单路，不需要参考图
-  - 主干冻结 -> 不存在"换谁都能重建"的平凡解，身份只能挤进适配块
+主干（Encoder / Inter / decoder_src）与 DF-Single 一致，默认全程冻结；
+只有注入模块 + 两个身份向量参与训练（可训练量比 decoder_src 小两个数量级）。
+
+  - 训练损失：src/dst 重建 + 循环一致（dst->src->dst）+ 身份损失（SimSwap 的 L_Id：
+    冻结 ArcFace 的 1 − cos，权重 pia_id_power）
+  - 推理：decoder_src(id_inj(inter(encoder(dst)), id_src))，单路
+  - 预训练模式：主干解冻一起训（同旧 PIA）
 
 archi 只支持 df 主干；第二段 u/d/t/c 通用，第三段 -l* 走 DFLiteArchi。
 """
@@ -39,49 +48,7 @@ from samplelib import SampleGeneratorFace, SampleProcessor
 # archi_parse 会自举 core.leras.layers / core.leras.models，模块级只依赖
 # core.archi_names（不碰 torch），放这里 import 是安全的。
 from core.leras.archis.archi_parse import parse_archi_string, build_archi_classes, archi_is_lite
-
-class IdentityAdapter(LayerModelBase):
-    """逐身份适配块 —— PIA 的"身份"就装在这里。
-
-    只承载"观感"（颜色 / 质感 / 细节倾向），不承载几何：
-    几何由 encoder 从输入图提供，所以换谁都成立。
-
-    结构：1x1 通道混合 -> 全局池化出 gamma/beta (FiLM 逐通道仿射) -> 1x1 -> 残差
-    参数量约 3*C*mix（C=256 / mix=128 时约 10 万），
-    对比 DF 的 decoder_src 约 2500 万 —— 小两个数量级。
-    """
-
-    def __init__(self, ch, mix_ch=None, **kwargs):
-        super().__init__(**kwargs)
-        self.ch = int(ch)
-        self.mix_ch = int(mix_ch) if mix_ch else max(32, int(ch) // 2)
-
-    def on_build(self):
-        self.conv1 = nn.Conv2D(self.ch, self.mix_ch, kernel_size=1, padding='SAME')
-        # 池化后的 1x1 特征上做一次 1x1 卷积 = 等价于全连接，产生 gamma / beta
-        self.fc = nn.Conv2D(self.mix_ch, self.mix_ch * 2, kernel_size=1, padding='SAME')
-        self.conv2 = nn.Conv2D(self.mix_ch, self.ch, kernel_size=1, padding='SAME')
-
-    def forward(self, f):
-        # ★ 去风格（关键，不能省）：
-        #   把输入特征自身的逐通道统计量抹掉，只留下空间结构。
-        #   否则共享 decoder 能直接从 encoder 特征里恢复"原图外观"，
-        #   于是"适配块=恒等"能同时满足重建项和循环项（平凡解），
-        #   整个 PIA 就退化成普通自编码器，适配块学不到任何东西。
-        #   抹掉之后 ⇒ 外观只能由适配块自己提供。
-        # 统计量用 fp32 算再回投：bf16 只有 8 位尾数，逐通道 std 在 bf16 下会明显失真，
-        # 而这一步正是"抹掉外观统计量"的核心，误差会直接串到训练信号里。
-        _f32 = f.float()
-        m = _f32.mean(dim=(2, 3), keepdim=True)
-        s = _f32.std(dim=(2, 3), keepdim=True) + 1e-5
-        f = ((_f32 - m) / s).to(f.dtype)
-
-        x = self.conv1(f)
-        p = x.mean(dim=(2, 3), keepdim=True)          # 全局池化 -> (N, mix, 1, 1)
-        gb = self.fc(p)
-        g, b = torch.chunk(gb, 2, dim=1)              # gamma / beta
-        x = x * (1.0 + g) + b                         # FiLM：逐通道仿射
-        return self.conv2(x) + f                      # 残差
+from .pia_net import IDBlock, IDInjection, IDVector, ArcFaceTorch
 
 
 class PIAModel(ModelBase):
@@ -126,6 +93,10 @@ class PIAModel(ModelBase):
         self.options['gan_power'] = self.load_or_def_option('gan_power', 0.0)
         # PIA：循环一致强度（无配对自监督的核心，0 = 关闭）
         self.options['pia_cycle_power'] = self.load_or_def_option('pia_cycle_power', 1.0)
+        # PIA（SimSwap 结构）：身份向量维度 / AdaIN 注入块数 / 身份损失权重
+        self.options['pia_id_dim'] = self.load_or_def_option('pia_id_dim', 512)
+        self.options['pia_id_blocks'] = self.load_or_def_option('pia_id_blocks', 4)
+        self.options['pia_id_power'] = self.load_or_def_option('pia_id_power', 10.0)
         self.options['clipgrad'] = self.load_or_def_option('clipgrad', False)
         # 预训练模式。
         # PIA 平时主干是冻结的（只训适配块），但【预训练阶段必须解冻主干】——
@@ -190,6 +161,8 @@ class PIAModel(ModelBase):
         self.resolution = int(self.options['resolution'])
         self.face_type = {'h': FaceType.HALF, 'mf': FaceType.MID_FULL, 'f': FaceType.FULL, 'wf': FaceType.WHOLE_FACE, 'head': FaceType.HEAD}[self.options['face_type']]
         self.pretrain = bool(self.options['pretrain'])
+        self._arcface = None
+        self._arcface_tried = False
         # ---- 下面这几项以前只躺在 options 里、从没有消费点，现在真正接进损失/样本 ----
         self.masked_training = bool(self.options.get('masked_training', True))
         self.blur_out_mask = bool(self.options.get('blur_out_mask', False))
@@ -258,21 +231,25 @@ class PIAModel(ModelBase):
             # ── Decoder (src only) ──
             self.decoder_src = model_archi.Decoder(in_ch=inter_out_ch, d_ch=d_dims, d_mask_ch=d_mask_dims, name='decoder_src')
 
-            # ── PIA：两个逐身份适配块（身份就装在这里）──
-            self.adapter_src = IdentityAdapter(ch=inter_out_ch, name='adapter_src')
-            self.adapter_dst = IdentityAdapter(ch=inter_out_ch, name='adapter_dst')
+            # ── PIA = SimSwap 结构：身份注入模块（n 个 AdaIN 残差块）+ 两个可学习身份向量 ──
+            _id_dim = int(self.options.get('pia_id_dim', 512) or 512)
+            _id_blocks = int(self.options.get('pia_id_blocks', 4) or 4)
+            self.id_inj = IDInjection(ch=inter_out_ch, id_dim=_id_dim, n_blocks=_id_blocks, name='id_inj')
+            self.id_src = IDVector(dim=_id_dim, name='id_src')
+            self.id_dst = IDVector(dim=_id_dim, name='id_dst')
 
             self.model_filename_list = [
                 [self.encoder, 'encoder.pth'],
                 [self.inter, 'inter.pth'],
                 [self.decoder_src, 'decoder_src.pth'],
-                [self.adapter_src, 'adapter_src.pth'],
-                [self.adapter_dst, 'adapter_dst.pth'],
+                [self.id_inj, 'id_inj.pth'],
+                [self.id_src, 'id_src.pth'],
+                [self.id_dst, 'id_dst.pth'],
             ]
         else:
             raise ValueError(f'PIA only supports the DF backbone, got {archi_type!r}')
 
-        for item in [self.encoder, self.inter, self.decoder_src, self.adapter_src, self.adapter_dst]:
+        for item in [self.encoder, self.inter, self.decoder_src, self.id_inj, self.id_src, self.id_dst]:
             if item is not None:
                 for layer in item.get_layers():
                     try: layer.to(self.device)
@@ -286,7 +263,8 @@ class PIAModel(ModelBase):
             # 常规：优化器【只】拿适配器参数 —— 主干完全冻结，不会被更新。
             # 预训练：主干也进优化器（encoder + inter + decoder_src），
             #         这一段的目的就是把它从随机初始化学成一个通用换脸器。
-            _trainable = list(self.adapter_src.get_weights()) + list(self.adapter_dst.get_weights())
+            _trainable = (list(self.id_inj.get_weights()) + list(self.id_src.get_weights())
+                          + list(self.id_dst.get_weights()))
             if self.pretrain:
                 _trainable = (list(self.encoder.get_weights()) + list(self.inter.get_weights())
                               + list(self.decoder_src.get_weights()) + _trainable)
@@ -472,34 +450,34 @@ class PIAModel(ModelBase):
 
     # ========== forward ==========
     def _forward(self, warped_src, warped_dst=None):
-        """前向：src 用于重建，dst 用于域对齐。"""
+        """前向：src 重建 + dst 重建 + 换脸（dst 几何 + src 身份）。"""
         from core.leras.archis.DeepFakeArchi import DeepFakeArchi
         ae = int(self.options.get('ae_dims', 256))
         lr = self.resolution // (32 if 'd' in (self.archi_opts or '') else 16)
         lr = lr * (2 if 't' not in (self.archi_opts or '') else 1)
 
         def _to_4d(x):
-            # Inter 输出本来就是 NCHW；只有兜底形状推断时才需要 view
             return x if x.ndim == 4 else x.view(x.size(0), ae, lr, lr)
 
+        v_src = self.id_src()          # (1, id_dim)，经 AdaIN 注入到特征上
+        v_dst = self.id_dst()
+
         src_code = self.inter(self.encoder(warped_src))
-        # Inter 最终的 4D 特征图（reshaped + upscale1 后）供 Conv2D 判别器 / 域对齐
-        src_inter_4d = _to_4d(src_code)
-        # PIA：用 src 适配器调制后再解码（换脸时把这里换成 adapter_dst 的那份 code 即可）
-        pred_src_src, pred_src_srcm = self.decoder_src(self.adapter_src(src_code))
-        out = {'inter_out_4d': src_inter_4d, 'pred_src_src': pred_src_src, 'pred_src_srcm': pred_src_srcm}
+        src4 = _to_4d(src_code)
+        pred_src_src, pred_src_srcm = self.decoder_src(self.id_inj(src4, v_src))
+        out = {'inter_out_4d': src4, 'pred_src_src': pred_src_src, 'pred_src_srcm': pred_src_srcm}
 
         if warped_dst is not None:
-            # ★ dst 支路只前向一次：这份 code 同时供
-            #     ① dst 重建（pred_dst_dst / pred_dst_dstm）
-            #     ② 域对齐（dst_inter_out_4d）
-            #   原来这里 inter(encoder(warped_dst)) 被算了**两遍**（一次给重建、一次给对齐），
-            #   白烧一整套 encoder+inter 的算力和激活 —— 416 分辨率下这一份就是几百 MB。
             dst_code = self.inter(self.encoder(warped_dst))
-            pred_dst_dst, pred_dst_dstm = self.decoder_src(self.adapter_dst(dst_code))
+            dst4 = _to_4d(dst_code)
+            pred_dst_dst, pred_dst_dstm = self.decoder_src(self.id_inj(dst4, v_dst))
             out['pred_dst_dst'] = pred_dst_dst
             out['pred_dst_dstm'] = pred_dst_dstm
-            out['dst_inter_out_4d'] = _to_4d(dst_code)
+            out['dst_inter_out_4d'] = dst4
+            # 换脸：dst 的几何 + src 的身份（SimSwap 推理同一条路径）
+            pred_swap, pred_swapm = self.decoder_src(self.id_inj(dst4, v_src))
+            out['pred_swap'] = pred_swap
+            out['pred_swapm'] = pred_swapm
         return out
 
     # ========== losses ==========
@@ -517,32 +495,59 @@ class PIAModel(ModelBase):
         return target * mask + (x / y) * anti
 
     def _cycle_loss(self, target_src, target_dst, weight=1.0):
-        """循环一致（无配对自监督）—— 保证适配块"只改外观、不改几何"。
+        """循环一致（无配对自监督）：适配向量只改身份不改几何。"""
+        v_src = self.id_src()
+        v_dst = self.id_dst()
+        ae = int(self.options.get('ae_dims', 256))
+        lr = self.resolution // (32 if 'd' in (self.archi_opts or '') else 16)
+        lr = lr * (2 if 't' not in (self.archi_opts or '') else 1)
 
-            dst --[src适配器]--> F --[dst适配器]--> 应还原 dst
-            src --[dst适配器]--> G --[src适配器]--> 应还原 src
+        def _recode(img, v):
+            code = self.inter(self.encoder(img))
+            if code.ndim != 4:
+                code = code.view(code.size(0), ae, lr, lr)
+            return self.decoder_src(self.id_inj(code, v))[0]
 
-        若适配块擅自改了五官位置，反向就还原不回来，这一项会炸。
-        注意：它必须和"各自重建"一起用 —— 单用也有平凡解（恒等）。
-        """
-        def _recode(img, ad):
-            return self.decoder_src(ad(self.inter(self.encoder(img))))[0]
-
-        # ★ 显存：循环一致天然要跑 4 条完整 pipeline（去程 f/g + 回程 back_d/back_s）。
-        # 4 条全留在计算图里，加上主前向的 2 条 = 每步 6 条 encoder+decoder，
-        # 416 分辨率 / batch 8 会直接把 20G 卡打爆（实测炸在本函数第二次 _recode）。
-        # 去程的语义只是"把外观换成另一个身份"，把它当固定变换（no_grad）完全够用：
-        # 回程仍然对 encoder / inter / decoder / adapter 完整求导，
-        # "适配块不能改几何"这个约束一点没丢，只是省掉一半激活。
+        # 去程当固定变换（no_grad）省一半激活；回程仍对注入块 + 向量完整求导。
         with torch.no_grad():
-            # 正向去程：dst 换成 src 外观
-            f = _recode(target_dst, self.adapter_src)
-            # 反向去程：src 换成 dst 外观
-            g = _recode(target_src, self.adapter_dst)
-        back_d = _recode(f, self.adapter_dst)
-        back_s = _recode(g, self.adapter_src)
-
+            f = _recode(target_dst, v_src)
+            g = _recode(target_src, v_dst)
+        back_d = _recode(f, v_dst)
+        back_s = _recode(g, v_src)
         return (F.l1_loss(back_d, target_dst) + F.l1_loss(back_s, target_src)) * weight
+
+    def _get_arcface(self):
+        """懒加载冻结的 ArcFace（arcface_mbf.onnx → torch），用于身份损失。"""
+        if self._arcface is not None:
+            return self._arcface
+        if self._arcface_tried:
+            return None
+        self._arcface_tried = True
+        try:
+            import os as _os
+            from pathlib import Path as _Path
+            cands = []
+            _env = _os.environ.get('DFL_WEIGHTS_DIR')
+            if _env:
+                cands.append(_Path(_env) / 'arcface_mbf.onnx')
+            for _b in _Path(__file__).resolve().parents:
+                cands.append(_b / 'weights' / 'arcface_mbf.onnx')
+                cands.append(_b / 'modelhub' / 'onnx' / 'ArcFace' / 'arcface_mbf.onnx')
+            _p = next((c for c in cands if c.is_file()), None)
+            if _p is None:
+                io.log_info('[PIA] 找不到 arcface_mbf.onnx，身份损失跳过')
+                return None
+            self._arcface = ArcFaceTorch(str(_p)).to(self.device)
+            io.log_info('[PIA] 身份损失使用 ArcFace：%s' % _p.name)
+            return self._arcface
+        except Exception as _e:                                  # noqa: BLE001
+            io.log_info('[PIA] ArcFace 加载失败，身份损失跳过：%s' % _e)
+            return None
+
+    @staticmethod
+    def _id_cos(e_pred, e_ref):
+        """SimSwap 的 L_Id：1 − cos(v_R, v_S)。两个输入都已 L2 归一化。"""
+        return (1.0 - (e_pred * e_ref).sum(dim=1)).mean()
 
     def _recon_loss(self, target_src, target_srcm, target_srcm_em, fw,
                     target_dst=None, target_dstm=None, target_dstm_em=None):
@@ -668,6 +673,19 @@ class PIAModel(ModelBase):
                               + F.mse_loss(torch.sqrt(sc_var + 1e-6), torch.sqrt(dc_var + 1e-6)))
                 loss = loss + align_loss * 0.01
 
+            # ── 身份损失（SimSwap 的 L_Id）：1 − cos(ArcFace(pred), ArcFace(target)) ──
+            _id_p = float(self.options.get('pia_id_power', 10.0) or 0.0)
+            if _id_p > 0.0 and 'pred_swap' in fw:
+                _arc = self._get_arcface()
+                if _arc is not None:
+                    _e_src = _arc.embed(target_src)
+                    _id_loss = self._id_cos(_arc.embed(fw['pred_src_src']), _e_src)
+                    _id_loss = _id_loss + self._id_cos(_arc.embed(fw['pred_swap']), _e_src)
+                    if target_dst is not None and 'pred_dst_dst' in fw:
+                        _id_loss = _id_loss + self._id_cos(_arc.embed(fw['pred_dst_dst']),
+                                                           _arc.embed(target_dst))
+                    loss = loss + _id_p * _id_loss
+
         # ── 反向 ──
         self.src_dst_opt.zero_grad()
         loss.backward()
@@ -728,6 +746,7 @@ class PIAModel(ModelBase):
         face_t = self.tensor_from_np(face) if face.dtype != np.float32 else face
         with torch.no_grad():
             code = self.inter(self.encoder(face_t))
+            code = self.id_inj(code, self.id_src())
             bgr, mask = self.decoder_src(code)
         bgr = bgr.detach().cpu().numpy()
         mask = mask.detach().cpu().numpy()
@@ -756,10 +775,13 @@ class PIAModel(ModelBase):
                 self.encoder = m.encoder
                 self.inter = m.inter
                 self.decoder_src = m.decoder_src
+                self.id_inj = m.id_inj
+                self.id_src = m.id_src
 
             def forward(self, x):
                 x = x.permute(0, 3, 1, 2)
                 code = self.inter(self.encoder(x))
+                code = self.id_inj(code, self.id_src())
                 face, mask = self.decoder_src(code)
                 return (face.permute(0, 2, 3, 1), mask.permute(0, 2, 3, 1))
 

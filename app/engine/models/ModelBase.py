@@ -1638,6 +1638,8 @@ class ModelBase(object):
         'scale_range': '缩放范围', 't_range': '偏移范围',
         'eyes_scale': '眼睛范围', 'mouth_scale': '嘴巴范围',
         'pia_cycle_power': 'PIA循环一致',
+        'pia_id_dim': 'PIA身份维度', 'pia_id_blocks': 'PIA注入块数',
+        'pia_id_power': 'PIA身份损失',
         # 冻结层
         'freeze_encoder': '冻结编码器', 'freeze_inter': '冻结中间',
         'freeze_inter_AB': '冻结inter_AB', 'freeze_inter_B': '冻结inter_B',
