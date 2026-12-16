@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import numpy as np
 import torch
 import torch.nn as torch_nn
 import torch.nn.functional as F
@@ -235,3 +236,102 @@ def load_simswap_state(generator, pth_path):
         st = st['state_dict']
     missing, unexpected = generator.load_state_dict(st, strict=False)
     return list(missing), list(unexpected)
+
+
+class SimSwapDiscriminator(nn.Saveable, torch_nn.Module):
+    """SimSwap 官方 fs_networks.Discriminator（逐层照抄）。
+
+    forward 返回 6 个张量：[down1, down2, down3, down4, conv1, conv2]，
+    前 5 个用于 feature matching，最后一个是 logits（hinge，无 sigmoid）。
+    """
+
+    def __init__(self, input_nc=3, use_sigmoid=False):
+        torch_nn.Module.__init__(self)
+        nn.Saveable.__init__(self, name='discriminator')
+        kw = 4
+        padw = 1
+        norm_layer = torch_nn.BatchNorm2d
+        self.down1 = torch_nn.Sequential(
+            torch_nn.Conv2d(input_nc, 64, kernel_size=kw, stride=2, padding=padw),
+            torch_nn.LeakyReLU(0.2, True))
+        self.down2 = torch_nn.Sequential(
+            torch_nn.Conv2d(64, 128, kernel_size=kw, stride=2, padding=padw),
+            norm_layer(128), torch_nn.LeakyReLU(0.2, True))
+        self.down3 = torch_nn.Sequential(
+            torch_nn.Conv2d(128, 256, kernel_size=kw, stride=2, padding=padw),
+            norm_layer(256), torch_nn.LeakyReLU(0.2, True))
+        self.down4 = torch_nn.Sequential(
+            torch_nn.Conv2d(256, 512, kernel_size=kw, stride=2, padding=padw),
+            norm_layer(512), torch_nn.LeakyReLU(0.2, True))
+        self.conv1 = torch_nn.Sequential(
+            torch_nn.Conv2d(512, 512, kernel_size=kw, stride=1, padding=padw),
+            norm_layer(512), torch_nn.LeakyReLU(0.2, True))
+        if use_sigmoid:
+            self.conv2 = torch_nn.Sequential(
+                torch_nn.Conv2d(512, 1, kernel_size=kw, stride=1, padding=padw),
+                torch_nn.Sigmoid())
+        else:
+            self.conv2 = torch_nn.Sequential(
+                torch_nn.Conv2d(512, 1, kernel_size=kw, stride=1, padding=padw))
+
+    def forward(self, input):
+        out = []
+        x = self.down1(input); out.append(x)
+        x = self.down2(x); out.append(x)
+        x = self.down3(x); out.append(x)
+        x = self.down4(x); out.append(x)
+        x = self.conv1(x); out.append(x)
+        x = self.conv2(x); out.append(x)
+        return out
+
+    def get_weights(self):
+        return list(self.parameters())
+
+
+class SimSwapPairs:
+    """SimSwap 配方的取样器：同身份两张图（img_att 几何输入，img_id latent 来源）。
+
+    pretrain_pak 是扁平的 faceset.pak（无身份标签），同身份配对靠 ArcFace 近邻表
+    （<pak>_nn.npz，由 app/tools/pia_identities.py 生成）：
+    每张图存 top-K 个余弦 >= thr 的近邻；取样随机挑 i，再从 i 的近邻里挑 j。
+    返回 NCHW、BGR、0..1 的 float32（与 DFL sample 的 data_format 一致）。
+    """
+
+    def __init__(self, pak_dir, nn_npz, resolution=224, batch_size=4, seed=1234):
+        from samplelib.PackedFaceset import PackedFaceset
+        from pathlib import Path as _P
+        self.samples = PackedFaceset.load(_P(pak_dir))
+        d = np.load(str(nn_npz))
+        self.nb = d['neighbors']
+        self.res = int(resolution)
+        self.bs = int(batch_size)
+        self.rng = np.random.default_rng(seed)
+        self.valid = np.where(self.nb[:, 0] >= 0)[0]
+        self._cache = {}
+
+    def _load(self, i):
+        import cv2 as _cv2
+        img = self._cache.get(i)
+        if img is None:
+            raw = self.samples[i].read_raw_file()
+            img = _cv2.imdecode(np.frombuffer(raw, np.uint8), _cv2.IMREAD_COLOR)
+            if img is None:
+                img = np.zeros((self.res, self.res, 3), np.uint8)
+            if img.shape[0] != self.res or img.shape[1] != self.res:
+                img = _cv2.resize(img, (self.res, self.res), interpolation=_cv2.INTER_LINEAR)
+            img = (img.astype(np.float32) / 255.0).transpose(2, 0, 1)
+            self._cache[i] = img
+            if len(self._cache) > 1024:
+                self._cache.pop(next(iter(self._cache)))
+        return img
+
+    def next_batch(self):
+        ids = self.rng.choice(self.valid, size=self.bs, replace=False)
+        att, idv = [], []
+        for i in ids:
+            cand = self.nb[int(i)]
+            cand = cand[cand >= 0]
+            j = int(cand[self.rng.integers(len(cand))])
+            att.append(self._load(int(i)))
+            idv.append(self._load(j))
+        return np.stack(att, 0), np.stack(idv, 0)

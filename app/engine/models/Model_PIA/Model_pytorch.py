@@ -25,7 +25,8 @@ from facelib import FaceType
 from models import ModelBase
 from samplelib import SampleGeneratorFace, SampleProcessor
 
-from .pia_net import SimSwapGenerator, IDVector, ArcFaceTorch, load_simswap_state
+from .pia_net import (SimSwapGenerator, IDVector, ArcFaceTorch, load_simswap_state,
+                      SimSwapDiscriminator, SimSwapPairs)
 
 
 class PIAModel(ModelBase):
@@ -113,7 +114,8 @@ class PIAModel(ModelBase):
             _opt_map = {'adam': nn.Adam, 'adabelief': nn.AdaBelief, 'lion': nn.Lion}
             _opt_class = _opt_map.get(_opt_name, nn.AdaBelief)
             if self.pretrain:
-                # 预训练：身份向量是 ArcFace 现算的，只有生成器参与训练
+                # 预训练 = SimSwap 配方：只有生成器，Adam beta1=0.5（官方 train.py 同款）
+                _opt_class = nn.Adam
                 _trainable = list(self.generator.get_weights())
             else:
                 _trainable = list(self.id_src.get_weights()) + list(self.id_dst.get_weights())
@@ -127,10 +129,34 @@ class PIAModel(ModelBase):
             _lr = float(self.options.get('lr', 5e-5) or 5e-5)
             _lr_dropout = 0.3 if (str(self.options.get('lr_dropout', 'n')) in ('y', 'cpu')
                                   and not self.pretrain) else 1.0
-            self.src_dst_opt = _opt_class(
-                _trainable, lr=_lr, name='src_dst_opt',
-                lr_dropout=_lr_dropout, clipnorm=_clipnorm)
+            _opt_kw = dict(lr=_lr, name='src_dst_opt', lr_dropout=_lr_dropout, clipnorm=_clipnorm)
+            if _opt_class is nn.Adam:
+                _opt_kw['beta_1'] = 0.5 if self.pretrain else 0.9
+            self.src_dst_opt = _opt_class(_trainable, **_opt_kw)
             self.model_filename_list += [[self.src_dst_opt, 'src_dst_opt.pth']]
+
+            # ---- 预训练（SimSwap 配方）：判别器 D1/D2 + 同身份配对取样器 ----
+            self._ss_pairs = None
+            if self.pretrain:
+                _pt_dir = Path(str(self.get_pretraining_data_path() or self.training_data_dst_path))
+                if _pt_dir.suffix.lower() == '.pak':
+                    _pt_dir = _pt_dir.parent
+                _nn = _pt_dir.parent / (_pt_dir.name + '_nn.npz')
+                if not _nn.is_file():
+                    raise RuntimeError(
+                        'PIA 预训练缺同身份近邻表 %s —— 先跑 python app/tools/pia_identities.py %s'
+                        % (_nn, _pt_dir))
+                self._ss_pairs = SimSwapPairs(str(_pt_dir), str(_nn),
+                                              resolution=self.resolution,
+                                              batch_size=self.get_batch_size())
+                self.d1 = SimSwapDiscriminator(input_nc=3, use_sigmoid=False).to(self.device)
+                self.d2 = SimSwapDiscriminator(input_nc=3, use_sigmoid=False).to(self.device)
+                self._ss_pool = torch.nn.AvgPool2d(3, stride=2, padding=1, count_include_pad=False)
+                self._ss_step = 0
+                _dparams = list(self.d1.get_weights()) + list(self.d2.get_weights())
+                self.d_opt = nn.Adam(_dparams, lr=_lr, name='d_opt', beta_1=0.5, beta_2=0.999)
+                self.model_filename_list += [[self.d1, 'd1.pth'], [self.d2, 'd2.pth'],
+                                             [self.d_opt, 'd_opt.pth']]
 
             # ---- 数据生成器（与旧 PIA 同一套样本规格；mask 样本只为了生成器兼容，损失不用）----
             cpu_count = min(multiprocessing.cpu_count(), 8)
@@ -387,7 +413,65 @@ class PIAModel(ModelBase):
             return x
         return torch.from_numpy(x).float().to(self.device)
 
+    def _ss_one_step(self):
+        """SimSwap 的训练配方（照官方 train.py：一次 step = 1 次 G 更新 + 1 次 D 更新）。
+
+        · 同身份两张图：img_att 当几何输入，img_id 给 ArcFace latent（L2 归一化）；
+          奇数步把 batch 内的 latent 打乱（train.py 里的 randindex）。
+        · G：hinge GAN（D1 原图 + D2 AvgPool 下采样）、feature matching（L1，λ=10）、
+          ID loss（1−cos，λ=20）、偶数步再加 Rec（L1(fake, img_att)，λ=10）。
+        · D：hinge（real / fake 双尺度），Adam β1=0.5，lr 用 options.lr（官方是 2e-4）。
+        """
+        att_np, id_np = self._ss_pairs.next_batch()
+        img_att = torch.from_numpy(att_np).float().to(self.device)
+        img_id = torch.from_numpy(id_np).float().to(self.device)
+        arc = self._get_arcface()
+        with torch.no_grad():
+            latent = arc.embed(img_id)
+        if self._ss_step % 2 == 1:
+            latent = latent[torch.randperm(latent.shape[0], device=latent.device)]
+
+        fake = self._gen(img_att, latent)
+
+        # ---------- G ----------
+        self.src_dst_opt.zero_grad()
+        f1 = self.d1(fake)
+        f2 = self.d2(self._ss_pool(fake))
+        with torch.no_grad():
+            r1 = self.d1(img_att)
+            r2 = self.d2(self._ss_pool(img_att))
+        loss_gan = -(f1[-1].mean() + f2[-1].mean()) * 0.5
+        loss_feat = 0.0
+        feat_w = 4.0 / (4 + 1)
+        for j in range(len(f1) - 1):
+            loss_feat = loss_feat + 0.5 * feat_w * (
+                F.l1_loss(f1[j], r1[j].detach()) + F.l1_loss(f2[j], r2[j].detach()))
+        loss_feat = loss_feat * 10.0
+        loss_id = (1.0 - (arc.embed(fake) * latent).sum(dim=1)).mean() * 20.0
+        loss_g = loss_gan + loss_feat + loss_id
+        if self._ss_step % 2 == 0:
+            loss_g = loss_g + F.l1_loss(fake, img_att) * 10.0
+        loss_g.backward()
+        self.src_dst_opt.step()
+
+        # ---------- D（重新前向，梯度要流到 D 上）----------
+        self.d_opt.zero_grad()
+        fake_d = fake.detach()
+        p1f = self.d1(fake_d)[-1]
+        p2f = self.d2(self._ss_pool(fake_d))[-1]
+        p1r = self.d1(img_att)[-1]
+        p2r = self.d2(self._ss_pool(img_att))[-1]
+        loss_d = (F.relu(1.0 - p1r).mean() + F.relu(1.0 + p1f).mean()
+                  + F.relu(1.0 - p2r).mean() + F.relu(1.0 + p2f).mean()) * 0.5
+        loss_d.backward()
+        self.d_opt.step()
+
+        self._ss_step += 1
+        return (float((loss_g + loss_d).item()), float(loss_g.item()), float(loss_d.item()))
+
     def train_one_step(self, warped_src, target_src, warped_dst=None, target_dst=None):
+        if self.pretrain and getattr(self, '_ss_pairs', None) is not None:
+            return self._ss_one_step()
         ws = self.tensor_from_np(warped_src)
         ts = self.tensor_from_np(target_src)
         wd = self.tensor_from_np(warped_dst) if warped_dst is not None else None
@@ -436,6 +520,22 @@ class PIAModel(ModelBase):
 
     # ========== preview / merge ==========
     def onGetPreview(self, samples, for_history=False):
+        if self.pretrain and getattr(self, '_ss_pairs', None) is not None:
+            # 预训练预览（SimSwap 配方）：[几何输入 img_att | 换身份结果 | 身份来源 img_id | img_id 重建]
+            att_np, id_np = self._ss_pairs.next_batch()
+            att = torch.from_numpy(att_np).float().to(self.device)
+            idv = torch.from_numpy(id_np).float().to(self.device)
+            with torch.no_grad():
+                lat = self._get_arcface().embed(idv)
+                fake = self._gen(att, lat)
+                fake2 = self._gen(idv, lat)
+            A = np.clip(nn.to_data_format(att_np, 'NHWC', self.model_data_format), 0.0, 1.0)
+            I = np.clip(nn.to_data_format(id_np, 'NHWC', self.model_data_format), 0.0, 1.0)
+            FA = np.clip(nn.to_data_format(fake.cpu().float().numpy(), 'NHWC', self.model_data_format), 0.0, 1.0)
+            FI = np.clip(nn.to_data_format(fake2.cpu().float().numpy(), 'NHWC', self.model_data_format), 0.0, 1.0)
+            n = min(4, att_np.shape[0])
+            st = [np.concatenate((A[i], FA[i], I[i], FI[i]), axis=1) for i in range(n)]
+            return [('PIA pretrain preview', np.concatenate(st, axis=0))]
         (ws, ts) = samples[0][0], samples[0][1]
         (wd, td) = samples[1][0], samples[1][1]
         with torch.no_grad():
