@@ -30,6 +30,8 @@ MODEL_SPECS = [
     ("tinymog",  ["tinymog.onnx"], False),
     ("retinaface_10g", ["retinaface_10g.onnx"], False),
     ("insightface_2d106", ["insightface_2d106.onnx"], False),
+    # HRFFA 高角度鲁棒 68 点（替代 2D106，整头/粗裁方图输入，动态 batch）
+    ("hrffa68", ["hrffa_vitt_ibug68_256.onnx"], False),
     # 人脸特征（身份聚类用）：13 MB，比 r50 快 5 倍
     ("arcface_mbf", ["arcface_mbf.onnx"], False),
 ]
@@ -47,6 +49,7 @@ PROFILES = {
     # 检测/关键点模型也是动态输入（batch 或 H/W），我们永远只喂固定尺寸 → 单档位
     "retinaface_10g": [(1, 3, 640, 640), (1, 3, 640, 640), (1, 3, 640, 640)],
     "insightface_2d106": [(1, 3, 192, 192), (8, 3, 192, 192), (8, 3, 192, 192)],   # batch 上限 8,
+    "hrffa68": [(1, 3, 256, 256), (8, 3, 256, 256), (8, 3, 256, 256)],
     # 特征提取按 bs=32 跑；min 给 1，单张时也能用同一份引擎
     "arcface_mbf": [(1, 3, 112, 112), (32, 3, 112, 112), (32, 3, 112, 112)],
 }

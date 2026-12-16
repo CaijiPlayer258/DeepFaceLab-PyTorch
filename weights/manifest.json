@@ -125,6 +125,12 @@
    "group": "legacy"
   },
   {
+   "path": "hrffa_vitt_ibug68_256.onnx",
+   "size": 35805656,
+   "sha256": "579effd57896d9a8477a1604648c58459005eb76403bd3d72530dfa38352ee84",
+   "group": "core"
+  },
+  {
    "path": "insightface_2d106.onnx",
    "size": 5030888,
    "sha256": "f001b856447c413801ef5c42091ed0cd516fcd21f2d6b79635b1e733a7109dbf",

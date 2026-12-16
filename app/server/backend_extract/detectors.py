@@ -176,6 +176,16 @@ def _get_landmarks106():
         return _lm106_cache["m"]
     _lm106_cache["tried"] = True
     try:
+        from .._landmarks_hrffa import HRFFA68, MODEL_FILE, use_hrffa
+        if use_hrffa():
+            cand = _detector_path(MODEL_FILE)
+            if cand is not None:
+                _lm106_cache["m"] = HRFFA68(str(cand), workspace=WORKSPACE,
+                                            engine_name="hrffa68")
+                return _lm106_cache["m"]
+    except Exception:
+        pass
+    try:
         from .._landmarks106 import InsightFace106
         cand = _detector_path("insightface_2d106.onnx")
         if cand is not None:
