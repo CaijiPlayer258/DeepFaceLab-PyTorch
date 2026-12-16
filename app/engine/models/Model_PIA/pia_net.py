@@ -1,18 +1,17 @@
 # -*- coding: utf-8 -*-
-"""PIA —— SimSwap 结构：Encoder → ID Injection Module（AdaIN 残差块）→ Decoder。
+"""PIA —— SimSwap 结构（官方 Generator_Adain_Upsample）+ 模型内可学习身份向量。
 
-对照 SimSwap（Chen et al., CVPRW 2021）：
-  · 身份注入模块夹在 Encoder 和 Decoder 之间；
-  · 注入块是残差块，BN 换成 AdaIN —— 由身份向量 v 线性生成 gamma/beta，
-    对特征做逐通道的缩放 / 平移；
-  · 与 SimSwap 的不同：SimSwap 的 v 是 ArcFace 从 source 图里现算的；
-    这里 v 是模型内的**可学习参数**（IDVector），推理只喂 DST 一张图。
+网络定义逐层照搬 SimSwap（neuralchen/SimSwap, models/fs_networks.py）：
+    Generator_Adain_Upsample(input_nc=3, output_nc=3, latent_size=512, n_blocks=9, deep=False)
+      first_layer → down1 → down2 → down3 → 9 × ResnetBlock_Adain → up3 → up2 → up1 → last_layer
+    每个 ResnetBlock_Adain 的 style = ApplyStyle：Linear(512 → 2·C) 出 gamma/beta，逐通道仿射。
 
-对外：
-  IDBlock(ch, id_dim)              单个 AdaIN 残差块（SimSwap 的 ID-Block）
-  IDInjection(ch, id_dim, n)       n 个 IDBlock 堆叠（ID Injection Module）
-  IDVector(dim)                    可学习身份向量（nn.ModelBase，可存读权重）
-  ArcFaceTorch                     冻结的 ArcFace（onnx→torch），只用于身份损失
+和 SimSwap 的差别：
+  · SimSwap 的 latent 是 ArcFace(source 图) 现算的外部向量；
+    这里 latent 是模型内的可学习向量（IDVector: id_src / id_dst），推理只喂 DST 一张图；
+  · 没有 mask 输出（合成用 XSeg 等外部遮罩）。
+
+权重：键名结构与官方 simswap_256.pth 完全一致，可直接 load_state_dict。
 """
 from __future__ import annotations
 
@@ -24,79 +23,174 @@ from contextlib import nullcontext
 from core.leras.nn import nn
 
 
-class IDBlock(nn.ModelBase):
-    """SimSwap 的 ID-Block：残差块，BN 换成 AdaIN(v)。"""
+class InstanceNorm(torch_nn.Module):
+    """SimSwap 的 InstanceNorm（无参数，按通道均值/方差归一化）。"""
 
-    def __init__(self, ch, id_dim, **kwargs):
-        self.ch = int(ch)
-        self.id_dim = int(id_dim)
-        super().__init__(**kwargs)
+    def __init__(self, epsilon=1e-8):
+        super().__init__()
+        self.epsilon = epsilon
 
-    def on_build(self):
-        self.conv1 = nn.Conv2D(self.ch, self.ch, kernel_size=3, padding='SAME')
-        self.adain1 = nn.AdaIN(self.ch, self.id_dim)
-        self.conv2 = nn.Conv2D(self.ch, self.ch, kernel_size=3, padding='SAME')
-        self.adain2 = nn.AdaIN(self.ch, self.id_dim)
-
-    def forward(self, x, v):
-        # 注入块统一在 fp32 跑：AdaIN 的 gamma/beta 是 matmul，半精度下不稳；
-        # 出口按原 dtype 还回去（bf16 autocast 下不改变外部 dtype）。
-        x32 = x.float()
-        v32 = v.float()
-        h = self.conv1(x32)
-        h = self.adain1((h, v32))
-        h = F.leaky_relu(h, 0.1)
-        h = self.conv2(h)
-        h = self.adain2((h, v32))
-        return (x32 + h).to(x.dtype)
+    def forward(self, x):
+        x = x - torch.mean(x, (2, 3), True)
+        tmp = torch.mul(x, x)
+        tmp = torch.rsqrt(torch.mean(tmp, (2, 3), True) + self.epsilon)
+        return x * tmp
 
 
-class IDInjection(nn.ModelBase):
-    """身份注入模块（SimSwap 的 ID Injection Module）：n 个 IDBlock 串起来。"""
+class ApplyStyle(torch_nn.Module):
+    """SimSwap 的 ApplyStyle：latent → Linear → gamma/beta 逐通道仿射。"""
 
-    def __init__(self, ch, id_dim, n_blocks=4, **kwargs):
-        self.ch = int(ch)
-        self.id_dim = int(id_dim)
-        self.n_blocks = int(n_blocks)
-        super().__init__(**kwargs)
+    def __init__(self, latent_size, channels):
+        super().__init__()
+        self.linear = torch_nn.Linear(latent_size, channels * 2)
 
-    def on_build(self):
-        self.blocks = [IDBlock(self.ch, self.id_dim) for _ in range(self.n_blocks)]
+    def forward(self, x, latent):
+        style = self.linear(latent)
+        shape = [-1, 2, x.size(1), 1, 1]
+        style = style.view(shape)
+        return x * (style[:, 0] * 1 + 1.0) + style[:, 1] * 1
 
-    def forward(self, x, v):
-        for b in self.blocks:
-            x = b(x, v)
+
+class ResnetBlock_Adain(torch_nn.Module):
+    """SimSwap 的 ResnetBlock_Adain：conv → InstanceNorm → ApplyStyle → act → conv → ... → 残差。"""
+
+    def __init__(self, dim, latent_size, padding_type, activation=torch_nn.ReLU(True)):
+        super().__init__()
+
+        p = 0
+        conv1 = []
+        if padding_type == 'reflect':
+            conv1 += [torch_nn.ReflectionPad2d(1)]
+        elif padding_type == 'replicate':
+            conv1 += [torch_nn.ReplicationPad2d(1)]
+        elif padding_type == 'zero':
+            p = 1
+        else:
+            raise NotImplementedError('padding [%s] is not implemented' % padding_type)
+        conv1 += [torch_nn.Conv2d(dim, dim, kernel_size=3, padding=p), InstanceNorm()]
+        self.conv1 = torch_nn.Sequential(*conv1)
+        self.style1 = ApplyStyle(latent_size, dim)
+        self.act1 = activation
+
+        p = 0
+        conv2 = []
+        if padding_type == 'reflect':
+            conv2 += [torch_nn.ReflectionPad2d(1)]
+        elif padding_type == 'replicate':
+            conv2 += [torch_nn.ReplicationPad2d(1)]
+        elif padding_type == 'zero':
+            p = 1
+        else:
+            raise NotImplementedError('padding [%s] is not implemented' % padding_type)
+        conv2 += [torch_nn.Conv2d(dim, dim, kernel_size=3, padding=p), InstanceNorm()]
+        self.conv2 = torch_nn.Sequential(*conv2)
+        self.style2 = ApplyStyle(latent_size, dim)
+
+    def forward(self, x, dlatents_in_slice):
+        y = self.conv1(x)
+        y = self.style1(y, dlatents_in_slice)
+        y = self.act1(y)
+        y = self.conv2(y)
+        y = self.style2(y, dlatents_in_slice)
+        return x + y
+
+
+class SimSwapGenerator(nn.Saveable, torch_nn.Module):
+    """SimSwap 的 Generator_Adain_Upsample（n_blocks=9, deep=False 与 256 权重一致）。
+
+    get_weights 返回 list(parameters()) → Saveable 的存/读接口（.pth zip）直接可用。
+    """
+
+    def __init__(self, input_nc=3, output_nc=3, latent_size=512, n_blocks=9, deep=False):
+        torch_nn.Module.__init__(self)
+        nn.Saveable.__init__(self, name='generator')
+        activation = torch_nn.ReLU(True)
+        norm_layer = torch_nn.BatchNorm2d
+        padding_type = 'reflect'
+        self.deep = deep
+
+        self.first_layer = torch_nn.Sequential(
+            torch_nn.ReflectionPad2d(3),
+            torch_nn.Conv2d(input_nc, 64, kernel_size=7, padding=0),
+            norm_layer(64), activation)
+        self.down1 = torch_nn.Sequential(
+            torch_nn.Conv2d(64, 128, kernel_size=3, stride=2, padding=1),
+            norm_layer(128), activation)
+        self.down2 = torch_nn.Sequential(
+            torch_nn.Conv2d(128, 256, kernel_size=3, stride=2, padding=1),
+            norm_layer(256), activation)
+        self.down3 = torch_nn.Sequential(
+            torch_nn.Conv2d(256, 512, kernel_size=3, stride=2, padding=1),
+            norm_layer(512), activation)
+        if self.deep:
+            self.down4 = torch_nn.Sequential(
+                torch_nn.Conv2d(512, 512, kernel_size=3, stride=2, padding=1),
+                norm_layer(512), activation)
+
+        BN = []
+        for _ in range(int(n_blocks)):
+            BN.append(ResnetBlock_Adain(512, latent_size=latent_size,
+                                        padding_type=padding_type, activation=activation))
+        self.BottleNeck = torch_nn.Sequential(*BN)
+
+        if self.deep:
+            self.up4 = torch_nn.Sequential(
+                torch_nn.Upsample(scale_factor=2, mode='bilinear', align_corners=False),
+                torch_nn.Conv2d(512, 512, kernel_size=3, stride=1, padding=1),
+                norm_layer(512), activation)
+        self.up3 = torch_nn.Sequential(
+            torch_nn.Upsample(scale_factor=2, mode='bilinear', align_corners=False),
+            torch_nn.Conv2d(512, 256, kernel_size=3, stride=1, padding=1),
+            norm_layer(256), activation)
+        self.up2 = torch_nn.Sequential(
+            torch_nn.Upsample(scale_factor=2, mode='bilinear', align_corners=False),
+            torch_nn.Conv2d(256, 128, kernel_size=3, stride=1, padding=1),
+            norm_layer(128), activation)
+        self.up1 = torch_nn.Sequential(
+            torch_nn.Upsample(scale_factor=2, mode='bilinear', align_corners=False),
+            torch_nn.Conv2d(128, 64, kernel_size=3, stride=1, padding=1),
+            norm_layer(64), activation)
+        self.last_layer = torch_nn.Sequential(
+            torch_nn.ReflectionPad2d(3),
+            torch_nn.Conv2d(64, output_nc, kernel_size=7, padding=0),
+            torch_nn.Tanh())
+
+    def forward(self, input, dlatents):
+        x = self.first_layer(input)
+        x = self.down1(x)
+        x = self.down2(x)
+        x = self.down3(x)
+        if self.deep:
+            x = self.down4(x)
+        for i in range(len(self.BottleNeck)):
+            x = self.BottleNeck[i](x, dlatents)
+        if self.deep:
+            x = self.up4(x)
+        x = self.up3(x)
+        x = self.up2(x)
+        x = self.up1(x)
+        x = self.last_layer(x)
+        x = (x + 1) / 2
         return x
 
+    def get_weights(self):
+        return list(self.parameters())
 
-class _ParamVec(nn.LayerBase):
-    """单个可训练向量层（LayerBase 的 get_weights 负责存读）。"""
 
-    def __init__(self, dim, name=None, **kwargs):
-        self.dim = int(dim)
-        super().__init__(name=name, **kwargs)
+class IDVector(nn.Saveable, torch_nn.Module):
+    """可学习的身份向量（SimSwap 的 latent 换成模型参数）。"""
 
-    def build_weights(self):
-        dev = getattr(nn, 'device', None)
-        self.v = torch_nn.Parameter(torch.zeros(self.dim, device=dev))
+    def __init__(self, dim=512, name='id'):
+        torch_nn.Module.__init__(self)
+        nn.Saveable.__init__(self, name=name)
+        self.v = torch_nn.Parameter(torch.zeros(dim))
         torch_nn.init.normal_(self.v, mean=0.0, std=0.01)
 
     def forward(self):
         return self.v.view(1, -1)
 
-
-class IDVector(nn.ModelBase):
-    """可学习的身份向量（SimSwap 的 v_S 改成模型内的参数）。"""
-
-    def __init__(self, dim=512, **kwargs):
-        self.dim = int(dim)
-        super().__init__(**kwargs)
-
-    def on_build(self):
-        self.vec = _ParamVec(self.dim)
-
-    def forward(self):
-        return self.vec()
+    def get_weights(self):
+        return [self.v]
 
 
 class ArcFaceTorch:
@@ -132,3 +226,12 @@ class ArcFaceTorch:
         with ctx:
             e = self.net(x)
         return F.normalize(e, dim=1)
+
+
+def load_simswap_state(generator, pth_path):
+    """把官方 SimSwap 的 simswap_256.pth 灌进 SimSwapGenerator（键名一致，直接 load）。"""
+    st = torch.load(str(pth_path), map_location='cpu')
+    if isinstance(st, dict) and 'state_dict' in st and 'first_layer.1.weight' not in st:
+        st = st['state_dict']
+    missing, unexpected = generator.load_state_dict(st, strict=False)
+    return list(missing), list(unexpected)

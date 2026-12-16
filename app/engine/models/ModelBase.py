@@ -1640,6 +1640,7 @@ class ModelBase(object):
         'pia_cycle_power': 'PIA循环一致',
         'pia_id_dim': 'PIA身份维度', 'pia_id_blocks': 'PIA注入块数',
         'pia_id_power': 'PIA身份损失',
+        'pia_recon_power': 'PIA重建权重', 'pia_train_generator': 'PIA训练生成器',
         # 冻结层
         'freeze_encoder': '冻结编码器', 'freeze_inter': '冻结中间',
         'freeze_inter_AB': '冻结inter_AB', 'freeze_inter_B': '冻结inter_B',
