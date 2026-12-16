@@ -131,6 +131,8 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
     need_canvas = bool(getattr(primary, "needs_canvas", False))
 
     lm106 = _get_landmarks106()
+    # 日志里的模型名：默认 HRFFA，DFL_LANDMARKS=106 时还是 2D106
+    _lm_name = "HRFFA" if getattr(lm106, "source", "") == "hrffa" else "2D106"
 
     # ---------------- 对齐模式 ----------------
     # DFL_ALIGN=68（默认）：5 点只算「宽松粗裁」→ 2D106 出 106 点 → 挑 68 → 回原图 →
@@ -167,12 +169,12 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
               "这条路上的输出没有 68 点关键点（landmarks_source=none），"
               "4.0 引擎的 SampleLoader / Sorter 读不到 landmarks —— 要训练就别用它。")
     elif lm106 is None:
-        _log("[align] 失败风险：DFL_ALIGN=68 但 2D106 模型不可用"
-              "（weights/insightface_2d106.onnx 不存在或加载失败）："
+        _log("[align] 失败风险：DFL_ALIGN=68 但 68 点模型不可用"
+              "（weights/hrffa_vitt_ibug68_256.onnx 或 insightface_2d106.onnx 不存在或加载失败）："
               "本次每一张脸都会跳过并计入 skipped，绝不退回 5 点。")
     else:
-        _log("[align] 对齐模式：68 点仿射（5 点粗裁 %dpx ×%.2f → 2D106 → 终裁）"
-              % (COARSE_SIZE, 1.30))
+        _log("[align] 对齐模式：68 点仿射（5 点粗裁 %dpx ×%.2f → %s → 终裁）"
+              % (COARSE_SIZE, 1.30, _lm_name))
 
     face_dir.mkdir(parents=True, exist_ok=True)
 

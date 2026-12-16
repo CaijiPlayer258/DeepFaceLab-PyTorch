@@ -2229,6 +2229,17 @@ def _landmarks_model():
         return _LM106["m"]
     _LM106["tried"] = True
     try:
+        from .._landmarks_hrffa import HRFFA68, MODEL_FILE, use_hrffa
+        from .._paths import weights_dir
+        if use_hrffa():
+            for base in (weights_dir(), Path(__file__).resolve().parents[3] / "weights"):
+                cand = Path(base) / MODEL_FILE
+                if cand.is_file():
+                    _LM106["m"] = HRFFA68(str(cand))
+                    return _LM106["m"]
+    except Exception:
+        traceback.print_exc()
+    try:
         from .._landmarks106 import InsightFace106
         from .._paths import weights_dir
         # 平铺布局：<weights>/insightface_2d106.onnx；老的分目录布局作兜底
