@@ -1954,7 +1954,9 @@
       if (!r.ok) return r.json().then(function (d) { throw new Error(d.detail || "打开失败"); });
       return r.json();
     }).then(function (d) {
-      frame.src = "/mask-editor/index.html?dir=" + encodeURIComponent(d.path);
+      var _th = document.documentElement.getAttribute("data-theme") || "light";
+      frame.src = "/mask-editor/index.html?theme=" + encodeURIComponent(_th)
+                + "&dir=" + encodeURIComponent(d.path);
       if (empty) empty.classList.add("hide");
       if (st) { st.classList.add("on"); st.innerHTML = "<i></i>" + d.count + " 张"; }
       toast("已打开", d.path + " · " + d.count + " 张", "success");

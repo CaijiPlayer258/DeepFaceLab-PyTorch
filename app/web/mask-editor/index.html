@@ -7,6 +7,29 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>Mask Processor</title>
+  <!-- ★ 主题必须在**第一次绘制之前**定下来。
+       以前这段逻辑在 body 末尾（第 578 行那个 IIFE），默认 th="light" —— iframe
+       加载时先按浅色画一帧，父窗口 postMessage 到了才切深色。深色模式下就是
+       每次进页面闪一下白。
+       这里提前到 <head>、在 CSS 之前执行：先看 ?theme=，再看 localStorage
+       （和主站同源，dfl-theme 就是主站写的那份），都没有才用 light。 -->
+  <script>
+  (function () {
+    var th = "light";
+    try {
+      var p = new URLSearchParams(location.search);
+      var q = p.get("theme");
+      if (q === "dark" || q === "light") { th = q; }
+      else {
+        var ls = localStorage.getItem("dfl-theme");
+        if (ls === "dark" || ls === "light") th = ls;
+      }
+    } catch (e) {}
+    var root = document.documentElement;
+    root.setAttribute("data-theme", th);
+    if (th === "dark") root.classList.add("dark");
+  })();
+  </script>
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="css/theme-41.css?v=11">
 </head>
@@ -575,12 +598,9 @@ window.addEventListener("message", function (e) {
     }
   }
 });
-(function () {
-  var th = "light";
-  try { var p = new URLSearchParams(location.search); if (p.get("theme")) th = p.get("theme"); } catch (e) {}
-  document.documentElement.setAttribute("data-theme", th);
-  document.documentElement.classList.toggle("dark", th === "dark");
-})();
+/* 主题已经在 <head> 里提前设好了（见文件顶部的注释）——这里原来那个 IIFE
+   把 th 写成默认 "light" 再无条件写入 data-theme，会把 head 设好的 dark 冲掉，
+   等于白闪一次。删掉。 */
 </script>
 <script>
 /* 顶栏动作 */

@@ -601,8 +601,13 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
                     with lock:
                         stats["bad_len"] = int(stats.get("bad_len") or 0) + 1
                     continue
-                frame = cv2.cvtColor(np.frombuffer(raw, np.uint8).reshape(H * 3 // 2, W),
-                                     cv2.COLOR_YUV2BGR_NV12)
+                # ★ NV12 → BGR 不在这一层做。以前串在解码线程里：
+                #     4K 实测 ffmpeg 解码+读管道 78ms/帧 + cvtColor 12.7ms/帧 → 91ms，
+                #   而检测线程只要 ~10ms，大部分时间在等 deque。现在把转换挪到
+                #   _detect_batch（检测线程），两边就能并行 —— 解码只管读，转换+检测
+                #   在另一条线程里跑，整个链路由 max(78, 26) 决定而不是 78+13+10。
+                #   （换算成 8K 收益更大：cvtColor 在 33M 像素上是 ~90ms 量级。）
+                frame = raw
             if idx not in done_idx:
                 put((idx, frame))
             idx += 1
@@ -640,6 +645,19 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
         """
         if not batch:
             return []
+        # ★ NV12 → BGR 在这里（检测线程）做，不在 _decode（解码线程）。
+        #   原地替换 batch[i]，下游 `_emit` 拿到的就是 BGR。
+        #   目录模式传进来的是 ndarray（已经是 BGR），跳过。
+        if not isinstance(batch[0][1], np.ndarray):
+            for _i, (_ix, _raw) in enumerate(batch):
+                try:
+                    _bgr = cv2.cvtColor(
+                        np.frombuffer(_raw, np.uint8).reshape(H * 3 // 2, W),
+                        cv2.COLOR_YUV2BGR_NV12)
+                except Exception as _e:            # noqa: BLE001
+                    _warn_detect(_ix, _e)
+                    _bgr = np.zeros((H, W, 3), np.uint8)
+                batch[_i] = (_ix, _bgr)
         if need_canvas:
             items = [(b[1], *_canvas(b[1])) for b in batch]
             try:

@@ -595,7 +595,11 @@
       if (mk && mk.src.indexOf("dir=") < 0) {
         var ws = (STATE && STATE.runtime && STATE.runtime.workspace) || "";
         var dir = ws ? (ws + "\\data_src\\aligned") : "workspace\\data_src\\aligned";
-        mk.src = "/mask-editor/index.html?dir=" + encodeURIComponent(dir);
+        /* 带上 theme：iframe 加载时就是深色，不用等 postMessage（以前那一帧是浅色，闪白）。
+           文档内部 head 里也会读 localStorage 兜底，两重保险。 */
+        var _th = document.documentElement.getAttribute("data-theme") || "light";
+        mk.src = "/mask-editor/index.html?theme=" + encodeURIComponent(_th)
+               + "&dir=" + encodeURIComponent(dir);
       }
       /* 权重分包门控：进页按 /api/weights/status 决定 SAM 那三块能不能用 */
       if (window.WKG && window.WKG.enter) window.WKG.enter();
