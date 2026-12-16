@@ -498,11 +498,10 @@ class PIAModel(ModelBase):
         if _id_p > 0.0 and 'pred_swap' in fw:
             _arc = self._get_arcface()
             if _arc is not None:
+                # 身份损失只作用在换脸输出上：src-src / dst-dst 两条的重建支路会
+                # 把 id 向量往“重建最优”拉，和换脸目标冲突（实测反而降）。
                 _e_src = _arc.embed(ts)
-                _lid = self._id_cos(_arc.embed(fw['pred_src_src']), _e_src)
-                _lid = _lid + self._id_cos(_arc.embed(fw['pred_swap']), _e_src)
-                if td is not None and 'pred_dst_dst' in fw:
-                    _lid = _lid + self._id_cos(_arc.embed(fw['pred_dst_dst']), _arc.embed(td))
+                _lid = self._id_cos(_arc.embed(fw['pred_swap']), _e_src)
                 loss_dst = loss_dst + _id_p * _lid
 
         _cyc_p = float(self.options.get('pia_cycle_power', 0.0) or 0.0)
@@ -513,7 +512,12 @@ class PIAModel(ModelBase):
         self.src_dst_opt.zero_grad()
         loss.backward()
         self.src_dst_opt.step()
-        return float(loss.item()), float(loss_src.item()), float(loss_dst.item())
+        def _f(x):
+            try:
+                return float(x.item())
+            except Exception:
+                return float(x)
+        return _f(loss), _f(loss_src), _f(loss_dst)
 
     def onTrainOneIter(self):
         samples = self.generate_next_samples()
