@@ -177,14 +177,18 @@ class PIAModel(ModelBase):
                 output_sample_types=_out, generators_count=generators_count)
             self.set_training_data_generators([_gen_src, _gen_dst])
 
-        # ---- 权重：已有存档就读档；首次运行灌 SimSwap 预训练 ----
+        # ---- 权重：已有存档就读档；没有 generator.pth 才灌 SimSwap 预训练 ----
+        # 注意：不能靠 is_first_run()（那是 iter==0）—— 界面 /api/models/create 建的
+        # dat 是 iter=1，is_first_run() 恒 False，预训练就永远加载不上（踩过）。
+        _has_gen = Path(self.get_strpath_storage_for_file('generator.pth')).is_file()
         for _model, _fn in self.model_filename_list:
             if not self.is_first_run():
                 _model.load_weights(str(Path(self.get_strpath_storage_for_file(_fn))))
             else:
                 _model.init_weights()
-        if self.is_first_run():
+        if not _has_gen:
             self._try_load_simswap_pretrained()
+            self._init_id_vectors_from_data()
 
     def _try_load_simswap_pretrained(self):
         """首次运行：把 simswap_256.pth 灌进 generator（键名一致 → 直接 load）。"""
@@ -208,6 +212,81 @@ class PIAModel(ModelBase):
         except Exception as _e:                                   # noqa: BLE001
             io.log_info('[PIA] SimSwap 预训练加载失败：%s' % _e)
 
+    def _init_id_vectors_from_data(self):
+        """用数据集的 ArcFace 均值初始化 id_src / id_dst。
+
+        预训练生成器（SimSwap）的 latent 是 ArcFace embedding（L2 归一化）——
+        随机 N(0,0.01) 的向量喂进去出来的是一团噪声（实测预览就是这样）。
+        所以首次运行拿数据集里若干张图的 embedding 取平均当起点。
+        """
+        try:
+            arc = self._get_arcface()
+            if arc is None:
+                return
+            import glob as _glob
+            import cv2 as _cv2
+
+            def _mean_emb(path):
+                if not path:
+                    return None
+                from pathlib import Path as _P
+                p = str(path)
+                imgs = []
+                _samples = None
+                try:
+                    _pp = _P(p)
+                    if _pp.is_dir() and (_pp / 'faceset.pak').is_file():
+                        from samplelib.PackedFaceset import PackedFaceset
+                        _samples = PackedFaceset.load(_pp)
+                    elif p.lower().endswith('.pak'):
+                        from samplelib.PackedFaceset import PackedFaceset
+                        _samples = PackedFaceset.load(_P(p).parent)
+                    if _samples:
+                        import numpy as _np
+                        for s in _samples[:64]:
+                            try:
+                                raw = s.read_raw_file()
+                                img = _cv2.imdecode(_np.frombuffer(raw, _np.uint8), _cv2.IMREAD_COLOR)
+                                if img is not None:
+                                    imgs.append(img)
+                            except Exception:
+                                pass
+                    if not imgs:
+                        for f in sorted(_glob.glob(p + '/*.jpg'))[:64]:
+                            img = _cv2.imread(f)
+                            if img is not None:
+                                imgs.append(img)
+                except Exception:
+                    pass
+                if not imgs:
+                    return None
+                vecs = []
+                with torch.no_grad():
+                    for i in range(0, len(imgs), 16):
+                        batch = imgs[i:i + 16]
+                        xs = []
+                        for im in batch:
+                            im = _cv2.resize(im, (224, 224), interpolation=_cv2.INTER_LINEAR)
+                            xs.append((im.astype('float32') / 255.0).transpose(2, 0, 1))
+                        x = torch.from_numpy(np.stack(xs)).float().to(self.device)
+                        vecs.append(arc.embed(x).cpu())
+                e = torch.cat(vecs, 0).mean(0)
+                e = e / (e.norm() + 1e-8)
+                return e
+
+            e_src = _mean_emb(self.training_data_src_path)
+            e_dst = _mean_emb(self.training_data_dst_path)
+            with torch.no_grad():
+                if e_src is not None:
+                    self.id_src.v.data.copy_(e_src.to(self.device))
+                if e_dst is not None:
+                    self.id_dst.v.data.copy_(e_dst.to(self.device))
+            io.log_info('[PIA] 身份向量初始化：src %s / dst %s'
+                        % ('ArcFace均值' if e_src is not None else '随机',
+                           'ArcFace均值' if e_dst is not None else '随机'))
+        except Exception as _e:
+            io.log_info('[PIA] 身份向量初始化失败（保持随机）：%s' % _e)
+
     def get_model_filename_list(self):
         return self.model_filename_list
 
@@ -216,23 +295,32 @@ class PIAModel(ModelBase):
             model.save_weights(self.get_strpath_storage_for_file(filename))
 
     # ========== forward ==========
+    def _gen(self, x, v):
+        """DFL 的图是 BGR、[0,1]；SimSwap 的预训练生成器吃 RGB、[0,1]。
+
+        两处都在这里转：x 翻成 RGB 进生成器，出来再翻回 BGR（损失/预览/合成都是 BGR）。
+        不转的话颜色通道换掉，预训练权重的行为直接歪掉。
+        """
+        y = self.generator(x[:, [2, 1, 0], :, :], v)
+        return y[:, [2, 1, 0], :, :]
+
     def _forward(self, warped_src, warped_dst=None):
         v_src = self.id_src()
         v_dst = self.id_dst()
-        out = {'pred_src_src': self.generator(warped_src, v_src)}
+        out = {'pred_src_src': self._gen(warped_src, v_src)}
         if warped_dst is not None:
-            out['pred_dst_dst'] = self.generator(warped_dst, v_dst)
-            out['pred_swap'] = self.generator(warped_dst, v_src)
+            out['pred_dst_dst'] = self._gen(warped_dst, v_dst)
+            out['pred_swap'] = self._gen(warped_dst, v_src)
         return out
 
     def _cycle_loss(self, target_src, target_dst, weight=1.0):
         v_src = self.id_src()
         v_dst = self.id_dst()
         with torch.no_grad():
-            f = self.generator(target_dst, v_src)
-            g = self.generator(target_src, v_dst)
-        back_d = self.generator(f, v_dst)
-        back_s = self.generator(g, v_src)
+            f = self._gen(target_dst, v_src)
+            g = self._gen(target_src, v_dst)
+        back_d = self._gen(f, v_dst)
+        back_s = self._gen(g, v_src)
         return (F.l1_loss(back_d, target_dst) + F.l1_loss(back_s, target_src)) * weight
 
     def _get_arcface(self):
@@ -281,12 +369,15 @@ class PIAModel(ModelBase):
 
         fw = self._forward(ws, wd)
 
-        loss = 0
+        # 日志 / 状态栏要两个损失（[src_loss][dst_loss]）：前端 ITER_RE 是按两项解析的，
+        # 只回一项的话 iter 永远显示 0。这里 src_loss = 重建项，dst_loss = 身份 + 循环项。
+        loss_src = 0.0
+        loss_dst = 0.0
         _rp = float(self.options.get('pia_recon_power', 10.0) or 0.0)
         if _rp > 0.0:
-            loss = loss + _rp * F.l1_loss(fw['pred_src_src'], ts)
+            loss_src = loss_src + _rp * F.l1_loss(fw['pred_src_src'], ts)
             if td is not None and 'pred_dst_dst' in fw:
-                loss = loss + _rp * F.l1_loss(fw['pred_dst_dst'], td)
+                loss_dst = loss_dst + _rp * F.l1_loss(fw['pred_dst_dst'], td)
 
         _id_p = float(self.options.get('pia_id_power', 10.0) or 0.0)
         if _id_p > 0.0 and 'pred_swap' in fw:
@@ -297,24 +388,25 @@ class PIAModel(ModelBase):
                 _lid = _lid + self._id_cos(_arc.embed(fw['pred_swap']), _e_src)
                 if td is not None and 'pred_dst_dst' in fw:
                     _lid = _lid + self._id_cos(_arc.embed(fw['pred_dst_dst']), _arc.embed(td))
-                loss = loss + _id_p * _lid
+                loss_dst = loss_dst + _id_p * _lid
 
         _cyc_p = float(self.options.get('pia_cycle_power', 0.0) or 0.0)
         if _cyc_p > 0.0 and td is not None:
-            loss = loss + self._cycle_loss(ts, td, weight=_cyc_p)
+            loss_dst = loss_dst + self._cycle_loss(ts, td, weight=_cyc_p)
 
+        loss = loss_src + loss_dst
         self.src_dst_opt.zero_grad()
         loss.backward()
         self.src_dst_opt.step()
-        return float(loss.item())
+        return float(loss.item()), float(loss_src.item()), float(loss_dst.item())
 
     def onTrainOneIter(self):
         samples = self.generate_next_samples()
         ws, ts = samples[0][0], samples[0][1]
         wd = samples[1][0] if len(samples) > 1 and len(samples[1]) > 0 else None
         td = samples[1][1] if wd is not None and len(samples[1]) > 1 else None
-        loss = self.train_one_step(ws, ts, wd, td)
-        return (('loss', loss),)
+        loss, loss_src, loss_dst = self.train_one_step(ws, ts, wd, td)
+        return (('src_loss', loss_src), ('dst_loss', loss_dst))
 
     # ========== preview / merge ==========
     def onGetPreview(self, samples, for_history=False):
@@ -339,7 +431,7 @@ class PIAModel(ModelBase):
         face = nn.to_data_format(face[None, ...], self.model_data_format, 'NHWC')
         face_t = torch.from_numpy(np.ascontiguousarray(face)).float().to(self.device)
         with torch.no_grad():
-            out = self.generator(face_t, self.id_src())
+            out = self._gen(face_t, self.id_src())
         bgr = out.detach().cpu().numpy()
         return nn.to_data_format(bgr, 'NHWC', self.model_data_format)[0]
 
@@ -363,7 +455,7 @@ class PIAModel(ModelBase):
                 self.v = v
 
             def forward(self, x):
-                return self.g(x, self.v)
+                return self.g(x[:, [2, 1, 0], :, :], self.v)[:, [2, 1, 0], :, :]
 
         w = Wrapper(self.generator, _v).eval().to('cpu')
         dummy = torch.randn(1, 3, self.resolution, self.resolution).float()

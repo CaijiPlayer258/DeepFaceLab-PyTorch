@@ -535,11 +535,21 @@ def _train_worker(name: str, cpu_only: bool):
     # 走包装脚本：把 4.0 的 WebUI 和自动开浏览器摘掉，其余照旧
     boot = Path(__file__).resolve().parents[1] / "_dfl_train.py"
     entry = str(boot) if boot.is_file() else str(main_py)
+    # 模型类名从 dat 文件名推（<name>_<class>_data.dat）：以前写死 SAEHD，
+    # 所以 PIA / DFSingle 这些类别的模型根本没法从界面起训。
+    _cls = "SAEHD"
+    try:
+        if dat is not None:
+            _fn = dat.name
+            if _fn.endswith("_data.dat") and _fn.startswith(name + "_"):
+                _cls = _fn[:-len("_data.dat")][len(name) + 1:] or "SAEHD"
+    except Exception:
+        _cls = "SAEHD"
     cmd = [str(py), entry, "train",
            "--training-data-src-dir", src_dir,
            "--training-data-dst-dir", dst_dir,
            "--model-dir", str(WORKSPACE / "model"),
-           "--model", "SAEHD",
+           "--model", _cls,
            "--force-model-name", name,
            "--no-preview",
            "--silent-start",

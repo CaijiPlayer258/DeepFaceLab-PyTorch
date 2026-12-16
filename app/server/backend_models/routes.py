@@ -647,8 +647,10 @@ def model_create(body: dict):
         return body.get(key) if (v is None or v == "") else v
 
     name = _safe_model_name(body.get("name"))
+    # 模型类名（决定 dat 文件名 <name>_<class>_data.dat；引擎按这个后缀选网络）
+    _cls = re.sub(r"[^A-Za-z0-9_]", "", str(body.get("model_class") or "SAEHD")) or "SAEHD"
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    dat_path = MODEL_DIR / (name + "_SAEHD_data.dat")
+    dat_path = MODEL_DIR / (name + "_" + _cls + "_data.dat")
     if dat_path.exists():
         raise HTTPException(409, "已经有同名模型：" + name + "（换个名字，或直接去训练页继续练）")
 
