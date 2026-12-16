@@ -112,13 +112,17 @@ class PIAModel(ModelBase):
             _opt_name = str(self.options.get('optimizer', 'adabelief')).lower()
             _opt_map = {'adam': nn.Adam, 'adabelief': nn.AdaBelief, 'lion': nn.Lion}
             _opt_class = _opt_map.get(_opt_name, nn.AdaBelief)
-            _trainable = list(self.id_src.get_weights()) + list(self.id_dst.get_weights())
-            _train_gen = bool(self.options.get('pia_train_generator', True))
-            if _train_gen:
-                _trainable = _trainable + list(self.generator.get_weights())
+            if self.pretrain:
+                # 预训练：身份向量是 ArcFace 现算的，只有生成器参与训练
+                _trainable = list(self.generator.get_weights())
             else:
-                for _p in self.generator.parameters():
-                    _p.requires_grad_(False)
+                _trainable = list(self.id_src.get_weights()) + list(self.id_dst.get_weights())
+                _train_gen = bool(self.options.get('pia_train_generator', True))
+                if _train_gen:
+                    _trainable = _trainable + list(self.generator.get_weights())
+                else:
+                    for _p in self.generator.parameters():
+                        _p.requires_grad_(False)
             _clipnorm = 1.0 if bool(self.options.get('clipgrad', False)) else 0.0
             _lr = float(self.options.get('lr', 5e-5) or 5e-5)
             _lr_dropout = 0.3 if (str(self.options.get('lr_dropout', 'n')) in ('y', 'cpu')
@@ -131,18 +135,18 @@ class PIAModel(ModelBase):
             # ---- 数据生成器（与旧 PIA 同一套样本规格；mask 样本只为了生成器兼容，损失不用）----
             cpu_count = min(multiprocessing.cpu_count(), 8)
             generators_count = max(1, cpu_count // 2)
-            _rot = float(self.options.get('rotation_range', 10) or 10)
-            _scl = float(self.options.get('scale_range', 0.15) or 0.15)
-            _trn = float(self.options.get('t_range', 0.05) or 0.05)
+            # PIA 的数据管线对照 SimSwap：官方 data_loader_Swapping 只有 ToTensor，
+            # 没有任何几何 / 色彩增强（没有 warp、旋转缩放平移、翻转、HSV、色彩迁移）。
+            # 所以这里单开一套：全部关掉（模型靠 AdaIN 注入身份，几何由输入给，
+            # 再 warp 会把要学的几何搞乱）。数据只用现成的对齐脸。
             _opts = SampleProcessor.Options(
-                rotation_range=[-_rot, _rot], scale_range=[-_scl, _scl],
-                tx_range=[-_trn, _trn], ty_range=[-_trn, _trn],
-                random_flip=self.random_src_flip if hasattr(self, 'random_src_flip') else True,
+                rotation_range=[0, 0], scale_range=[0, 0],
+                tx_range=[0, 0], ty_range=[0, 0],
+                random_flip=False,
             )
             _out = [
                 {'sample_type': SampleProcessor.SampleType.FACE_IMAGE,
-                 'warp': bool(self.options.get('random_warp', True)),
-                 'ct_mode': self.ct_mode, 'transform': True,
+                 'warp': False, 'ct_mode': None, 'transform': True,
                  'channel_type': SampleProcessor.ChannelType.BGR,
                  'face_type': self.face_type, 'data_format': nn.data_format,
                  'resolution': self.resolution},
@@ -166,6 +170,13 @@ class PIAModel(ModelBase):
             ]
             _src_path = self.training_data_src_path
             _dst_path = self.training_data_dst_path
+            if self.pretrain:
+                # 预训练：src / dst 都用预训练集（多身份人脸集），与 SAEHD 同义
+                _pt = self.get_pretraining_data_path() or self.training_data_dst_path
+                _pt = Path(str(_pt))
+                if _pt.suffix.lower() == '.pak':
+                    _pt = _pt.parent
+                _src_path = _dst_path = str(_pt)
             _gen_src = SampleGeneratorFace(
                 _src_path, debug=self.is_debug(), batch_size=self.get_batch_size(),
                 sample_process_options=_opts, output_sample_types=_out,
@@ -173,7 +184,7 @@ class PIAModel(ModelBase):
                 uniform_yaw_distribution=bool(self.options.get('uniform_yaw', False)))
             _gen_dst = SampleGeneratorFace(
                 _dst_path, debug=self.is_debug(), batch_size=self.get_batch_size(),
-                sample_process_options=SampleProcessor.Options(scale_range=[-0.15, 0.15], random_flip=True),
+                sample_process_options=_opts,
                 output_sample_types=_out, generators_count=generators_count)
             self.set_training_data_generators([_gen_src, _gen_dst])
 
@@ -188,7 +199,8 @@ class PIAModel(ModelBase):
                 _model.init_weights()
         if not _has_gen:
             self._try_load_simswap_pretrained()
-            self._init_id_vectors_from_data()
+            if not self.pretrain:
+                self._init_id_vectors_from_data()
 
     def _try_load_simswap_pretrained(self):
         """首次运行：把 simswap_256.pth 灌进 generator（键名一致 → 直接 load）。"""
@@ -304,9 +316,21 @@ class PIAModel(ModelBase):
         y = self.generator(x[:, [2, 1, 0], :, :], v)
         return y[:, [2, 1, 0], :, :]
 
+    def _arc_latent(self, x):
+        """预训练时的身份向量：ArcFace(输入图) 现算（SimSwap 训练同款，多身份通用）。"""
+        arc = self._get_arcface()
+        if arc is None:
+            raise RuntimeError('[PIA] 预训练需要 ArcFace（weights/arcface_mbf.onnx）')
+        with torch.no_grad():
+            return arc.embed(x).detach()
+
     def _forward(self, warped_src, warped_dst=None):
-        v_src = self.id_src()
-        v_dst = self.id_dst()
+        if self.pretrain:
+            v_src = self._arc_latent(warped_src)
+            v_dst = self._arc_latent(warped_dst) if warped_dst is not None else None
+        else:
+            v_src = self.id_src()
+            v_dst = self.id_dst()
         out = {'pred_src_src': self._gen(warped_src, v_src)}
         if warped_dst is not None:
             out['pred_dst_dst'] = self._gen(warped_dst, v_dst)
