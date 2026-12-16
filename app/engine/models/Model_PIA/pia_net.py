@@ -218,10 +218,10 @@ class ArcFaceTorch:
         self.net = self.net.to(device)
         return self
 
-    def embed(self, img):
+    def embed(self, img, interp_mode='bilinear'):
         x = img.float()
         x = x[:, [2, 1, 0], :, :]                       # BGR → RGB
-        x = F.interpolate(x, size=(112, 112), mode='bilinear', align_corners=False)
+        x = F.interpolate(x, size=(112, 112), mode=interp_mode, align_corners=False)
         x = (x - 0.5) / 0.5
         ctx = torch.cuda.amp.autocast(enabled=False) if x.is_cuda else nullcontext()
         with ctx:
@@ -335,3 +335,51 @@ class SimSwapPairs:
             att.append(self._load(int(i)))
             idv.append(self._load(j))
         return np.stack(att, 0), np.stack(idv, 0)
+
+
+
+def _ensure_pg_path():
+    import os as _os
+    import sys as _sys
+    _here = _os.path.dirname(_os.path.abspath(__file__))
+    if _here not in _sys.path:
+        _sys.path.insert(0, _here)
+
+
+class SimSwapProjectedD(nn.Saveable, torch_nn.Module):
+    """SimSwap train.py 用的 ProjectedDiscriminator（pg_modules 原样搬过来）。
+
+    冻结的 timm tf_efficientnet_lite0 特征网络 + 随机投射（CSM）+ 4 个尺度 mini disc。
+      forward(x, c) -> (logits [B, N], backbone_features)
+      get_feature(x) -> backbone features dict（键 '0'..'3'）
+    """
+
+    def __init__(self, diffaug=False, interp224=False):
+        torch_nn.Module.__init__(self)
+        nn.Saveable.__init__(self, name='netD')
+        _ensure_pg_path()
+        from pg_modules.projected_discriminator import ProjectedDiscriminator
+        self.net = ProjectedDiscriminator(diffaug=diffaug, interp224=interp224, **{})
+        for _p in self.net.feature_network.parameters():
+            _p.requires_grad_(False)
+
+    def train(self, mode=True):
+        self.net.train(mode)
+        return self
+
+    def eval(self):
+        self.net.train(False)
+        return self
+
+    def forward(self, x, c=None):
+        return self.net(x, c)
+
+    def get_feature(self, x):
+        return self.net.get_feature(x)
+
+    def get_trainable(self):
+        return [p for p in self.net.parameters() if p.requires_grad]
+
+    def get_weights(self):
+        return list(self.net.parameters())
+

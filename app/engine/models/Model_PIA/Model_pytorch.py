@@ -26,7 +26,7 @@ from models import ModelBase
 from samplelib import SampleGeneratorFace, SampleProcessor
 
 from .pia_net import (SimSwapGenerator, IDVector, ArcFaceTorch, load_simswap_state,
-                      SimSwapDiscriminator, SimSwapPairs)
+                      SimSwapDiscriminator, SimSwapPairs, SimSwapProjectedD)
 
 
 class PIAModel(ModelBase):
@@ -149,13 +149,12 @@ class PIAModel(ModelBase):
                 self._ss_pairs = SimSwapPairs(str(_pt_dir), str(_nn),
                                               resolution=self.resolution,
                                               batch_size=self.get_batch_size())
-                self.d1 = SimSwapDiscriminator(input_nc=3, use_sigmoid=False).to(self.device)
-                self.d2 = SimSwapDiscriminator(input_nc=3, use_sigmoid=False).to(self.device)
-                self._ss_pool = torch.nn.AvgPool2d(3, stride=2, padding=1, count_include_pad=False)
+                # SimSwap train.py 的判别器：ProjectedDiscriminator（pg_modules）
+                self.netD = SimSwapProjectedD(diffaug=False, interp224=False).to(self.device)
                 self._ss_step = 0
-                _dparams = list(self.d1.get_weights()) + list(self.d2.get_weights())
-                self.d_opt = nn.Adam(_dparams, lr=_lr, name='d_opt', beta_1=0.5, beta_2=0.999)
-                self.model_filename_list += [[self.d1, 'd1.pth'], [self.d2, 'd2.pth'],
+                self.d_opt = nn.Adam(self.netD.get_trainable(), lr=_lr, name='d_opt',
+                                     beta_1=0.5, beta_2=0.99)
+                self.model_filename_list += [[self.netD, 'netD.pth'],
                                              [self.d_opt, 'd_opt.pth']]
 
             # ---- 数据生成器（与旧 PIA 同一套样本规格；mask 样本只为了生成器兼容，损失不用）----
@@ -413,56 +412,62 @@ class PIAModel(ModelBase):
             return x
         return torch.from_numpy(x).float().to(self.device)
 
+    def _ss_perm(self):
+        import numpy as _np
+        return _np.random.permutation(self.get_batch_size())
+
     def _ss_one_step(self):
-        """SimSwap 的训练配方（照官方 train.py：一次 step = 1 次 G 更新 + 1 次 D 更新）。
+        """SimSwap 的 train.py（projected_model）+ projected_discriminator 原样：
 
-        · 同身份两张图：img_att 当几何输入，img_id 给 ArcFace latent（L2 归一化）；
-          奇数步把 batch 内的 latent 打乱（train.py 里的 randindex）。
-        · G：hinge GAN（D1 原图 + D2 AvgPool 下采样）、feature matching（L1，λ=10）、
-          ID loss（1−cos，λ=20）、偶数步再加 Rec（L1(fake, img_att)，λ=10）。
-        · D：hinge（real / fake 双尺度），Adam β1=0.5，lr 用 options.lr（官方是 2e-4）。
+        一个 step 里两个 interval，各自取一个新的同身份 batch（src_image1 / src_image2）：
+          interval 0（G）: img_fake = netG(src_image1, latent_id)
+              loss_G = -netD(img_fake, None)[0].mean()
+                       + ID (1 - cos(arc(interp112(fake)), latent_id)) * 20
+                       + feat (L1(netD(img_fake)[1]['3'], netD.get_feature(src_image1)['3'])) * 10
+                       + Rec (L1(fake, src_image1)) * 10   ← 只有偶数 step
+          interval 1（D）: hinge
+              loss_D = relu(1 + D(G(src_image1, latent).detach())) + relu(1 - D(src_image2))
+          奇数 step 用 src_image2 打乱后的行当 img_id（train.py 的 randindex）。
+        latent_id = F.normalize(netArc(interp112(img_id, bicubic)))。
         """
-        att_np, id_np = self._ss_pairs.next_batch()
-        img_att = torch.from_numpy(att_np).float().to(self.device)
-        img_id = torch.from_numpy(id_np).float().to(self.device)
         arc = self._get_arcface()
-        with torch.no_grad():
-            latent = arc.embed(img_id)
-        if self._ss_step % 2 == 1:
-            latent = latent[torch.randperm(latent.shape[0], device=latent.device)]
 
-        fake = self._gen(img_att, latent)
-
-        # ---------- G ----------
-        self.src_dst_opt.zero_grad()
-        f1 = self.d1(fake)
-        f2 = self.d2(self._ss_pool(fake))
+        # ---------------- interval 0: G ----------------
+        s1_np, s2_np = self._ss_pairs.next_batch()
+        id_np = s2_np if (self._ss_step % 2 == 0) else s2_np[self._ss_perm()]
+        img_att = torch.from_numpy(s1_np).float().to(self.device)
+        img_id = torch.from_numpy(id_np).float().to(self.device)
         with torch.no_grad():
-            r1 = self.d1(img_att)
-            r2 = self.d2(self._ss_pool(img_att))
-        loss_gan = -(f1[-1].mean() + f2[-1].mean()) * 0.5
-        loss_feat = 0.0
-        feat_w = 4.0 / (4 + 1)
-        for j in range(len(f1) - 1):
-            loss_feat = loss_feat + 0.5 * feat_w * (
-                F.l1_loss(f1[j], r1[j].detach()) + F.l1_loss(f2[j], r2[j].detach()))
-        loss_feat = loss_feat * 10.0
-        loss_id = (1.0 - (arc.embed(fake) * latent).sum(dim=1)).mean() * 20.0
-        loss_g = loss_gan + loss_feat + loss_id
+            latent_id = arc.embed(img_id, 'bicubic')
+        fake = self._gen(img_att, latent_id)
+        gen_logits, feat = self.netD(fake, None)
+        loss_Gmain = (-gen_logits).mean()
+        latent_fake = arc.embed(fake, 'bicubic')
+        loss_G_ID = (1.0 - (latent_fake * latent_id).sum(dim=1)).mean()
+        with torch.no_grad():
+            real_feat = self.netD.get_feature(img_att)
+        loss_feat = F.l1_loss(feat["3"], real_feat["3"])
+        loss_g = loss_Gmain + loss_G_ID * 20.0 + loss_feat * 10.0
         if self._ss_step % 2 == 0:
             loss_g = loss_g + F.l1_loss(fake, img_att) * 10.0
+        self.src_dst_opt.zero_grad()
         loss_g.backward()
         self.src_dst_opt.step()
 
-        # ---------- D（重新前向，梯度要流到 D 上）----------
+        # ---------------- interval 1: D ----------------
+        d1_np, d2_np = self._ss_pairs.next_batch()
+        d_id_np = d2_np if (self._ss_step % 2 == 0) else d2_np[self._ss_perm()]
+        d_att = torch.from_numpy(d1_np).float().to(self.device)
+        d_id = torch.from_numpy(d_id_np).float().to(self.device)
+        with torch.no_grad():
+            d_lat = arc.embed(d_id, 'bicubic')
+            d_fake = self._gen(d_att, d_lat)
+        gen_logits_d, _ = self.netD(d_fake, None)
+        loss_Dgen = F.relu(torch.ones_like(gen_logits_d) + gen_logits_d).mean()
+        real_logits, _ = self.netD(d_id, None)
+        loss_Dreal = F.relu(torch.ones_like(real_logits) - real_logits).mean()
+        loss_d = loss_Dgen + loss_Dreal
         self.d_opt.zero_grad()
-        fake_d = fake.detach()
-        p1f = self.d1(fake_d)[-1]
-        p2f = self.d2(self._ss_pool(fake_d))[-1]
-        p1r = self.d1(img_att)[-1]
-        p2r = self.d2(self._ss_pool(img_att))[-1]
-        loss_d = (F.relu(1.0 - p1r).mean() + F.relu(1.0 + p1f).mean()
-                  + F.relu(1.0 - p2r).mean() + F.relu(1.0 + p2f).mean()) * 0.5
         loss_d.backward()
         self.d_opt.step()
 
