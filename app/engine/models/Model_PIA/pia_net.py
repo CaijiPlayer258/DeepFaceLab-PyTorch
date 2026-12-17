@@ -188,7 +188,10 @@ class IDVector(nn.Saveable, torch_nn.Module):
         torch_nn.init.normal_(self.v, mean=0.0, std=0.01)
 
     def forward(self):
-        return self.v.view(1, -1)
+        # 始终返回单位向量：SimSwap 的 latent（ArcFace 输出）都是 L2 归一化的，
+        # 不归一化的话优化器会把范数拉大（实测到 7.2）来换身份相似度 →
+        # AdaIN style 放大 → 画面严重过饱和（皮肤通红）。归一化后颜色回到正常。
+        return F.normalize(self.v.view(1, -1), dim=1)
 
     def get_weights(self):
         return [self.v]
@@ -382,4 +385,30 @@ class SimSwapProjectedD(nn.Saveable, torch_nn.Module):
 
     def get_weights(self):
         return list(self.net.parameters())
+
+
+
+class IDAdapter(nn.Saveable, torch_nn.Module):
+    """dst 条件化身份映射（可训练）：latent = normalize(id_src + MLP(ArcFace(dst)))。
+
+    解决「单个 id_src 向量把所有 dst 平均成同一个方向」的问题：
+      · 输入 dst 的 ArcFace embedding（512）
+      · MLP 输出 512 维偏移，叠在基础 id 向量上，再 L2 归一化（保持 ArcFace 分布，
+        避免之前范数被拉大 → AdaIN style 放大 → 过饱和）
+    fc2 初始化为 0 → 起点正好等于旧的固定向量行为。
+    """
+
+    def __init__(self, dim=512, hidden=512, name='id_adapter'):
+        torch_nn.Module.__init__(self)
+        nn.Saveable.__init__(self, name=name)
+        self.fc1 = torch_nn.Linear(dim, hidden)
+        self.fc2 = torch_nn.Linear(hidden, dim)
+        torch_nn.init.zeros_(self.fc2.weight)
+        torch_nn.init.zeros_(self.fc2.bias)
+
+    def forward(self, e_dst):
+        return self.fc2(torch_nn.functional.relu(self.fc1(e_dst)))
+
+    def get_weights(self):
+        return list(self.parameters())
 

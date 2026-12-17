@@ -25,7 +25,7 @@ from facelib import FaceType
 from models import ModelBase
 from samplelib import SampleGeneratorFace, SampleProcessor
 
-from .pia_net import (SimSwapGenerator, IDVector, ArcFaceTorch, load_simswap_state,
+from .pia_net import (SimSwapGenerator, IDVector, IDAdapter, ArcFaceTorch, load_simswap_state,
                       SimSwapDiscriminator, SimSwapPairs, SimSwapProjectedD)
 
 
@@ -99,13 +99,16 @@ class PIAModel(ModelBase):
                                           n_blocks=_n_blocks, deep=False)
         self.id_src = IDVector(_id_dim, name='id_src')
         self.id_dst = IDVector(_id_dim, name='id_dst')
-        for _m in (self.generator, self.id_src, self.id_dst):
+        # dst 条件化身份映射：latent = normalize(id_src + MLP(ArcFace(dst)))
+        self.id_mlp = IDAdapter(_id_dim, hidden=_id_dim, name='id_mlp')
+        for _m in (self.generator, self.id_src, self.id_dst, self.id_mlp):
             _m.to(self.device)
 
         self.model_filename_list = [
             [self.generator, 'generator.pth'],
             [self.id_src, 'id_src.pth'],
             [self.id_dst, 'id_dst.pth'],
+            [self.id_mlp, 'id_mlp.pth'],
         ]
 
         # ---- 优化器 ----
@@ -118,7 +121,8 @@ class PIAModel(ModelBase):
                 _opt_class = nn.Adam
                 _trainable = list(self.generator.get_weights())
             else:
-                _trainable = list(self.id_src.get_weights()) + list(self.id_dst.get_weights())
+                _trainable = (list(self.id_src.get_weights()) + list(self.id_dst.get_weights())
+                              + list(self.id_mlp.get_weights()))
                 _train_gen = bool(self.options.get('pia_train_generator', True))
                 if _train_gen:
                     _trainable = _trainable + list(self.generator.get_weights())
@@ -351,6 +355,15 @@ class PIAModel(ModelBase):
         with torch.no_grad():
             return arc.embed(x).detach()
 
+    def _adapted_latent(self, warped_dst):
+        """dst 条件化的 src 身份向量：normalize(id_src + MLP(ArcFace(dst)))。"""
+        arc = self._get_arcface()
+        if arc is None:
+            return self.id_src()
+        with torch.no_grad():
+            e_dst = arc.embed(warped_dst)
+        return F.normalize(self.id_src() + self.id_mlp(e_dst), dim=1)
+
     def _forward(self, warped_src, warped_dst=None):
         if self.pretrain:
             v_src = self._arc_latent(warped_src)
@@ -361,7 +374,10 @@ class PIAModel(ModelBase):
         out = {'pred_src_src': self._gen(warped_src, v_src)}
         if warped_dst is not None:
             out['pred_dst_dst'] = self._gen(warped_dst, v_dst)
-            out['pred_swap'] = self._gen(warped_dst, v_src)
+            if self.pretrain:
+                out['pred_swap'] = self._gen(warped_dst, v_src)
+            else:
+                out['pred_swap'] = self._gen(warped_dst, self._adapted_latent(warped_dst))
         return out
 
     def _cycle_loss(self, target_src, target_dst, weight=1.0):
@@ -562,11 +578,11 @@ class PIAModel(ModelBase):
         return [('PIA preview', np.concatenate(st, axis=0))]
 
     def predictor_func(self, face):
-        """合成用：单张对齐脸（NHWC、BGR、0..1）→ 用 id_src 换出的脸（NHWC）。"""
+        """合成用：单张对齐脸（NHWC、BGR、0..1）→ dst 条件化 latent 换出的脸（NHWC）。"""
         face = nn.to_data_format(face[None, ...], self.model_data_format, 'NHWC')
         face_t = torch.from_numpy(np.ascontiguousarray(face)).float().to(self.device)
         with torch.no_grad():
-            out = self._gen(face_t, self.id_src())
+            out = self._gen(face_t, self._adapted_latent(face_t))
         bgr = out.detach().cpu().numpy()
         return nn.to_data_format(bgr, 'NHWC', self.model_data_format)[0]
 
