@@ -14,6 +14,7 @@
 | `review-report.md` / `self-review.md` | 两轮复核报告（含推翻自己的结论） |
 | `mask-draw-notes.md` | 遮罩绘制页与 4.0 MaskProcessor 的逐项对照 |
 | `aligned-jpeg-444.md` | 对齐图存 4:4:4 JPEG 的取舍与验收 |
+| `pia-experiments.md` | PIA（SimSwap 结构）实验全过程与结论：模板匹配器、踩坑、未解决项 |
 | `sess_pool.md` + `sess_sweep_*.json` | session 池标定：扫描台、原始数据、调度设计 |
 | `export_memory.md` | 导出/合成的显存峰值拆解 |
 | `experiments/` | 各轮性能实验的文字结论（解码腿 / 检测腿 / DFM 图 / seamless / 坏帧降级 / 编码器 / 并发 / GPU 时间线），见其中的 README |
