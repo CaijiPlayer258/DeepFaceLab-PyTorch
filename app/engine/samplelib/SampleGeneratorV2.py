@@ -143,13 +143,24 @@ class SampleGeneratorV2(SampleGeneratorBase):
             _t0 = time.perf_counter()
             try:
                 prev = self._aug_fut.result()
-            except Exception:
+            except Exception as _e:
+                # 以前这里静默吞掉 → prev=None → 上层报「生成器返回空数据」，
+                # 真正炸在哪一步（哪张样本）完全看不到。现在打日志。
+                import traceback as _tb
+                print('[WARN] 样本增强失败（这一批作废，重算下一批）：%s' % str(_e)[:300], flush=True)
+                _tb.print_exc()
                 prev = None
             self._waited_ms = (time.perf_counter() - _t0) * 1000.0
             self._aug_fut = None
 
         # 2) 立刻取下一批原始样本，丢给后台线程
         batch = self.loader.get_batch()
+        # 没批也没上一批 → 预取可能一时跟不上，等一下重试，别把 None 直接交上去
+        _wait = 0
+        while (not batch or len(batch) == 0) and prev is None and _wait < 60:
+            _wait += 1
+            time.sleep(0.05)
+            batch = self.loader.get_batch()
         if not batch or len(batch) == 0:
             return prev
 
@@ -158,7 +169,7 @@ class SampleGeneratorV2(SampleGeneratorBase):
             ct_batch = self.ct_loader.get_batch()
 
         ex = getattr(self, "_executor", None)
-        if not self._primed or ex is None:
+        if not self._primed or ex is None or prev is None:
             # 第一次没有「上一批」可拿，只能同步算这一批 ——
             # 但**同时**要把下一批排进后台，否则第二次进来 _aug_fut 还是 None，
             # 会返回 None 让上层报「生成器返回空数据」。

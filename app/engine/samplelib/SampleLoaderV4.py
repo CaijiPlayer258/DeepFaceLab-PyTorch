@@ -381,6 +381,9 @@ def _prefetch_process_main(queue, stop_event, cmd_queue, shard_spec,
             item = _load_one_pak_sample(pak_samples[fp], resolution)
         else:
             item = _load_one_process(fp, resolution)
+            if item is None:
+                # 瞬时 I/O 失败（杀毒扫描/文件被占用）不该立刻判死 —— 重试一次
+                item = _load_one_process(fp, resolution)
         if item is not None:
             item_cache[fp] = item
             if len(item_cache) > _CACHE_MAX:
