@@ -380,18 +380,19 @@ class PIAModel(ModelBase):
         if self.pretrain:
             v_src = self._arc_latent(warped_src)
             v_dst = self._arc_latent(warped_dst) if warped_dst is not None else None
-        else:
-            v_src = self.id_src()
-            v_dst = self.id_dst()
-        out = {'pred_src_src': self._gen(warped_src, v_src)}
-        if warped_dst is not None:
-            out['pred_dst_dst'] = self._gen(warped_dst, v_dst)
-            if self.pretrain:
+            out = {'pred_src_src': self._gen(warped_src, v_src)}
+            if warped_dst is not None:
+                out['pred_dst_dst'] = self._gen(warped_dst, v_dst)
                 out['pred_swap'] = self._gen(warped_dst, v_src)
-            else:
-                _lat = self._adapted_latent(warped_dst)
-                out['pred_swap'] = self._gen(warped_dst, _lat)
-                out['swap_latent'] = _lat
+            return out
+        # 正式训练：src / dst 两侧都走模板匹配器（同一个 matcher，输入端是各自的 ArcFace）
+        _ls = self._adapted_latent(warped_src)
+        out = {'pred_src_src': self._gen(warped_src, _ls), 'src_latent': _ls}
+        if warped_dst is not None:
+            out['pred_dst_dst'] = self._gen(warped_dst, self.id_dst())
+            _lat = self._adapted_latent(warped_dst)
+            out['pred_swap'] = self._gen(warped_dst, _lat)
+            out['swap_latent'] = _lat
         return out
 
     def _cycle_loss(self, target_src, target_dst, weight=1.0):
@@ -525,6 +526,13 @@ class PIAModel(ModelBase):
                 loss_dst = loss_dst + _rp * F.l1_loss(fw['pred_dst_dst'], td)
 
         _id_p = float(self.options.get('pia_id_power', 10.0) or 0.0)
+        if _id_p > 0.0 and 'pred_src_src' in fw:
+            _arc = self._get_arcface()
+            if _arc is not None:
+                # SS 也要和自己匹配：matcher 对 src 出的 latent，生成器重建出来的身份得对得上
+                _e_t = _arc.embed(ts)
+                _e_ss = _arc.embed(fw['pred_src_src'])
+                loss_src = loss_src + _id_p * (1.0 - (_e_ss * _e_t).sum(dim=1)).mean()
         if _id_p > 0.0 and 'pred_swap' in fw:
             _arc = self._get_arcface()
             if _arc is not None:
