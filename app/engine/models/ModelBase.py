@@ -1346,6 +1346,11 @@ class ModelBase(object):
                     f"请检查 {side} 人脸集路径是否存在且包含有效的对齐脸文件。"
                 )
             gen_result = generator.generate_next()
+            _retry = 0
+            while (gen_result is None or (isinstance(gen_result, (list, tuple)) and len(gen_result) == 0)) and _retry < 20:
+                _retry += 1
+                time.sleep(0.05)
+                gen_result = generator.generate_next()
             if gen_result is None or (isinstance(gen_result, (list, tuple)) and len(gen_result) == 0):
                 raise RuntimeError(
                     f"训练数据加载失败（{side}）：生成器返回空数据。\n"
