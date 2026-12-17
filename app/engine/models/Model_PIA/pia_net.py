@@ -412,3 +412,34 @@ class IDAdapter(nn.Saveable, torch_nn.Module):
     def get_weights(self):
         return list(self.parameters())
 
+
+
+class IDMatcher(nn.Saveable, torch_nn.Module):
+    """dst 条件化的 src 身份模板匹配器。
+
+    模板库 = haixiu7 的 ArcFace embedding 做 k-means 得到的 N 个原型（覆盖不同角度/表情）。
+    forward(e_dst)：e_dst → score 线性头 → softmax 权重 → 模板加权和 → L2 归一化 → latent。
+    score 头初始化为 0 → 起步是「模板平均」，训练过程中学会按 dst 选最合适的模板。
+    """
+
+    def __init__(self, dim=512, n_templates=64, name='id_matcher'):
+        torch_nn.Module.__init__(self)
+        nn.Saveable.__init__(self, name=name)
+        # 模板是固定原型（k-means 中心，不可训）——可训的只有 score 线性头
+        self.register_buffer('templates', torch.randn(n_templates, dim) * 0.01)
+        self.score = torch_nn.Linear(dim, n_templates)
+        torch_nn.init.zeros_(self.score.weight)
+        torch_nn.init.zeros_(self.score.bias)
+
+    def forward(self, e_dst, return_w=False):
+        logits = self.score(e_dst)
+        w = torch_nn.functional.softmax(logits, dim=1)
+        lat = w @ self.templates
+        lat = torch_nn.functional.normalize(lat, dim=1)
+        if return_w:
+            return lat, w
+        return lat
+
+    def get_weights(self):
+        return list(self.parameters())
+

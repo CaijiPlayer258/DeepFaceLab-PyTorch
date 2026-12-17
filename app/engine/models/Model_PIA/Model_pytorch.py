@@ -25,7 +25,7 @@ from facelib import FaceType
 from models import ModelBase
 from samplelib import SampleGeneratorFace, SampleProcessor
 
-from .pia_net import (SimSwapGenerator, IDVector, IDAdapter, ArcFaceTorch, load_simswap_state,
+from .pia_net import (SimSwapGenerator, IDVector, IDAdapter, IDMatcher, ArcFaceTorch, load_simswap_state,
                       SimSwapDiscriminator, SimSwapPairs, SimSwapProjectedD)
 
 
@@ -101,14 +101,26 @@ class PIAModel(ModelBase):
         self.id_dst = IDVector(_id_dim, name='id_dst')
         # dst 条件化身份映射：latent = normalize(id_src + MLP(ArcFace(dst)))
         self.id_mlp = IDAdapter(_id_dim, hidden=_id_dim, name='id_mlp')
-        for _m in (self.generator, self.id_src, self.id_dst, self.id_mlp):
+        # dst 条件化模板匹配器：e_dst → 64 个 haixiu7 身份模板的加权 → latent
+        self.id_matcher = IDMatcher(_id_dim, n_templates=64, name='id_matcher')
+        for _m in (self.generator, self.id_src, self.id_dst, self.id_mlp, self.id_matcher):
             _m.to(self.device)
+        try:
+            _tp = Path(str(self.training_data_src_path)).parent / (Path(str(self.training_data_src_path)).name + '_templates.npz')
+            if _tp.is_file():
+                _arr = np.load(str(_tp))['templates']
+                with torch.no_grad():
+                    self.id_matcher.templates.copy_(torch.from_numpy(_arr).float().to(self.device))
+                io.log_info('[PIA] 模板库已载入：%d 个模板（%s）' % (_arr.shape[0], _tp.name))
+        except Exception as _e:
+            io.log_info('[PIA] 模板库加载失败：%s' % _e)
 
         self.model_filename_list = [
             [self.generator, 'generator.pth'],
             [self.id_src, 'id_src.pth'],
             [self.id_dst, 'id_dst.pth'],
             [self.id_mlp, 'id_mlp.pth'],
+            [self.id_matcher, 'id_matcher.pth'],
         ]
 
         # ---- 优化器 ----
@@ -122,7 +134,7 @@ class PIAModel(ModelBase):
                 _trainable = list(self.generator.get_weights())
             else:
                 _trainable = (list(self.id_src.get_weights()) + list(self.id_dst.get_weights())
-                              + list(self.id_mlp.get_weights()))
+                              + list(self.id_matcher.get_weights()))
                 _train_gen = bool(self.options.get('pia_train_generator', True))
                 if _train_gen:
                     _trainable = _trainable + list(self.generator.get_weights())
@@ -356,13 +368,13 @@ class PIAModel(ModelBase):
             return arc.embed(x).detach()
 
     def _adapted_latent(self, warped_dst):
-        """dst 条件化的 src 身份向量：normalize(id_src + MLP(ArcFace(dst)))。"""
+        """dst 条件化的 src 身份向量：ArcFace(dst) → 模板匹配器 → latent。"""
         arc = self._get_arcface()
         if arc is None:
             return self.id_src()
         with torch.no_grad():
             e_dst = arc.embed(warped_dst)
-        return F.normalize(self.id_src() + self.id_mlp(e_dst), dim=1)
+        return self.id_matcher(e_dst)
 
     def _forward(self, warped_src, warped_dst=None):
         if self.pretrain:
@@ -377,7 +389,9 @@ class PIAModel(ModelBase):
             if self.pretrain:
                 out['pred_swap'] = self._gen(warped_dst, v_src)
             else:
-                out['pred_swap'] = self._gen(warped_dst, self._adapted_latent(warped_dst))
+                _lat = self._adapted_latent(warped_dst)
+                out['pred_swap'] = self._gen(warped_dst, _lat)
+                out['swap_latent'] = _lat
         return out
 
     def _cycle_loss(self, target_src, target_dst, weight=1.0):
@@ -514,10 +528,13 @@ class PIAModel(ModelBase):
         if _id_p > 0.0 and 'pred_swap' in fw:
             _arc = self._get_arcface()
             if _arc is not None:
-                # 身份损失只作用在换脸输出上：src-src / dst-dst 两条的重建支路会
-                # 把 id 向量往“重建最优”拉，和换脸目标冲突（实测反而降）。
-                _e_src = _arc.embed(ts)
-                _lid = self._id_cos(_arc.embed(fw['pred_swap']), _e_src)
+                # 身份损失只作用在换脸输出上；目标是这一批 src 目标里最合适（同角度）的那张：
+                # 侧脸和正脸的 ArcFace 差别很大（实测桶中心余弦只有 0.74~0.78），
+                # 不能硬拉到随机那张 src 上——每个 dst 样本取 batch 内相似度最大的 src 目标。
+                # 模板匹配器选了哪个（加权）模板当身份目标，换脸输出就得像它
+                _tgt = fw['swap_latent'].detach()
+                _e_sw = _arc.embed(fw['pred_swap'])           # [B,512] 归一化
+                _lid = (1.0 - (_e_sw * _tgt).sum(dim=1)).mean()
                 loss_dst = loss_dst + _id_p * _lid
 
         _cyc_p = float(self.options.get('pia_cycle_power', 0.0) or 0.0)
