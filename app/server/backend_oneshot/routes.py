@@ -942,7 +942,7 @@ def _hilbert_order(X, bits=10):
 _SORT_LOCK = threading.Lock()
 _SORT_JOB = {
     "running": False, "phase": "", "done": 0, "total": 0,
-    "by": "", "count": 0, "error": "", "started": 0.0,
+    "by": "", "count": 0, "files": 0, "error": "", "started": 0.0,
     "elapsed": 0.0, "msg": "",
 }
 
@@ -1105,9 +1105,19 @@ def _sort_worker(by, target):
     try:
         _sort_set(phase="extract", msg="正在提取特征", done=0, total=0)
         out = _sort_core(by, target, progress=_sort_progress_cb)
-        _sort_set(running=False, phase="done", count=int(out.get("count") or 0),
-                  done=int(out.get("count") or 0), total=int(out.get("count") or 0),
-                  msg="已重排 %d 张" % int(out.get("count") or 0))
+        _n = int(out.get("count") or 0)
+        _tot = int(out.get("total") or 0)
+        _el = round(time.time() - float(_SORT_JOB.get("started") or time.time()), 2)
+        # count 只是「真正改了名的张数」：同一排序键重跑时全部就位 → 0。
+        # 这时说「已重排 0 张」会让人以为失败，改成说「已就位 N 张」并把 N 当总数。
+        if _n == 0 and _tot > 0:
+            _msg = "已就位 %d 张（不用改名）" % _tot
+            _dn = _tot
+        else:
+            _msg = "已重排 %d 张" % _n
+            _dn = _n
+        _sort_set(running=False, phase="done", count=_n, files=_tot,
+                  done=_dn, total=_dn, elapsed=_el, msg=_msg)
     except Exception as e:                                       # noqa: BLE001
         _sort_set(running=False, phase="error",
                   error="%s: %s" % (type(e).__name__, str(e)[:200]),
@@ -1122,7 +1132,7 @@ def dataset_sort_start(payload: dict = None):
         if _SORT_JOB.get("running"):
             return {"ok": False, "msg": "已经在排序中，等它跑完"}
         _SORT_JOB.update(running=True, phase="scan", done=0, total=0,
-                         by=str(payload.get("by") or "blur"), count=0,
+                         by=str(payload.get("by") or "blur"), count=0, files=0,
                          error="", started=time.time(), elapsed=0.0,
                          msg="正在扫描文件")
     by = payload.get("by") or "blur"
