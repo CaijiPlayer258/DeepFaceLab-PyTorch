@@ -152,8 +152,15 @@
               } else {
                 var n = Number(s.count) || 0;
                 toast("排序完成", "已重排 " + n + " 张", "success");
+                /* 排序跑得快（274 张不到 0.3 秒）时，轮询还没轮到一次就出终态了 ——
+                   DS_HIST 是空的，dsDrawGraph 会把那张速度曲线整个藏掉（用户只看到
+                   数字卡片、没有图）。这里用「总张数 / 总耗时」补一个平均速度，
+                   再调 dsFreezeGraph 把稀疏曲线补成一条直线 —— 和遮罩那条收尾一样。 */
+                var _el = Number(s.elapsed) || 0;
+                var _avg = (_el > 0.3 && n > 0) ? (n / _el) : null;
                 dsRunPaint({ pct: 100, msg: "已按「" + byName + "」重排 " + n + " 张",
-                             done: n, total: n, speed: 0, eta: 0, running: false });
+                             done: n, total: n, speed: _avg, elapsed: _el, eta: 0, running: false });
+                dsFreezeGraph(_avg);
               }
             }
           }).catch(function () { /* 单次轮询失败不算完，等下一次 */ });
