@@ -114,6 +114,13 @@ class Job:
             self.done = 0
             self.total = int(total)
             self.pct = 0
+            # ★ 上一阶段的瞬时时间戳窗口必须清掉。snapshot() 里 rate 优先用
+            #   _inst_rate(_ts)，而「应用遮罩」这条阶段根本不调 tick_frame ——
+            #   不清的话 speed 会一直显示**上一次提取**的帧速（例如 60.7 张/秒），
+            #   跟 done/elapsed 算出来的数（1377 / 7.8s ≈ 176）对不上。
+            self._ts = []
+            self._ts_face = []
+            self.fps = 0.0
             if msg:
                 self.msg = msg
 
