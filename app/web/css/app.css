@@ -4121,6 +4121,8 @@ html[data-theme="dark"] #p-merge .mgempty { background: rgba(12, 16, 24, .42); }
 
 /* 编译中的转圈：12px，粗细和 --ink-3 一致，转一圈 0.8s。
    系统开了"减少动效"就改成静止的灰点，不闪。 */
+.engrun{display:inline-flex;align-items:center;gap:6px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.mini:disabled{opacity:.4;cursor:default;pointer-events:none}
 .engspin{display:inline-block;width:13px;height:13px;border-radius:50%;
   border:1.5px solid var(--line-strong);border-top-color:var(--ink-2);
   animation:engspin .8s linear infinite;vertical-align:-2px}
