@@ -326,7 +326,9 @@
     var stateText = { ready: "已编译", stale: "需重编", missing: "未编译" };
     var stateCls = { ready: "ok", stale: "warn", missing: "" };
 
-    function row(m) {
+    function row(m, job) {
+      var _running = !!(job && job.running && job.name === m.name);
+      var _busy = !!(job && job.running && !_running);
       /* 状态列只放一个东西：
            已编译 → 绿色标签
            其余   → 按钮本身就是状态（点击即编译）
@@ -337,7 +339,11 @@
          而 xseglite 明明跑 int8、页面却在拿 bf16 那份说「已编译」。 */
       var _prec = m.precision || "";
       var _precLbl = _prec === "int8" ? "INT8" : (_prec === "bf16" ? "BF16" : "");
-      if (m.state === "ready") {
+      if (_running) {
+        /* 正在编译的哪一行：转圈 + 百分比，不再只给一个按不动的「编译」按钮 */
+        cell = '<span class="engrun" title="正在编译"><span class="engspin"></span>'
+             + ' ' + (job.pct || 0) + '%</span>';
+      } else if (m.state === "ready") {
         cell = '<span class="tag ok"' + (_precLbl ? ' title="这份引擎是 ' + _precLbl + ' 编译的"' : "") + '>'
              + '已编译' + (_precLbl ? " · " + _precLbl : "") + '</span>';
       } else {
@@ -348,7 +354,8 @@
                       ? "（INT8：会用 workspace/data_dst/aligned 的真实对齐脸校准 200 张，约 1.5 分钟）"
                       : "（BF16）")
                    : "");
-        cell = '<button class="mini" data-eng="' + m.name + '" title="' + tip + '">' + text + '</button>';
+        cell = '<button class="mini" data-eng="' + m.name + '"' + (_busy ? ' disabled' : '')
+             + ' title="' + tip + '">' + text + '</button>';
       }
       return '<tr>' +
         '<td>' + m.name + '</td>' +
@@ -363,16 +370,25 @@
     var lastRows = "", lastSm = "";
 
     function paint(st) {
-      var html = (st.models || []).map(row).join("") ||
+      var job = st.job || {};
+      var html = (st.models || []).map(function (m) { return row(m, job); }).join("") ||
         '<tr><td colspan="6" class="hint">没有可编译的模型</td></tr>';
       if (html !== lastRows) { tbody.innerHTML = html; lastRows = html; }
 
       var sm = document.getElementById("engSm");
-      var job = st.job || {};
+      var spin = document.getElementById("engSpin");
+      if (spin) { spin.style.display = job.running ? "" : "none"; }
       var text = job.running
         ? ('正在编译 ' + (job.name || "") + ' · ' + (job.pct || 0) + '%')
         : ('GPU SM ' + (st.sm || "?") + ' · 引擎目录 ' + (st.dir || ""));
       if (sm && sm.textContent !== text) { sm.textContent = text; }
+
+      /* 编译跑着的时候「全部编译」也禁掉，免点出第二个任务 */
+      var all = document.getElementById("engAll");
+      if (all) {
+        if (job.running) { all.setAttribute("disabled", "disabled"); }
+        else if (all.hasAttribute("disabled")) { all.removeAttribute("disabled"); }
+      }
     }
 
 
@@ -644,4 +660,4 @@
     setInterval(sync, 600);
     sync();
   })();
-
+
