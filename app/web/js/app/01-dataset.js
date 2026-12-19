@@ -151,15 +151,23 @@
                 toast("排序失败", s.error, "error");
               } else {
                 var n = Number(s.count) || 0;
-                toast("排序完成", "已重排 " + n + " 张", "success");
+                var _files = Number(s.files) || 0;
+                /* count 只是「真正改了名的张数」：同一个排序键重跑一次，文件都已就位
+                   → count=0。以前这时显示「已重排 0 张 / 已处理 0/0」，看着像没干活。 */
+                var _tot = n > 0 ? n : _files;
+                if (n > 0) toast("排序完成", "已重排 " + n + " 张", "success");
+                else if (_files > 0) toast("排序完成", "全部 " + _files + " 张已就位（无需改名）", "success");
+                else toast("排序完成", "没有可排序的图片", "info");
                 /* 排序跑得快（274 张不到 0.3 秒）时，轮询还没轮到一次就出终态了 ——
                    DS_HIST 是空的，dsDrawGraph 会把那张速度曲线整个藏掉（用户只看到
                    数字卡片、没有图）。这里用「总张数 / 总耗时」补一个平均速度，
                    再调 dsFreezeGraph 把稀疏曲线补成一条直线 —— 和遮罩那条收尾一样。 */
                 var _el = Number(s.elapsed) || 0;
-                var _avg = (_el > 0.3 && n > 0) ? (n / _el) : null;
-                dsRunPaint({ pct: 100, msg: "已按「" + byName + "」重排 " + n + " 张",
-                             done: n, total: n, speed: _avg, elapsed: _el, eta: 0, running: false });
+                var _avg = (_el > 0.3 && _tot > 0) ? (_tot / _el) : null;
+                dsRunPaint({ pct: 100,
+                             msg: s.msg || (n > 0 ? ("已按「" + byName + "」重排 " + n + " 张")
+                                                  : ("已按「" + byName + "」排序 · " + _files + " 张已就位")),
+                             done: _tot, total: _tot, speed: _avg, elapsed: _el, eta: 0, running: false });
                 dsFreezeGraph(_avg);
               }
             }
