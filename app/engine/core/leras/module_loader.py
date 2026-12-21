@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from core.leras import load_events as _lev
 from core.leras import nn
+from core.interact import interact as io
 
 # 解码器里“遮罩分支”的层名前缀（decoder 的 upsamplem* / out_convm）。
 # 它们和主干同存一个 .pth，所以失败时要能单独把模块名标成 xxx_mask。
@@ -68,6 +69,20 @@ def is_optimizer(obj):
     try:
         return isinstance(obj, cls)
     except Exception:
+        return False
+
+
+def optimizer_shape_quiet(module, result):
+    """优化器状态的「形状不匹配」是否该静音（只记日志，不发横幅事件）。
+
+    典型来源：换优化器（Adam↔AdaBelief↔Lion：动量份数不同）、老模型迁移
+    （布局指纹 tag 变了 / param_i 错位）。这些是预期事件，状态重置后照样跑。
+    """
+    try:
+        if not is_optimizer(module):
+            return False
+        return str(getattr(result, 'reason', '') or '') == _lev.REASON_SHAPE
+    except Exception:                                      # noqa: BLE001
         return False
 
 

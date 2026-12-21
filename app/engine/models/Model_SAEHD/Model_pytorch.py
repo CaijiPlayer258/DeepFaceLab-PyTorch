@@ -930,7 +930,7 @@ class SAEHDModel(ModelBase):
         # 优化器状态按参数形状存档：inter 形状变了，src_dst_opt 必然读不回去 → 会被重置。
         # 这不是权重丢失（encoder/inter/decoder 全部完好），只是动量/二阶矩从头开始。
         io.log_info('[RESIZE] 提示：优化器状态与 inter 形状绑定，重建后优化器会被重置'
-                    '（随后的 src_dst_opt [WARN] 属预期，网络权重未受影响）。')
+                    '（src_dst_opt 重置属预期，网络权重未受影响）。')
         return resolution
 
     def _resize_fallback_resolution(self, plan):
