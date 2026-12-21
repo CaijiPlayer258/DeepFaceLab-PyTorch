@@ -102,14 +102,22 @@ class XSegNet(object):
                 do_init = not ok
                 if do_init:
                     if res is not None:
+                        _quiet = False
                         try:
-                            from core.leras import load_events as _lev
-                            _lev.emit_event(_lev.make_event(
-                                getattr(model, 'name', None) or filename, res))
+                            from core.leras import module_loader as _ml
+                            _quiet = _ml.optimizer_shape_quiet(model, res)
                         except Exception:
-                            pass
-                        io.log_info('[XSeg] %s 加载失败（%s）：%s'
-                                    % (filename, getattr(res, 'reason', '?'),
+                            _quiet = False
+                        if not _quiet:
+                            try:
+                                from core.leras import load_events as _lev
+                                _lev.emit_event(_lev.make_event(
+                                    getattr(model, 'name', None) or filename, res))
+                            except Exception:
+                                pass
+                        io.log_info('[XSeg] %s %s（%s）：%s'
+                                    % (filename, '状态已重置' if _quiet else '加载失败',
+                                       getattr(res, 'reason', '?'),
                                        (getattr(res, 'detail', '') or '')[:160]))
                     if raise_on_no_model_files:
                         raise Exception(f"{model_file_path} 不存在或加载失败。")

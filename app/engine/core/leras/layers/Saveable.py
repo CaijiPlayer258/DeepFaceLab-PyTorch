@@ -236,8 +236,11 @@ class Saveable():
                     res.reason = "shape"
                     res.detail = ("布局指纹不一致（layout.json 的 tag 与当前网络不同）—— "
                                   "分辨率/架构开关变过，这份动量不能按位置套上去")
-                    _lev.emit_event(_lev.make_event(
-                        self.name or type(self).__name__, res))
+                    # 这里**不**发结构化事件：只有优化器才有 layout_matches（布局指纹），
+                    # 而优化器加载本来就走 module_loader._load_optimizer —— 那里对
+                    # REASON_SHAPE 已经改成「静默重置 + 一行日志，不弹横幅」。
+                    # 这条分支以前自己 emit 一次，绕过了那个判断，于是换优化器 /
+                    # 老模型迁移（tag 变了）时横幅又冒出来。统一由调用方决定怎么报。
                     return res
             except Exception:                               # noqa: BLE001
                 pass

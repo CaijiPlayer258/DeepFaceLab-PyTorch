@@ -546,14 +546,22 @@ class AMPModel(ModelBase):
 						load_ok = False
 					do_init = not load_ok
 					if do_init and _load_res is not None:
+						_quiet = False
 						try:
-							from core.leras import load_events as _lev
-							_lev.emit_event(_lev.make_event(
-								getattr(model, 'name', None) or filename, _load_res))
+							from core.leras import module_loader as _ml
+							_quiet = _ml.optimizer_shape_quiet(model, _load_res)
 						except Exception:
-							pass
-						io.log_info('[AMP] %s 加载失败（%s）：%s'
-						            % (filename, getattr(_load_res, 'reason', '?'),
+							_quiet = False
+						if not _quiet:
+							try:
+								from core.leras import load_events as _lev
+								_lev.emit_event(_lev.make_event(
+									getattr(model, 'name', None) or filename, _load_res))
+							except Exception:
+								pass
+						io.log_info('[AMP] %s %s（%s）：%s'
+						            % (filename, '状态已重置' if _quiet else '加载失败',
+						               getattr(_load_res, 'reason', '?'),
 						               (getattr(_load_res, 'detail', '') or '')[:160]))
 				else:
 					do_init = True
