@@ -527,6 +527,24 @@ def _load_optimizer(opt, filename, iter_=0, emit=True, stream=None, forced_reaso
             pass
         return False, None
 
+    # ★ 优化器状态的「形状不匹配」是预期事件，不弹横幅。
+    #
+    #   两个常见场景必然对不上：
+    #     · 老模型迁移过来 —— 优化器状态的张量布局换过代（后来加了 lr_cur / 调度器
+    #       状态），旧文件的 param_i 整体错位；
+    #     · 换优化器（Adam ↔ AdaBelief ↔ Lion）—— 动量/二阶矩的份数都不一样。
+    #   这两种情况上面已经 reset_state() 并把新状态覆盖落盘了，状态本身没坏。
+    #   以前照样发结构化事件 → 界面弹一条「src_dst_opt 未能加载（形状不匹配）」，
+    #   每次迁移/换优化器都来一遍，用户以为是存档出事。这里降成一行普通日志。
+    #   真正的内容损坏（REASON_CORRUPT）仍照旧发事件。
+    if res.reason == _lev.REASON_SHAPE:
+        try:
+            print("[i] %s：状态与当前优化器/参数布局不一致（换过优化器或老模型迁移属正常），"
+                  "已清空并从零状态开始" % optimizer_label(opt), flush=True)
+        except Exception:                                  # noqa: BLE001
+            pass
+        return False, None
+
     exp, fnd, total, truncated = _trim_shapes(res)
     res.expected_shapes, res.found_shapes = exp, fnd
     event = _lev.make_event(
