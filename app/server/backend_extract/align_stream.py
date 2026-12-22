@@ -87,7 +87,8 @@ def _align_anchor(pts68, box=None):
 def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
                   quality: str = "high", skip: int = 0, src_fps: float = 0.0,
                   strict_align: "bool | None" = None,
-                  keep_job_running: bool = False) -> int:
+                  keep_job_running: bool = False,
+                  base_index: int = 0) -> int:
     """ffmpeg 边解码边对齐：原帧只在内存里走一趟，不落盘。
 
     三级流水线（每级一个线程，实测瓶颈在 H.264 解码 + 管道传输）：
@@ -185,6 +186,11 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
         head = f.stem.split("_")[0]
         if head.isdigit():
             done_idx.add(int(head))
+    if base_index:
+        # 目录批量串行（同一 aligned、多段视频依次切）：前面的素材已经把
+        # 0..N-1 号写掉了。跳过逻辑（续跑）是按帧号做的 —— 这里不能把已有号
+        # 当成「这个视频的这些帧已完成」，不然第二个视频会被整段跳过。
+        done_idx = set()
 
     vf = []
     if rotate in (90, 180, 270):
@@ -540,7 +546,7 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
                     pose = (_y, _p, _r)
             except Exception:
                 pose = None
-            path = face_dir / ("%06d_%d.jpg" % (idx, k))
+            path = face_dir / ("%06d_%d.jpg" % (idx + base_index, k))
             if _amode == "68":
                 # 粗裁：只为了喂 2D106，落盘的永远是下面 _flush 里的 68 点终裁图。
                 # 画布直接出 192（2D106 的输入尺寸），视野外扩 1.3 倍 —— 三次 warp 里

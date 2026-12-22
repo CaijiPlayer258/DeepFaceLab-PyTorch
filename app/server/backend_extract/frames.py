@@ -86,22 +86,39 @@ def _frames_run(src: str, dst: str, fps: float = 2.0, rotate: int = 0,
                 n += int(_align_stream(str(_src_p), out_dir, fps, rotate, quality,
                                        skip, src_fps, strict_align,
                                        keep_job_running=bool(_vids)) or 0)
+            # 目录里的视频：全部写进同一个 aligned（串行），帧号接着当前最大号往下排
+            def _next_idx():
+                _mx = 0
+                for _f in out_dir.glob("*_*.jpg"):
+                    _hd = _f.stem.split("_")[0]
+                    if _hd.isdigit():
+                        _mx = max(_mx, int(_hd) + 1)
+                return _mx
+            _base = _next_idx()
             for _i, _v in enumerate(_vids):
                 # ok is False = 上一段失败；running False = 用户点了「中断提取」
                 if JOB.ok is False or not JOB.running:
                     break
-                if out_dir.name.lower() == "aligned":
-                    _vd = out_dir.parent / _v.stem / "aligned"
-                else:
-                    _vd = out_dir / _v.stem
+                # 每个视频自己的源帧率（上面那趟是对目录本身做的，探不出来 → fps 会
+                # 停在默认 2，5 秒的视频就只给 10 帧 —— 这就是「抽了几帧就停了」）
+                _vfps, _vsfps = float(fps), float(src_fps)
                 try:
-                    _vd.mkdir(parents=True, exist_ok=True)
+                    _nf, _secs = imageio_ffmpeg.count_frames_and_secs(str(_v))
+                    if _secs > 0:
+                        _vsfps = float(_nf) / float(_secs)
+                        if skip and skip > 0:
+                            _vfps = max(0.05, _vsfps / float(skip))
+                        else:
+                            _vfps = min(float(fps), _vsfps)
+                        _vfps = min(_vfps, _vsfps)
                 except Exception:
                     pass
                 _last = (_i == len(_vids) - 1)
-                n += int(_align_stream(str(_v), _vd, fps, rotate, quality, skip,
-                                       src_fps, strict_align,
-                                       keep_job_running=not _last) or 0)
+                n += int(_align_stream(str(_v), out_dir, _vfps, rotate, quality, skip,
+                                       _vsfps, strict_align,
+                                       keep_job_running=not _last,
+                                       base_index=_base) or 0)
+                _base = _next_idx()
         else:
             n = _align_stream(str(src), out_dir, fps, rotate, quality, skip, src_fps,
                               strict_align)
