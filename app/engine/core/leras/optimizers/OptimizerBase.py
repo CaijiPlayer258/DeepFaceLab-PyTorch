@@ -93,31 +93,38 @@ class OptimizerBase(Saveable):
         from pathlib import Path
         return Path(str(filename) + ".layout.json")
 
-    def save_weights(self, filename, force_dtype=None):
-        super().save_weights(filename, force_dtype=force_dtype)
-        try:
-            import json
-            Path = __import__("pathlib").Path
-            self._layout_path(filename).write_text(
-                json.dumps({"tag": self.layout_tag,
-                            "n": len(self.get_weights())}, ensure_ascii=False),
-                encoding="utf-8", errors="replace")
-        except Exception:
-            pass
+    def _names_meta_extra(self):
+        """layout 指纹并进 zip 内 _names.json（不再写旁挂 .layout.json）。"""
+        return {"layout": self.layout_tag}
 
-    def layout_matches(self, filename):
-        """旁挂缺失 -> True（老存档，没得比）；存在则必须一致。"""
+    def _saved_layout_tag(self, filename):
+        """读存档里的布局指纹：先看 zip 内 _names.json，没有就退回旧旁挂。"""
+        try:
+            import zipfile
+            with zipfile.ZipFile(str(filename), "r") as _zf:
+                if "_names.json" in _zf.namelist():
+                    import json as _json
+                    _d = _json.loads(_zf.read("_names.json").decode("utf-8", "replace"))
+                    if "layout" in _d:
+                        return _d.get("layout")
+        except Exception:                                    # noqa: BLE001
+            pass
         p = self._layout_path(filename)
         try:
-            if not p.is_file():
-                return True
-            import json
-            d = json.loads(p.read_text(encoding="utf-8", errors="replace"))
-        except Exception:
+            if p.is_file():
+                import json as _json
+                return _json.loads(p.read_text(encoding="utf-8",
+                                               errors="replace")).get("tag")
+        except Exception:                                    # noqa: BLE001
+            pass
+        return None
+
+    def layout_matches(self, filename):
+        """没有指纹 -> True（老存档，没得比）；有指纹则必须一致。"""
+        tag = self._saved_layout_tag(filename)
+        if tag is None or self.layout_tag is None:
             return True
-        if d.get("tag") is None or self.layout_tag is None:
-            return True
-        return str(d.get("tag")) == str(self.layout_tag)
+        return str(tag) == str(self.layout_tag)
 
     def load_weights(self, filename):
         """优化器状态按参数形状存档。分辨率变化后 Inter 的形状对不上，

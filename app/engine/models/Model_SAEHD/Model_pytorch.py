@@ -1390,8 +1390,9 @@ class SAEHDModel(ModelBase):
                 state_bf16=state_bf16,
                 name='src_dst_opt',
             )
-            # 布局指纹：写进 src_dst_opt.pth.layout.json，加载时和本次训练的参数
-            # 表比对；不一致就整份作废（见 OptimizerBase.layout_matches）。
+            # 布局指纹：随权重一起写进 src_dst_opt.pth 里 zip 内的 _names.json
+            # （layout 字段），加载时和本次训练的参数表比对；不一致就整份作废
+            # （见 OptimizerBase.layout_matches）。不再单独写 .layout.json 旁挂。
             self.src_dst_opt.layout_tag = '|'.join([
                 'enc%d' % len(self.encoder.get_weights()),
                 ('inter_AB%d' % len(self.inter_AB.get_weights())) if hasattr(self, 'inter_AB') else ('inter%d' % len(self.inter.get_weights())),

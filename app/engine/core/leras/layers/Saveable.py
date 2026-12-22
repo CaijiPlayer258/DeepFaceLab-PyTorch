@@ -78,6 +78,14 @@ class Saveable():
             out.append("%s#%d" % (self.name or "w", len(out)))
         return out
 
+    def _names_meta_extra(self):
+        """子类往 zip 内 _names.json 里多写几个字段（如优化器的 layout 指纹）。
+
+        默认无。以前这些是各自一个旁挂 json（xxx.pth.layout.json），每个模块两个
+        辅助文件很乱；现在统一并进同一个 zip 的 _names.json。
+        """
+        return None
+
     def _name_remap(self, filepath, inline=None):
         """读名字映射 → {当前索引: 文件内索引}；None=按位置；"MISMATCH"=对不上。
 
@@ -126,13 +134,22 @@ class Saveable():
         #   却把动量串到另一条支路，而且**不会报错**（key 集合恰好一样时能过所有检查）。
         #   写进 zip 之后只有一次 os.replace，权重和名字要么一起生效、要么都不生效。
         #   旁挂文件仍然照写（老工具/人工排查要用），但加载以 zip 内的为准。
+        # 名字表 / 形状 / 附加元信息**只算一次**，只写进 zip 里的 _names.json。
+        # （以前同一份东西算两遍、写两处：zip 内 + 旁挂 .names.json。旁挂不再写，
+        #   加载仍兼容旧旁挂 —— 见 _name_remap。）
         _names_blob = None
         try:
             _keys = self._weight_keys()
             _shapes = [list(int(x) for x in w.shape) for w in weights]
-            _names_blob = json.dumps(
-                {"ver": 1, "name": self.name, "keys": _keys, "shapes": _shapes},
-                ensure_ascii=False)
+            _names_d = {"ver": 1, "name": self.name,
+                        "keys": _keys, "shapes": _shapes}
+            try:
+                _ex = self._names_meta_extra()
+                if _ex:
+                    _names_d.update(_ex)
+            except Exception:                                # noqa: BLE001
+                pass
+            _names_blob = json.dumps(_names_d, ensure_ascii=False)
         except Exception:                                    # noqa: BLE001
             _names_blob = None
         with zipfile.ZipFile(p_tmp, 'w', zipfile.ZIP_STORED) as zf:
@@ -152,26 +169,6 @@ class Saveable():
                                 json.dumps({"ver": 1, "iter": int(_it)}))
             except Exception:                            # noqa: BLE001
                 pass
-
-        # 名字旁挂：老 .pth 只有 param_i，位置一变就错配（LIAE 开关 warp 的根因）。
-        # 这里把「每个位置对应哪个参数」写出来，加载时优先按名字对齐；没有旁挂的
-        # 老存档仍走原来的位置索引，行为不变。
-        try:
-            keys = self._weight_keys()
-            shapes = [list(int(x) for x in w.shape) for w in weights]
-            # ★ names.json 也要原子写，而且要在**权重替换之前**写好（见下）。
-            #   以前是裸 write_text：截断之后 _name_remap 解析失败 return None，
-            #   加载会静默退回「按位置索引」且 ok=True —— 正是这个机制当初要消灭的
-            #   「动量串到另一条支路」。
-            _np = p.parent / (p.name + '.names.json')
-            _tmp = _np.parent / (_np.name + '.tmp')
-            _tmp.write_text(
-                json.dumps({"ver": 1, "name": self.name, "keys": keys, "shapes": shapes},
-                           ensure_ascii=False),
-                encoding="utf-8")
-            os.replace(str(_tmp), str(_np))
-        except Exception:
-            pass
 
         # ★ os.replace 是**一步原子**的（Windows 上也一样，目标存在照样覆盖）。
         #   以前 `if p.exists(): p.unlink()` + `p_tmp.rename(p)` 是两步 —— 断电/被杀
