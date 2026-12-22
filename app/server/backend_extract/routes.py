@@ -99,12 +99,15 @@ def extract_start(payload: dict | None = None):
     if p.is_dir():
         _exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
         try:
+            from .._media.frames import _VIDEO_EXT as _VEXT
             _n = sum(1 for x in p.iterdir() if x.is_file() and x.suffix.lower() in _exts)
+            _nv = sum(1 for x in p.iterdir() if x.is_file() and x.suffix.lower() in _VEXT)
             _has_aligned = (p / "aligned").is_dir()
         except OSError:
-            _n, _has_aligned = 0, False
-        if not _n and not _has_aligned:
-            raise HTTPException(400, "这个目录里没有图片：%s" % p)
+            _n, _nv, _has_aligned = 0, 0, False
+        # 目录输入 = 这一层的图片 + 视频批量提取（不进子目录）；只有一种也算。
+        if not _n and not _nv and not _has_aligned:
+            raise HTTPException(400, "这个目录里没有图片或视频：%s" % p)
     elif not p.is_file():
         raise HTTPException(400, "不是普通文件或目录：%s" % p)
     # 输出默认跟随输入：

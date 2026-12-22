@@ -86,7 +86,8 @@ def _align_anchor(pts68, box=None):
 
 def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
                   quality: str = "high", skip: int = 0, src_fps: float = 0.0,
-                  strict_align: "bool | None" = None) -> int:
+                  strict_align: "bool | None" = None,
+                  keep_job_running: bool = False) -> int:
     """ffmpeg 边解码边对齐：原帧只在内存里走一趟，不落盘。
 
     三级流水线（每级一个线程，实测瓶颈在 H.264 解码 + 管道传输）：
@@ -891,10 +892,15 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
             pass
 
     with JOB.lock:
-        JOB.running = False
+        # 目录批量提取（图片 + 视频）：后面还有素材时把 running 留着，别让
+        # /api/extract/progress 的 SSE 看到「running=False 且 pct>=100」提前收流。
+        if keep_job_running:
+            JOB.pct = min(float(JOB.pct or 0), 99.0)
+        else:
+            JOB.running = False
+            JOB.pct = 100
         JOB.done = stats["seen"]
         JOB.total = max(stats["seen"], 1)
-        JOB.pct = 100
         JOB.faces = base_faces + stats["made"]
         JOB.ok = True           # 只有真的跑到底才置 True
         JOB.error = ""

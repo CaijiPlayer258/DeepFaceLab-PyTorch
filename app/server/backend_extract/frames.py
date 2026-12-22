@@ -68,8 +68,43 @@ def _frames_run(src: str, dst: str, fps: float = 2.0, rotate: int = 0,
         except Exception:
             pass
         # 异常不在这里收：_frames_worker 是唯一收口（ok=False + error + traceback）。
-        n = _align_stream(str(src), out_dir, fps, rotate, quality, skip, src_fps,
-                          strict_align)
+        # 目录输入：这一层的**图片 + 视频**都处理（不进子目录，批量提取）。
+        # 图片走原来的目录模式（→ <dir>/aligned）；目录里的每个视频按「直接选这个视频」
+        # 的默认落点单独跑：<dir>/<视频名>/aligned。
+        _src_p = Path(str(src))
+        if _src_p.is_dir():
+            from .._media.frames import _VIDEO_EXT as _VEXT
+            _IEXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+            try:
+                _all = sorted(x for x in _src_p.iterdir() if x.is_file())
+            except OSError:
+                _all = []
+            _imgs = [x for x in _all if x.suffix.lower() in _IEXT]
+            _vids = [x for x in _all if x.suffix.lower() in _VEXT]
+            n = 0
+            if _imgs:
+                n += int(_align_stream(str(_src_p), out_dir, fps, rotate, quality,
+                                       skip, src_fps, strict_align,
+                                       keep_job_running=bool(_vids)) or 0)
+            for _i, _v in enumerate(_vids):
+                # ok is False = 上一段失败；running False = 用户点了「中断提取」
+                if JOB.ok is False or not JOB.running:
+                    break
+                if out_dir.name.lower() == "aligned":
+                    _vd = out_dir.parent / _v.stem / "aligned"
+                else:
+                    _vd = out_dir / _v.stem
+                try:
+                    _vd.mkdir(parents=True, exist_ok=True)
+                except Exception:
+                    pass
+                _last = (_i == len(_vids) - 1)
+                n += int(_align_stream(str(_v), _vd, fps, rotate, quality, skip,
+                                       src_fps, strict_align,
+                                       keep_job_running=not _last) or 0)
+        else:
+            n = _align_stream(str(src), out_dir, fps, rotate, quality, skip, src_fps,
+                              strict_align)
         # 收尾必须在这里做：下面那段（149 行）只属于「抽帧写盘」分支，
         # align 分支直接 return 会把它整段跳过 —— JOB.running 永远 True，
         # 界面就停在 98%「正在提取」不动，看着像假死（实测 576 帧跑完不结束）。
