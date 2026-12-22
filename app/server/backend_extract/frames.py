@@ -69,8 +69,8 @@ def _frames_run(src: str, dst: str, fps: float = 2.0, rotate: int = 0,
             pass
         # 异常不在这里收：_frames_worker 是唯一收口（ok=False + error + traceback）。
         # 目录输入：这一层的**图片 + 视频**都处理（不进子目录，批量提取）。
-        # 图片走原来的目录模式（→ <dir>/aligned）；目录里的每个视频按「直接选这个视频」
-        # 的默认落点单独跑：<dir>/<视频名>/aligned。
+        # 图片走原来的目录模式（→ <dir>/aligned）；目录里的视频也写进同一个
+        # aligned，一个接一个串行（帧号接着排）。进度是全局的（所有视频帧数之和）。
         _src_p = Path(str(src))
         if _src_p.is_dir():
             from .._media.frames import _VIDEO_EXT as _VEXT
@@ -81,11 +81,36 @@ def _frames_run(src: str, dst: str, fps: float = 2.0, rotate: int = 0,
                 _all = []
             _imgs = [x for x in _all if x.suffix.lower() in _IEXT]
             _vids = [x for x in _all if x.suffix.lower() in _VEXT]
+            # 每个视频自己的源帧率/帧数（上面那趟是对目录本身做的，探不出来 → fps 会
+            # 停在默认 2，5 秒的视频就只给 10 帧 = 「抽了几帧就停了」）
+            _vplan = []
+            for _v in _vids:
+                _vfps, _vsfps, _vsecs = float(fps), float(src_fps), 0.0
+                try:
+                    _nf, _secs = imageio_ffmpeg.count_frames_and_secs(str(_v))
+                    if _secs > 0:
+                        _vsecs = float(_secs)
+                        _vsfps = float(_nf) / float(_secs)
+                        if skip and skip > 0:
+                            _vfps = max(0.05, _vsfps / float(skip))
+                        else:
+                            _vfps = min(float(fps), _vsfps)
+                        _vfps = min(_vfps, _vsfps)
+                except Exception:
+                    pass
+                _vframes = max(1, int(_vsecs * _vfps)) if _vsecs > 0 else 1
+                _vplan.append((_v, _vfps, _vsfps, _vframes))
+
+            # 全局进度：图片张数 + 所有视频的帧数；每段带自己的 offset 传下去
+            _gtotal = len(_imgs) + sum(_p[3] for _p in _vplan)
+            _off = 0
             n = 0
             if _imgs:
                 n += int(_align_stream(str(_src_p), out_dir, fps, rotate, quality,
                                        skip, src_fps, strict_align,
-                                       keep_job_running=bool(_vids)) or 0)
+                                       keep_job_running=bool(_vplan),
+                                       job_offset=0, job_total=_gtotal) or 0)
+                _off = len(_imgs)
             # 目录里的视频：全部写进同一个 aligned（串行），帧号接着当前最大号往下排
             def _next_idx():
                 _mx = 0
@@ -95,29 +120,18 @@ def _frames_run(src: str, dst: str, fps: float = 2.0, rotate: int = 0,
                         _mx = max(_mx, int(_hd) + 1)
                 return _mx
             _base = _next_idx()
-            for _i, _v in enumerate(_vids):
+            for _i, _vp in enumerate(_vplan):
+                _v, _vfps, _vsfps, _vframes = _vp
                 # ok is False = 上一段失败；running False = 用户点了「中断提取」
                 if JOB.ok is False or not JOB.running:
                     break
-                # 每个视频自己的源帧率（上面那趟是对目录本身做的，探不出来 → fps 会
-                # 停在默认 2，5 秒的视频就只给 10 帧 —— 这就是「抽了几帧就停了」）
-                _vfps, _vsfps = float(fps), float(src_fps)
-                try:
-                    _nf, _secs = imageio_ffmpeg.count_frames_and_secs(str(_v))
-                    if _secs > 0:
-                        _vsfps = float(_nf) / float(_secs)
-                        if skip and skip > 0:
-                            _vfps = max(0.05, _vsfps / float(skip))
-                        else:
-                            _vfps = min(float(fps), _vsfps)
-                        _vfps = min(_vfps, _vsfps)
-                except Exception:
-                    pass
-                _last = (_i == len(_vids) - 1)
+                _last = (_i == len(_vplan) - 1)
                 n += int(_align_stream(str(_v), out_dir, _vfps, rotate, quality, skip,
                                        _vsfps, strict_align,
                                        keep_job_running=not _last,
-                                       base_index=_base) or 0)
+                                       base_index=_base,
+                                       job_offset=_off, job_total=_gtotal) or 0)
+                _off += _vframes
                 _base = _next_idx()
         else:
             n = _align_stream(str(src), out_dir, fps, rotate, quality, skip, src_fps,

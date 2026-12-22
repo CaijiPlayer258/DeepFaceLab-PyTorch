@@ -88,7 +88,9 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
                   quality: str = "high", skip: int = 0, src_fps: float = 0.0,
                   strict_align: "bool | None" = None,
                   keep_job_running: bool = False,
-                  base_index: int = 0) -> int:
+                  base_index: int = 0,
+                  job_offset: int = 0,
+                  job_total: int = 0) -> int:
     """ffmpeg 边解码边对齐：原帧只在内存里走一趟，不落盘。
 
     三级流水线（每级一个线程，实测瓶颈在 H.264 解码 + 管道传输）：
@@ -317,7 +319,19 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
              % (_resume_n, _diff))
 
     S = 640
-    JOB.begin(0, total_est, "边解码边对齐（%dx%d · %.2f fps · 不落盘）" % (W, H, fps))
+    # 目录批量（多段视频串行）：进度按「全局」算 —— 之前这段视频的帧数当 offset，
+    # 所有素材的帧数之和当 total，界面上的百分比才不会每切完一段就满一次。
+    _j_total = int(job_total) if job_total else int(total_est)
+    _prev_t0 = float(JOB.t0 or 0.0)
+    JOB.begin(0, _j_total, "边解码边对齐（%dx%d · %.2f fps · 不落盘）" % (W, H, fps))
+    if job_total:
+        # 批量串行：begin() 会把 done/pct/t0 清成 0 —— 而这条是「第 2 段」时，
+        # 进度不能被打回 0（界面会看到 50% → 0% 回跳），计时也不该从头再来。
+        with JOB.lock:
+            JOB.done = int(job_offset)
+            JOB.pct = min(99.0, round(int(job_offset) * 100.0 / max(1, _j_total), 2))
+            if _prev_t0:
+                JOB.t0 = _prev_t0
     # JOB.begin 不会把 running 置 True，而 reader 线程用 JOB.running 判断是否继续。
     # 少了这一行，reader 第一次 next 前就 break → 永远 0 帧（实测踩过）。
     with JOB.lock:
@@ -623,12 +637,13 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
             with lock:
                 stats["seen"] = idx
             if idx % 10 == 0:
+                _gd = int(job_offset) + idx
                 with JOB.lock:
-                    JOB.done = idx
+                    JOB.done = _gd
                     # 浮点百分比：整数只有 0..99 一百个值，速度曲线最多一百个点、
                     # 一段 17 秒的活儿里 X 轴会一大段一大段地空着。浮点之后每个
                     # 采样点都有自己的横坐标，曲线才连续。
-                    JOB.pct = min(99.0, round(idx * 100.0 / max(1, total_est), 2))
+                    JOB.pct = min(99.0, round(_gd * 100.0 / max(1, _j_total), 2))
                     el = max(0.01, time.time() - t0)
                     JOB.fps = idx / el
                     JOB.faces_new = stats["made"]
@@ -898,15 +913,18 @@ def _align_stream(src: str, face_dir: Path, fps: float = 2.0, rotate: int = 0,
             pass
 
     with JOB.lock:
+        _gd = int(job_offset) + int(stats["seen"])
+        _gt = max(int(job_total) if job_total else int(stats["seen"]), 1)
         # 目录批量提取（图片 + 视频）：后面还有素材时把 running 留着，别让
         # /api/extract/progress 的 SSE 看到「running=False 且 pct>=100」提前收流。
+        # 百分比用全局进度（offset+seen）/ 全局总帧数，不是「这一段跑完了 = 100%」。
         if keep_job_running:
-            JOB.pct = min(float(JOB.pct or 0), 99.0)
+            JOB.pct = min(99.0, round(_gd * 100.0 / max(1, _gt), 2))
         else:
             JOB.running = False
             JOB.pct = 100
-        JOB.done = stats["seen"]
-        JOB.total = max(stats["seen"], 1)
+        JOB.done = _gd
+        JOB.total = _gt
         JOB.faces = base_faces + stats["made"]
         JOB.ok = True           # 只有真的跑到底才置 True
         JOB.error = ""
