@@ -888,8 +888,21 @@ class SAEHDModel(ModelBase):
             io.log_info(f'[RESIZE] 跳过：resize_inter 不可用（{type(_e).__name__}: {_e}）')
             return resolution
 
+        # 只看**当前模型自己**有没有 inter 权重。目录里别的模型（如 R512_SAEHD）的
+        # inter*.pth 不能被当成「要 resize 的模型」：以前 _locate_model 是扫整目录的
+        # *_inter*.pth 反推名字，当前模型还在 .npy（没 .pth）时就会被按别的模型的
+        # 分辨率处理（还会备份改别人的文件），最后连本模型的 resolution 都被带偏 ——
+        # inter 建成别人的形状、跟自己的 .npy 对不上 → 转换报 inter 失败。
+        _mn = str(self.get_model_name() or '')
+        _root = Path(self.get_model_root_path())
+        if _mn and not any((_root / (_mn + _s)).is_file()
+                           for _s in ('_inter.pth', '_inter_AB.pth', '_inter_B.pth')):
+            io.log_info('[RESIZE] 跳过：当前模型还没有 inter 权重'
+                        '（.npy 未转换，或首次训练）—— 不扫描目录里别的模型')
+            return resolution
+
         try:
-            plan = plan_resize(Path(self.get_model_root_path()), resolution)
+            plan = plan_resize(_root, resolution, model_name=_mn or None)
         except ResizeError as _e:
             io.log_info(f'[RESIZE] 跳过：{_e}')
             return resolution

@@ -513,8 +513,29 @@ def _parse_archi(archi: str):
     return None
 
 
-def _locate_model(model_dir: Path) -> Tuple[str, Path]:
-    """从 *_inter*.pth 反推模型名，再找同名 data.dat。多个/零个都直接报错。"""
+def _locate_model(model_dir: Path, model_name: Optional[str] = None) -> Tuple[str, Path]:
+    """找要处理的模型（<name>_inter*.pth + 同名 _data.dat）。
+
+    model_name 给了就**只认这个模型**：目录里别的模型的 inter 权重一律不看。
+    以前没有 model_name，只能扫目录里所有 *_inter*.pth 反推名字 —— 于是当
+    workspace\model 里只有另一个模型（如 R512_SAEHD）有 .pth、而当前正在加载/转换的
+    模型还是 .npy（没有 .pth）时，会被当成「要 resize 的模型」：按它的分辨率做
+    重建（还备份它的文件），失败回滚后返回的分辨率又带偏了当前模型 —— 当前模型
+    的 inter 于是按别人的分辨率建，跟自己的 .npy 形状对不上 → 转换报 inter 失败。
+    """
+    if model_name:
+        name = str(model_name)
+        _own = (name + '_inter.pth', name + '_inter_AB.pth', name + '_inter_B.pth')
+        if not any((model_dir / f).is_file() for f in _own):
+            raise ResizeError('当前模型还没有 inter 权重（期望 ' + name + '_inter.pth，或 '
+                              + name + '_inter_AB.pth + ' + name + '_inter_B.pth）：'
+                              + str(model_dir) + '（不会去动目录里别的模型）')
+        dat = model_dir / (name + '_data.dat')
+        if not dat.exists():
+            raise ResizeError('找到 ' + name + '_inter*.pth 但缺少 ' + dat.name
+                              + '（拿不到 archi / ae_dims / resolution）')
+        return name, dat
+
     names = set()
     for p in sorted(model_dir.iterdir()):
         if not p.is_file() or p.suffix.lower() != '.pth':
@@ -710,8 +731,12 @@ def _plan_inter(path: Path, archi_opts: str, ae_dims: int, e_dims: int,
                      resample=(old_res != new_res))
 
 
-def plan_resize(model_dir, new_res, method: str = 'blend') -> ResizePlan:
-    """只做检测与校验，不碰磁盘（抛 ResizeError 说明原因）。"""
+def plan_resize(model_dir, new_res, method: str = 'blend',
+                model_name: Optional[str] = None) -> ResizePlan:
+    """只做检测与校验，不碰磁盘（抛 ResizeError 说明原因）。
+
+    model_name 给了就只处理这个模型（目录里别的模型的 inter 不参与）。
+    """
     model_dir = Path(model_dir).expanduser().resolve()
     if not model_dir.is_dir():
         raise ResizeError('模型目录不存在: ' + str(model_dir))
@@ -719,7 +744,7 @@ def plan_resize(model_dir, new_res, method: str = 'blend') -> ResizePlan:
         raise ResizeError('未知插值方法 ' + repr(method) + '，可选 ' + ' / '.join(_METHODS))
     new_res = int(new_res)
 
-    model_name, dat_path = _locate_model(model_dir)
+    model_name, dat_path = _locate_model(model_dir, model_name)
     model_data, dat_protocol = _read_dat(dat_path)
     opts = model_data.get('options')
     if not isinstance(opts, dict):
@@ -953,10 +978,10 @@ def apply_plan(plan: ResizePlan, verbose: bool = True) -> List[Path]:
 # ────────────────────────────── 入口 ──────────────────────────────
 
 def resize_model(model_dir, new_res, dry_run: bool = False, verbose: bool = True,
-                 method: str = 'blend') -> bool:
+                 method: str = 'blend', model_name: Optional[str] = None) -> bool:
     """检测并缩放 Inter 权重到新分辨率。成功返回 True，任何不安全的情况返回 False。"""
     try:
-        plan = plan_resize(model_dir, new_res, method=method)
+        plan = plan_resize(model_dir, new_res, method=method, model_name=model_name)
     except ResizeError as e:
         if verbose:
             print('[ERROR] ' + str(e))
@@ -997,8 +1022,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                    help='只打印将要改动的内容，不写盘')
     p.add_argument('--method', choices=_METHODS, default='blend',
                    help='dense 空间重采样方法（默认 blend = 0.5·lanczos + 0.5·pinv）')
+    p.add_argument('--model-name', default=None,
+                   help='只处理这个模型（如 DF-UDT416_SAEHD）；不给则要求目录里只有一个模型有 inter 权重')
     args = p.parse_args(argv)
-    ok = resize_model(args.model_dir, args.new_res, dry_run=args.dry_run, method=args.method)
+    ok = resize_model(args.model_dir, args.new_res, dry_run=args.dry_run,
+                      method=args.method, model_name=args.model_name)
     return 0 if ok else 1
 
 
