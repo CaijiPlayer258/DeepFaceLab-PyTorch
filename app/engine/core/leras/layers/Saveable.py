@@ -98,12 +98,17 @@ class Saveable():
                 d = json.loads(inline)
             except Exception:                                # noqa: BLE001
                 d = None
+            if d is None:
+                # zip 里带着名字表却解析不了：别再退回不会再更新的旧旁挂（会错配）
+                return None
         if d is None:
             p = Path(str(filepath) + '.names.json')
             if not p.is_file():
                 return None
             try:
-                d = json.loads(p.read_text(encoding='utf-8', errors=replace))
+                # errors=replace 以前没加引号 -> NameError 被下面 except 吞掉 ->
+                # 旧旁挂回退永远失败（按位置读）。补上引号。
+                d = json.loads(p.read_text(encoding='utf-8', errors="replace"))
             except Exception:                                # noqa: BLE001
                 return None
         saved = d.get('keys') or []
