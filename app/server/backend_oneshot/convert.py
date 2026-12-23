@@ -344,6 +344,15 @@ def start(name: str) -> dict:
                              percent=int(_done_n * 100 / max(1, len(modules))))
 
             rc = proc.wait()
+            # 落一份转换日志：_[WARN] TF weight ..._ / [match] 行都在里面。
+            # 以前只在 CONVERT_JOB["log"] 内存里留 200 行，服务一重启就没了，
+            # 「inter 匹配失败」这种只能干瞪眼。
+            try:
+                (md / "_convert.last.log").write_text(
+                    "\n".join(x for x in (CONVERT_JOB.get("log") or []) if x),
+                    encoding="utf-8", errors="replace")
+            except Exception:                                  # noqa: BLE001
+                pass
             if rc == 0:
                 for m in modules:
                     m["state"] = "ok"
