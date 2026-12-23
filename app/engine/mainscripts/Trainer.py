@@ -294,6 +294,21 @@ def trainerThread (s2c, c2s, e,
                     gc.collect()
                     io.log_info ("正在保存……", end='\r')
                     model.save()
+                    # 每次保存打一行显存账：allocated / reserved(缓存) / 驱动空闲。
+                    # 运行中变慢时看这三项有没有慢慢涨（碎片或外部占用）→ 不用猜。
+                    try:
+                        import torch as _t
+                        _al = _t.cuda.memory_allocated() / 1048576.0
+                        _rs = _t.cuda.memory_reserved() / 1048576.0
+                        try:
+                            _fr, _tt = _t.cuda.mem_get_info()
+                            _fr = _fr / 1048576.0; _tt = _tt / 1048576.0
+                        except Exception:
+                            _fr = _tt = 0.0
+                        io.log_info("[vram] iter %d  已用 %.0fMB · 缓存 %.0fMB · 驱动空闲 %.0f/%.0fMB"
+                                    % (model.get_iter(), _al, _rs, _fr, _tt))
+                    except Exception:
+                        pass
                     # 这里原本还有一次 _persist_model_options()：把整个 data.dat
                     # 再 pickle 回来、更新 options 再写一遍。model.save() 写的就是
                     # self.options，等于白读白写 100+MB；更糟的是它会把 data.dat 的
