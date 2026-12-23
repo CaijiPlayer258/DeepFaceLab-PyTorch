@@ -52,27 +52,33 @@ def _decode_reduced(img_array, resolution):
 
     target 越大越保守：只在大图上占便宜，缩过头就退回全尺寸解码。
     """
+    # 返回 (img, factor)。factor 是 DCT 缩小倍数（1 = 全尺寸解码）。
+    # ★ 调用方要用它把「解码后尺寸」还原成「原图尺寸」：landmarks 永远在
+    #   原图坐标系里，拿缩小后的尺寸去缩放 landmarks 会缩错（大图 862 → 解码成
+    #   431 → 拿 416/431 去乘 862 空间的点 → 全落到画布外 → 眼嘴掩码全 0）。
     if resolution is None or resolution <= 0:
-        return cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        return cv2.imdecode(img_array, cv2.IMREAD_COLOR), 1
 
     flag = cv2.IMREAD_COLOR
+    fac = 1
     for factor, cand in ((8, cv2.IMREAD_REDUCED_COLOR_8),
                          (4, cv2.IMREAD_REDUCED_COLOR_4),
                          (2, cv2.IMREAD_REDUCED_COLOR_2)):
         if resolution * factor <= 1024:
             flag = cand
+            fac = factor
             break
 
     if flag == cv2.IMREAD_COLOR:
-        return cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        return cv2.imdecode(img_array, cv2.IMREAD_COLOR), 1
 
     img = cv2.imdecode(img_array, flag)
     if img is None:
-        return cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        return cv2.imdecode(img_array, cv2.IMREAD_COLOR), 1
     # 缩过头（原图本来就不大）→ 重来一遍全尺寸的，别把细节丢掉
     if img.shape[0] < resolution:
-        return cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-    return img
+        return cv2.imdecode(img_array, cv2.IMREAD_COLOR), 1
+    return img, fac
 
 def _quick_validate_jpeg(file_path):
     """快速验证文件是否为有效 JPEG/PNG（不解析 DFL 数据，<0.1ms/文件）"""
@@ -115,11 +121,12 @@ def _load_one_process(fpath_str, resolution):
     # 读取 + 解码 + resize
     try:
         img_array = np.fromfile(str(fpath), dtype=np.uint8)
-        img = _decode_reduced(img_array, resolution)
+        img, _fac = _decode_reduced(img_array, resolution)
         if img is None or img.size == 0:
             return None
 
-        original_h, original_w = img.shape[:2]
+        # 原图坐标系尺寸（landmarks 用的是这个坐标系，不能用解码后的缩小尺寸）
+        original_h, original_w = img.shape[0] * _fac, img.shape[1] * _fac
         if resolution > 0 and (img.shape[0] != resolution or img.shape[1] != resolution):
             img = cv2.resize(img, (resolution, resolution))
 
@@ -175,11 +182,11 @@ def _load_one_pak_sample(sample, resolution):
         if not raw_bytes:
             return None
         img_array = np.frombuffer(raw_bytes, dtype=np.uint8)
-        img = _decode_reduced(img_array, resolution)
+        img, _fac = _decode_reduced(img_array, resolution)
         if img is None or img.size == 0:
             return None
 
-        original_h, original_w = img.shape[:2]
+        original_h, original_w = img.shape[0] * _fac, img.shape[1] * _fac
         if resolution > 0 and (img.shape[0] != resolution or img.shape[1] != resolution):
             img = cv2.resize(img, (resolution, resolution))
 
