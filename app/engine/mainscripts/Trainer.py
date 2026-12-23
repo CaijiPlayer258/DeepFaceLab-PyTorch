@@ -285,14 +285,13 @@ def trainerThread (s2c, c2s, e,
             save_iter =  model.get_iter()
             def model_save():
                 if not debug and not is_reached_goal:
-                    # 保存前清理内存碎片，降低 save 期间 OOM 概率
+                    # gc.collect() 留着（便宜、无害）；不要在保存前 torch.cuda.empty_cache()：
+                    # 它把 caching allocator 的块全还给驱动，下一步再重新分配。显存本来就
+                    # 贴着上限（8G 卡用 7.5G+，已溢出 ~480MB 到共享内存）时，重分配会落到
+                    # 另一种「溢出多少」的布局 —— 之后一个 1000 步的保存周期速度就固定在
+                    # 0.3s / 1.1s / 2.6s 某一档，看着像「跑一会儿就严重降速」。
                     import gc
                     gc.collect()
-                    try:
-                        import torch
-                        torch.cuda.empty_cache()
-                    except Exception:
-                        pass
                     io.log_info ("正在保存……", end='\r')
                     model.save()
                     # 这里原本还有一次 _persist_model_options()：把整个 data.dat
