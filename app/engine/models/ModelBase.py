@@ -1453,6 +1453,13 @@ class ModelBase(object):
         losses = self.onTrainOneIter()
         iter_time = time.time() - iter_time
 
+        # 列名留给日志用（Trainer._loss_row_text）——以前只存数值，日志里
+        # 18 个 [0.0000] 连排没有任何标签，没法看
+        try:
+            self.loss_names = [str(loss[0]) for loss in losses]
+        except Exception:                                   # noqa: BLE001
+            pass
+
         self._append_loss([float(loss[1]) for loss in losses])
 
         # crash detection: check last 100 iterations for loss spikes
@@ -1772,11 +1779,10 @@ class ModelBase(object):
             p = max(0, w - _dw(s))
             return ' ' * (p // 2) + s + ' ' * (p - p // 2)
 
-        # Wrap content in ==...==, padding to w display-width
+        # 不再给每行套 == ... == 外框：WebUI 的日志窗是 pre-wrap（会折行），
+        # 一百多字符宽的边框一折就碎成几段，反而没法看。内容自己按列对齐即可。
         def _line(content='', w=None):
-            if w is None:
-                w = inner_w
-            return f'=={content}{" " * max(0, w - _dw(content))}=='
+            return content
 
         def _cell(key, val):
             """一格：「中文名 键名: 值」（没有中文名就只写键名）。"""
@@ -1813,24 +1819,36 @@ class ModelBase(object):
         for g in ordered_groups:
             all_cells += [_cell(k, opts[k]) for k in buckets[g]]
         all_cells += [_cell(k, override[k]) for k in sorted(override)]
+        # 整体宽度封顶 ~96：WebUI 日志窗是 pre-wrap，一行超了就会折行。以前
+        # inner_w 被最长的那个格子（比如带路径的 option）撑到 250+，整张表每行
+        # 都折成两截，完全没法看。现在列宽固定、超长格子独占一行。
         MIN_INNER = 72
+        MAX_INNER = 96
         COL_GAP = ' | '
         PAD = '  '
-        col_w = max([_dw(c) + 2 for c in all_cells] + [24])
-        inner_w = max(col_w * 2 + _dw(COL_GAP) + _dw(PAD) * 2, MIN_INNER)
-        col_w = max(col_w, (inner_w - _dw(COL_GAP) - _dw(PAD) * 2) // 2)
+        inner_w = MAX_INNER
+        col_w = max(24, (MAX_INNER - _dw(COL_GAP) - _dw(PAD) * 2) // 2)
 
         def _rows(cells):
-            """把一串格子摊成 2 列的行（先读左列、再读右列）。"""
+            """两列一行排（保持原顺序）；太长的格子独占一行。"""
             out = []
             if not cells:
                 return out
-            per = (len(cells) + 1) // 2
-            left, right = cells[:per], cells[per:]
-            for i in range(per):
-                a = _ljust(left[i], col_w)
-                b = _ljust(right[i], col_w) if i < len(right) else ' ' * col_w
-                out.append(_line(PAD + a + COL_GAP + b + PAD, inner_w))
+            i, n = 0, len(cells)
+            while i < n:
+                c = cells[i]
+                if _dw(c) + 2 > col_w:
+                    out.append(_line(PAD + c + PAD, inner_w))
+                    i += 1
+                    continue
+                if i + 1 < n and _dw(cells[i + 1]) + 2 <= col_w:
+                    out.append(_line(PAD + _ljust(c, col_w) + COL_GAP
+                                     + _ljust(cells[i + 1], col_w) + PAD, inner_w))
+                    i += 2
+                else:
+                    out.append(_line(PAD + _ljust(c, col_w) + COL_GAP
+                                     + ' ' * col_w + PAD, inner_w))
+                    i += 1
             return out
 
         def _group_header(name):
@@ -1842,13 +1860,9 @@ class ModelBase(object):
         # ============================================================
         #   Header
         # ============================================================
-        summary_text += [_line(_center(' 模型摘要 ', inner_w), inner_w)]
-        # 分隔符刻意不用 " | "：那一对竖线是格子之间的列分隔符，标题行用它会
-        # 让「按列切分」的解析器把标题也当成一个参数格。
-        hdr = (f'模型名称: {self.get_model_name()}  ·  当前迭代: {self.get_iter()}'
-               f'  ·  参数项: {len(opts)}')
-        summary_text += [_line(_center(hdr, inner_w), inner_w)]
-        summary_text += [_line('', inner_w)]
+        summary_text += [_line('模型摘要  ·  %s  ·  当前迭代 %d  ·  参数项 %d'
+                               % (self.get_model_name(), self.get_iter(), len(opts)),
+                               inner_w)]
         summary_text += [_line('-' * inner_w, inner_w)]
 
         # ============================================================
@@ -1946,7 +1960,7 @@ class ModelBase(object):
                     for i in range(ncols):
                         col_dws[i] += extra // ncols + (1 if i < extra % ncols else 0)
 
-            summary_text += [_line(_center(' 模块状态 ', mod_total_w), mod_total_w)]
+            summary_text += [_line('模块状态', mod_total_w)]
             summary_text += [_line('', mod_total_w)]
 
             cat_hdr_parts = []
@@ -2035,7 +2049,7 @@ class ModelBase(object):
         #   Device info（真实硬件，不是 dat 里的 device 选项）
         # ============================================================
         dev_w = max(inner_w, 72)
-        summary_text += [_line(_center(' 运行设备 ', dev_w), dev_w)]
+        summary_text += [_line('运行设备', dev_w)]
         summary_text += [_line('', dev_w)]
         if len(self.device_config.devices) == 0:
             summary_text += [_line('  使用设备: CPU', dev_w)]

@@ -642,6 +642,14 @@ def _train_worker(name: str, cpu_only: bool):
     #     所以这一段是可选的 —— group(6) 为空串时说明是纯重建，没有分量列。
     ITER_RE = re.compile(r"^\[[\d:]+\]\[#(\d+)\]\[(\d+)ms\]\[lr:([0-9.eE+-]+)\]"
                          r"\[([0-9.]+)\]\[([0-9.]+)\]((?:\[[0-9.eE+-]+\])*)")
+    # 新格式（2026-12 起）：前缀不变，后面的损失不再是裸 [0.0000]，而是
+    # 「列名 数值」：  src 1.2345  dst 4.5678  gan 0.0000  dssim 0.78 ...
+    # （恒 0 的列不打，见 Trainer._loss_row_text）。两种格式都要认。
+    ITER_LBL_RE = re.compile(r"^\[[\d:]+\]\[#(\d+)\]\[(\d+)ms\]\[lr:([0-9.eE+-]+)\]"
+                             r"\s+(.*)$")
+    _LOSS_COL_ORDER = ('gan_loss', 'dssim', 'mse', 'em', 'mask', 'edge', 'vgg',
+                       'id', 'style', 'masked_gan', 'd_gan', 'g_gan',
+                       'fixed_d_feat', 'fixed_d_feat_dst', 'fixed_d_logit')
     # ★ 训练日志落盘。
     #   `_train_job["log"]` 只在内存里留 300 行，进程一退全没 —— 用户报「练一会自己停了」
     #   时唯一的线索就丢在这里。固定写到 workspace/.cache/_train_last.log，
@@ -776,6 +784,9 @@ def _train_worker(name: str, cpu_only: bool):
             output_log.push(line)
             _lev = _load_events.parse_line(line)
             m = ITER_RE.match(line)
+            _m_new = None if m is not None else ITER_LBL_RE.match(line)
+            if m is None:
+                m = _m_new
             with _train_job_lock:
                 if _lev is not None:
                     _train_job["warnings"] = _merge_warning(
@@ -824,21 +835,42 @@ def _train_worker(name: str, cpu_only: bool):
                     _train_job["iter"] = it
                     _train_job["iter_at"] = time.time()
                     _train_job["lr"] = float(m.group(3))
-                    _train_job["loss_src"] = float(m.group(4))
-                    _train_job["loss_dst"] = float(m.group(5))
+                    if _m_new is None:
+                        # 旧格式：...[src][dst][gan][dssim]...
+                        _lv_src = float(m.group(4))
+                        _lv_dst = float(m.group(5))
+                        _tail_row = []
+                        _tail = m.group(6) or ""
+                        if _tail:
+                            try:
+                                for _seg in _tail.strip("[]").split("]["):
+                                    _tail_row.append(round(float(_seg), 6))
+                            except Exception:          # noqa: BLE001
+                                pass
+                    else:
+                        # 新格式：列名 数值（| 分隔，恒 0 的列没打 -> 补 0）
+                        _dd = {}
+                        for _tok in (m.group(4) or "").split("|"):
+                            _pp = _tok.strip().split()
+                            if len(_pp) == 2:
+                                try:
+                                    _nm = _pp[0]
+                                    if _nm in ("src", "dst", "gan"):
+                                        _nm = _nm + "_loss"
+                                    _dd[_nm] = float(_pp[1])
+                                except Exception:      # noqa: BLE001
+                                    pass
+                        _lv_src = _dd.get("src_loss", 0.0)
+                        _lv_dst = _dd.get("dst_loss", 0.0)
+                        _tail_row = [round(_dd.get(k, 0.0), 6)
+                                     for k in _LOSS_COL_ORDER]
+                    _train_job["loss_src"] = _lv_src
+                    _train_job["loss_dst"] = _lv_dst
                     inst = 1000.0 / ms
                     old_rate = _train_job["it_s"] or inst
                     _train_job["it_s"] = round(old_rate * 0.85 + inst * 0.15, 2)
                     hist = _train_job["history"]
-                    _row = [it, round(float(m.group(4)), 4), round(float(m.group(5)), 4)]
-                    # 尾部逐项损失（可能为空）：让前端的实时分量曲线也能画出来
-                    _tail = m.group(6) or ""
-                    if _tail:
-                        try:
-                            for _seg in _tail.strip("[]").split("]["):
-                                _row.append(round(float(_seg), 6))
-                        except Exception:                  # noqa: BLE001
-                            pass
+                    _row = [it, round(_lv_src, 4), round(_lv_dst, 4)] + list(_tail_row)
                     hist.append(_row)
                     if len(hist) > 400:
                         del hist[:-400]
