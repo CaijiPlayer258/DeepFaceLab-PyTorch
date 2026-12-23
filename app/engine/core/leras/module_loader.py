@@ -169,6 +169,22 @@ def _has_wscale_layers(module) -> bool:
     return False
 
 
+def _is_discriminator_module(module) -> bool:
+    """只有判别器才做「std 被洗成常数」的尺度校验。
+
+    那段校验是给 GAN 判别器写的（docs/56）。它原来用「有没有 3x3 卷积」来选模块 ——
+    可 encoder / decoder 也全是 3x3 卷积，于是一个**训练好的真模型**（DF-UDT416 的
+    TF .npy）也会被扫：encoder 4 层 3x3 的 std 最小 0.0882、最大/最小 < 2.0 →
+    被判「已损坏」、reset 成随机 —— 转换出来的 encoder 直接是废的。
+    （8091b2f 补了 io import 之后这校验才真正开始跑，所以是那之后才炸出来的。）
+    """
+    cls = type(module).__name__.lower()
+    if 'discriminator' in cls:
+        return True
+    nm = str(getattr(module, 'name', '') or '')
+    return nm in ('D_src', 'D_src_dst', 'D_code', 'dis', 'GAN')
+
+
 def check_weight_scale(module, ratio_floor: float = 2.0) -> dict:
     """检查判别器各层 3x3 kernel 的 std 分布是否还被洗成了同一个值。
 
@@ -432,7 +448,7 @@ def load_or_reset(module, filename, optimizers=(), model_prefix=None,
         #   [0.5, 2.0]，一起判会把所有正常权重都判成坏的。
         try:
             _bad = 0
-            if _has_wscale_layers(module):
+            if _is_discriminator_module(module) and _has_wscale_layers(module):
                 _chk = check_weight_scale(module)
                 _bad = int(_chk.get('bad') or 0)
                 if _bad > 0:

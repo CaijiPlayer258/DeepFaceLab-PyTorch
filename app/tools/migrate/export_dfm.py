@@ -269,6 +269,12 @@ def convert_npy_to_pth(model_class_name: str, saved_models_path: str, force_mode
         if _res is not None and not getattr(_res, 'ok', True):
             _miss.append("%s: %s %s" % (_m, getattr(_res, 'reason', '?'),
                                           str(getattr(_res, 'detail', ''))[:160]))
+        # 加载成功但**随后被判损坏并 reset** 的情况：last_load_result 还是 ok=True，
+        # 不查 load_event 就漏了 —— 转换会「成功」写出一份随机初始化的权重。
+        _ev = getattr(_obj, 'load_event', None) if _obj is not None else None
+        if _ev is not None:
+            _miss.append("%s: 加载后被判损坏并重置（%s）" % (
+                _m, str(_ev.get('detail') or _ev.get('reason') or '')[:140]))
     if _miss:
         raise RuntimeError("TF 权重没能全部对上：" + " | ".join(_miss[:3]))
 
