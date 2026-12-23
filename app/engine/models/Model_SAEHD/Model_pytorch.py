@@ -4024,6 +4024,19 @@ class SAEHDModel(ModelBase):
             Hh = m.shape[0]
             lo = int(Hh * 0.50); hi = max(lo + 1, int(Hh * 0.70))
             cut = lo + int(np.argmin(prof[lo:hi]))
+            # 掩护：眼嘴两块在掩码里粘成一片时（剖面没有 0 行），argmin 可能切到
+            # 嘴的下方 → 嘴巴那半一个 ≥0.5 像素都没有，预览里蓝框就凭空消失。
+            # 在窗口里挑「两边都还剩像素」且剖面最小的切点；挑不到就保持原样。
+            _on = (m >= 0.5)
+            _cs = np.concatenate([[0], _on.sum(axis=1).cumsum()])
+            _tot = int(_cs[-1])
+            _best = None
+            for c in range(lo, hi):
+                if _cs[c] >= 50 and (_tot - _cs[c]) >= 50:
+                    if _best is None or prof[c] < prof[_best]:
+                        _best = c
+            if _best is not None:
+                cut = _best
             eyes = m.copy();  eyes[cut:, :] = 0
             mouth = m.copy(); mouth[:cut, :] = 0
             return eyes[..., None], mouth[..., None], cut
@@ -4055,7 +4068,11 @@ class SAEHDModel(ModelBase):
             return _o
 
         def _em_outline(img, em, color=(0.0, 1.0, 0.0)):
-            """把 em 掩码(阈值 0.5)的边界描成 1px 线，叠在 img 上返回新图。"""
+            """把 em 掩码(阈值 0.5)的边界描成线，叠在 img 上返回新图。
+
+            线宽 1px → 3px：前端预览图是 5 列×N 行拼图
+            （约 2080×832），画面被缩到 ~0.3 倍显示，1px 线会被重采样
+            压没/发虚 —— 看着就是「有时有有时没有」。加粗到 3px 后缩小也看得见。"""
             if em is None:
                 return img
             m = (np.asarray(em)[..., 0] >= 0.5).astype(np.uint8)
@@ -4066,8 +4083,14 @@ class SAEHDModel(ModelBase):
             lf = np.zeros_like(m);    lf[:, 1:]  = m[:, :-1]
             rt = np.zeros_like(m);    rt[:, :-1] = m[:, 1:]
             edge = (m == 1) & ((up == 0) | (dn == 0) | (lf == 0) | (rt == 0))
+            # 3x3 膨胀一遍 → 1px 线变 3px
+            e2 = edge.copy()
+            e2[1:, :] = e2[1:, :] | edge[:-1, :]
+            e2[:-1, :] = e2[:-1, :] | edge[1:, :]
+            e2[:, 1:] = e2[:, 1:] | edge[:, :-1]
+            e2[:, :-1] = e2[:, :-1] | edge[:, 1:]
             out = np.array(img, copy=True)
-            out[edge] = color
+            out[e2] = color
             return out
 
         C_S = (np.clip(nn.to_data_format(cast_src, 'NHWC', self.model_data_format), 0.0, 1.0)
