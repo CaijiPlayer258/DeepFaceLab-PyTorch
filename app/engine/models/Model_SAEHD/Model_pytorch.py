@@ -2429,7 +2429,19 @@ class SAEHDModel(ModelBase):
         self._em_cut_tick = _et
         if _ec is None or (_et % 50) == 1:
             prof = em.sum(dim=(0, 1, 3))
-            _ec = lo + int(torch.argmin(prof[lo:hi]).item())
+            # 兜底：只在「眼、嘴两半都还剩像素」的切点里挑剖面最小的。
+            # 仰头这类极端姿态的掩码整体偏上（>=0.5 的像素只到 0.55~0.64H），
+            # argmin 会切到掩码下面 -> 嘴巴那半 0 像素（嘴眼优先对嘴失效、预览蓝框消失）。
+            # 实测 4/aligned 758 张里有 6 张这样。
+            _row = (em >= 0.5).to(torch.int32).sum(dim=(0, 1, 3))     # (H,)
+            _cum = torch.cumsum(_row, 0)
+            _pref = torch.cat([_cum[:1] * 0, _cum[:-1]])           # 行 < r 的像素数
+            _tot = int(_cum[-1].item()) if _cum.numel() else 0
+            _win = prof[lo:hi]
+            _ok = (_pref[lo:hi] >= 50) & ((_tot - _pref[lo:hi]) >= 50)
+            if bool(_ok.any().item()):
+                _win = _win.masked_fill(~_ok, float('inf'))
+            _ec = lo + int(torch.argmin(_win).item())
             self._em_cut_cache = _ec
         cut = _ec
         eyes = em.clone();  eyes[:, :, cut:, :] = 0
