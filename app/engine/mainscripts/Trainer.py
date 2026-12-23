@@ -1,4 +1,4 @@
-﻿import os
+import os
 import sys
 import traceback
 import queue
@@ -123,6 +123,37 @@ def _opt_int(model, key, default):
         return int(v)
     except (TypeError, ValueError):
         return int(default)
+
+
+def _loss_row_text(model, row):
+    """一行 loss 值 -> 「列名 数值」串，跳过恒 0 的列。
+
+    以前日志是 18 个 [0.0000] 连排、一个标签都没有，根本看不出哪列是哪个。
+    列名来自 onTrainOneIter 返回的 (name, value)，ModelBase.train_one_iter 记在
+    model.loss_names 上；老模型没这个表时退回原来的 [%.4f] 写法。
+    """
+    try:
+        names = list(getattr(model, 'loss_names', None) or [])
+    except Exception:                                      # noqa: BLE001
+        names = []
+    vals = []
+    for v in row:
+        try:
+            vals.append(float(v))
+        except Exception:                                  # noqa: BLE001
+            vals.append(0.0)
+    if not names or len(names) < len(vals):
+        return ''.join('[%.4f]' % v for v in vals)
+    bits = []
+    for i, v in enumerate(vals):
+        nm = names[i]
+        if nm.endswith('_loss'):
+            nm = nm[:-5]
+        # 头三列（src/dst/gan）总打；其余为 0 的（没开那项 loss）不打
+        if i >= 3 and v == 0.0:
+            continue
+        bits.append('%s %.4f' % (nm, v))
+    return ('  ' + ' | '.join(bits)) if bits else ''
 
 
 def trainerThread (s2c, c2s, e,
@@ -830,15 +861,13 @@ def trainerThread (s2c, c2s, e,
                                     _vals = list(_mean)
                                 except TypeError:
                                     _vals = [float(_mean)]
-                                for loss_value in _vals:
-                                    loss_string += "[%.4f]" % (loss_value)
+                                loss_string += _loss_row_text(model, _vals)
 
                             io.log_info (loss_string)
 
                             save_iter = iter
                         elif loss_history:
-                            for loss_value in loss_history[-1]:
-                                loss_string += "[%.4f]" % (loss_value)
+                            loss_string += _loss_row_text(model, loss_history[-1])
 
                             if io.is_colab():
                                 io.log_info ('\r' + loss_string, end='')
