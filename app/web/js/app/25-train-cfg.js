@@ -108,7 +108,7 @@
         d: "对输入图像做弹性形变、重建目标不变：让模型在五官被扭曲的情况下也能解码出正常形状的人脸，减少 dst 五官形状对 src 解码结果的影响" },
       { k: "random_hsv_power", l: "随机 HSV 强度", t: "num", v: "0.0",
         d: "0.0~0.3 · 随机调整输入的 HSV：让模型从输入就学习更丰富的色彩，解出的人脸颜色也更丰富" },
-      { k: "ct_mode", l: "颜色迁移", t: "sel", o: ["none", "rct", "lct", "mkl", "mkl-m", "idt", "idt-m", "sot-m", "mix-m", "mt", "lut"], v: "none",
+      { k: "ct_mode", l: "颜色迁移", t: "sel", o: ["none", "rct", "mt", "lct", "mkl", "mkl-lab", "mkl-m", "idt", "idt-m", "sot", "sot-lab", "sot-m", "hm", "hm-l", "mix", "mix-m", "lut"], v: "none",
         d: "把 src 的颜色映射到 dst 上：通过改变输入数据，让模型学习调色后的 src 图像，生成更贴合 dst 色彩的人脸" },
       { k: "random_occlusion", l: "随机遮挡", t: "sw", v: 0,
         d: "随机遮挡输入图像的一部分、重建目标不变：让模型在信息缺失（被挡住）的情况下也能解码出人脸" },

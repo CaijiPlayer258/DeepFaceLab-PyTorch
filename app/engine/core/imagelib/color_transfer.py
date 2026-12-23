@@ -354,23 +354,42 @@ def color_transfer_mix(img_src,img_trg):
     return (img_rct / 255.0).astype(np.float32)
 
 def color_transfer(ct_mode, img_src, img_trg, src_mask=None, trg_mask=None):
+    """src -> trg 的颜色迁移（输入 BGR float32 [0,1]）。
+
+    ct_mode 末尾的 -m（mkl-m / idt-m / sot-m / mix-m）是合成器那边的「带遮罩」写法；
+    训练这边拿不到脸遮罩，按去掉后缀的同名算法处理。
     """
-    color transfer for [0,1] float32 inputs
-    """
-    if ct_mode == 'lct':
+    if ct_mode is None:
+        return img_src
+    mode = str(ct_mode).lower()
+    if mode.endswith('-m'):
+        mode = mode[:-2]
+    if mode in ('', 'none'):
+        return img_src
+    if mode == 'lct':
         out = linear_color_transfer (img_src, img_trg)
-    elif ct_mode == 'rct':
+    elif mode == 'rct':
         out = reinhard_color_transfer(img_src, img_trg)
-    elif ct_mode == 'mkl':
+    elif mode == 'mkl':
         out = color_transfer_mkl (img_src, img_trg)
-    elif ct_mode == 'idt':
+    elif mode == 'mkl-lab':
+        out = color_transfer_mkl_lab (img_src, img_trg)
+    elif mode == 'idt':
         out = color_transfer_idt (img_src, img_trg)
-    elif ct_mode == 'sot':
+    elif mode == 'sot':
         out = color_transfer_sot (img_src, img_trg)
         out = np.clip( out, 0.0, 1.0)
-    elif ct_mode == 'lut':
+    elif mode == 'sot-lab':
+        out = color_transfer_sot_lab (img_src, img_trg)
+    elif mode == 'hm':
+        out = color_transfer_hm (img_src, img_trg)
+    elif mode == 'hm-l':
+        out = color_transfer_hm_l (img_src, img_trg)
+    elif mode == 'lut':
         out = color_transfer_lut (img_src, img_trg)
-    elif ct_mode == 'mt':
+    elif mode == 'mix':
+        out = color_transfer_mix (img_src, img_trg)
+    elif mode == 'mt':
         # 截图那一版：遮罩加权、RGB 空间
         out = match_tone_np (img_src, img_trg, src_mask=src_mask, trg_mask=trg_mask)
     else:
@@ -556,3 +575,108 @@ def match_tone_np(src, trg, src_mask=None, trg_mask=None):
     scale = t_std / (s_std + 1e-6)
     out = (src - s_mean.reshape(1, 1, -1)) * scale.reshape(1, 1, -1) + t_mean.reshape(1, 1, -1)
     return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
+# ---------------------------------------------------------------------------
+# 更多颜色迁移算法（输入 BGR float32 [0,1]，输出同形 [0,1]）
+# ---------------------------------------------------------------------------
+
+def _ct_resize_like(img, ref):
+    """把 img 缩放到 ref 的高宽（SOT / 直方图这类要求同形状）。"""
+    if img.shape[:2] != ref.shape[:2]:
+        img = cv2.resize(img, (ref.shape[1], ref.shape[0]), interpolation=cv2.INTER_LINEAR)
+    return img
+
+
+def _ct_lab(img):
+    return cv2.cvtColor(np.ascontiguousarray(img, np.float32), cv2.COLOR_BGR2LAB)
+
+
+def _ct_lab_back(lab):
+    out = cv2.cvtColor(np.ascontiguousarray(lab, np.float32), cv2.COLOR_LAB2BGR)
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
+def _ct_quantile_map(x, y, nq=512):
+    """按分位数把 x 的分布映射到 y 的分布（1D 直方图匹配，单调、有界）。"""
+    xs = np.sort(np.asarray(x, np.float32).ravel())
+    ys = np.sort(np.asarray(y, np.float32).ravel())
+    q = np.linspace(0.0, 1.0, nq, dtype=np.float32)
+    xq = xs[np.clip((q * (xs.size - 1)).astype(np.int32), 0, xs.size - 1)]
+    yq = ys[np.clip((q * (ys.size - 1)).astype(np.int32), 0, ys.size - 1)]
+    # np.interp 要求 xp 递增：重复分位点合并
+    keep = np.concatenate([[True], np.diff(xq) > 0])
+    if int(keep.sum()) < 2:
+        return np.full_like(x, float(yq[0]), dtype=np.float32)
+    return np.interp(x, xq[keep], yq[keep]).astype(np.float32)
+
+
+def color_transfer_hm(src, trg):
+    """Lab 逐通道直方图匹配（CDF / 分位数映射）。
+
+    与 rct（均值/方差）的区别：rct 只对齐一二阶矩，直方图匹配对齐整条边缘分布，
+    暗部/高光各自重分布。
+    """
+    trg = _ct_resize_like(trg, src)
+    lab_s, lab_t = _ct_lab(src), _ct_lab(trg)
+    out = np.empty_like(lab_s)
+    for i in range(3):
+        out[..., i] = _ct_quantile_map(lab_s[..., i], lab_t[..., i])
+    return _ct_lab_back(out)
+
+
+def color_transfer_hm_l(src, trg):
+    """亮度 L 走直方图匹配（CDF），色度 a/b 走均值方差（rct 式）。"""
+    trg = _ct_resize_like(trg, src)
+    lab_s, lab_t = _ct_lab(src), _ct_lab(trg)
+    out = lab_s.copy()
+    out[..., 0] = _ct_quantile_map(lab_s[..., 0], lab_t[..., 0])
+    for i in (1, 2):
+        ms, ss = float(lab_s[..., i].mean()), float(lab_s[..., i].std()) + 1e-6
+        mt, st = float(lab_t[..., i].mean()), float(lab_t[..., i].std()) + 1e-6
+        out[..., i] = (lab_s[..., i] - ms) * (st / ss) + mt
+    return _ct_lab_back(out)
+
+
+def _ct_mkl_core(x0, x1, eps=1e-8):
+    """Monge-Kantorovich 线性迁移：把 (N,3) 的 x0 的均值/协方差对齐到 x1。"""
+    mx0, mx1 = x0.mean(axis=0), x1.mean(axis=0)
+    a = np.cov(x0.T)
+    b = np.cov(x1.T)
+    Da2, Ua = np.linalg.eig(a)
+    Da = np.diag(np.sqrt(np.clip(Da2, eps, None)))
+    C = Da @ Ua.T @ b @ Ua @ Da
+    Dc2, Uc = np.linalg.eig(C)
+    Dc = np.diag(np.sqrt(np.clip(Dc2, eps, None)))
+    Da_inv = np.diag(1.0 / np.diag(Da))
+    t = Ua @ Da_inv @ Uc @ Dc @ Uc.T @ Da_inv @ Ua.T
+    return (x0 - mx0) @ t + mx1
+
+
+def color_transfer_mkl_lab(src, trg):
+    """Lab 空间里的 MKL（全协方差匹配）：L 与 a/b 解耦，亮度变化不牵着色相。"""
+    trg = _ct_resize_like(trg, src)
+    lab_s, lab_t = _ct_lab(src), _ct_lab(trg)
+    xs = np.stack([lab_s[..., 0] / 100.0, lab_s[..., 1] / 255.0, lab_s[..., 2] / 255.0], -1).reshape(-1, 3)
+    xt = np.stack([lab_t[..., 0] / 100.0, lab_t[..., 1] / 255.0, lab_t[..., 2] / 255.0], -1).reshape(-1, 3)
+    y = _ct_mkl_core(xs.astype(np.float64), xt.astype(np.float64)).astype(np.float32)
+    y = y.reshape(lab_s.shape)
+    out = lab_s.copy()
+    out[..., 0] = y[..., 0] * 100.0
+    out[..., 1] = y[..., 1] * 255.0
+    out[..., 2] = y[..., 2] * 255.0
+    return _ct_lab_back(out)
+
+
+def color_transfer_sot_lab(src, trg, steps=10, batch_size=5):
+    """在 Lab 空间做 Sliced OT（sot 的 Lab 版）：非线性、有界。"""
+    trg = _ct_resize_like(trg, src)
+    lab_s, lab_t = _ct_lab(src), _ct_lab(trg)
+    xs = np.stack([lab_s[..., 0] / 100.0, lab_s[..., 1] / 255.0, lab_s[..., 2] / 255.0], -1).astype(np.float32)
+    xt = np.stack([lab_t[..., 0] / 100.0, lab_t[..., 1] / 255.0, lab_t[..., 2] / 255.0], -1).astype(np.float32)
+    y = color_transfer_sot(xs, xt, steps=steps, batch_size=batch_size, reg_sigmaXY=0.0)
+    out = np.empty_like(lab_s)
+    out[..., 0] = y[..., 0] * 100.0
+    out[..., 1] = y[..., 1] * 255.0
+    out[..., 2] = y[..., 2] * 255.0
+    return _ct_lab_back(out)
