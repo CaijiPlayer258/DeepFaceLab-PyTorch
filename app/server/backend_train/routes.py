@@ -230,8 +230,14 @@ def train_start(body: dict):
         try:
             from ..backend_merge import vram as _vram
             _r1 = _vram._vram_release_inproc("训练启动")
-            _r2 = _vram._free_preview_sessions("训练启动")
-            print("[trainer] 释放合成会话: %s / %s" % (_r1.get("why") or _r1.get("freed"), _r2.get("did")), flush=True)
+            # ★ 用 _vram_reclaim 而不是 _free_preview_sessions：后者只让 worker unload，
+            #   而 WDDM 上「卸了模型」不等于还给驱动（进程还握着 CUDA context/arena，
+            #   实测卸掉 1 份模型后 nvidia-smi free 只涨 ~0.1GB）。_vram_reclaim 会在
+            #   腾不够时把 worker 进程整个回收掉，训练前那一档显存才真的空出来。
+            _r2 = _vram._vram_reclaim("训练启动")
+            print("[trainer] 释放合成会话: %s / %s · 腾出 %.0f MB"
+                  % (_r1.get("why") or _r1.get("freed"), _r2.get("did"),
+                     float(_r2.get("freed_mb") or 0.0)), flush=True)
         except Exception as _e:
             print("[trainer] 释放合成会话失败（忽略）: %s" % str(_e)[:120], flush=True)
 
