@@ -1228,8 +1228,9 @@ class SAEHDModel(ModelBase):
                 io.log_info('[GAN] D_src 构建：patch=%d dims=%d 张量=%d |w|=%.1f  conv=%d(wscale %d)'
                             % (int(self.options['gan_patch_size']), int(self.options['gan_dims']),
                                len(self.D_src.get_weights()), _dwn, _ntot, _nws))
-                if _ntot and _nws == 0:
-                    io.log_info('[GAN] ⚠ 所有 conv 都没有 use_wscale —— PatchDiscriminator.py 的改动没被加载')
+                if _nws > 0:
+                    io.log_info('[GAN] ⚠ 判别器 conv 仍有 use_wscale（%d 个）—— 旧实现没被替换：'
+                                '各层有效步长差几十倍，底层几乎不动，GAN 学不动')
             except Exception:                          # noqa: BLE001
                 pass
 
@@ -3359,8 +3360,9 @@ class SAEHDModel(ModelBase):
             # 两路都有梯度时 D 的梯度是 `(sigmoid(z_t) − 1) + (sigmoid(z_p) − 0)`，
             # 在 z_t ≈ z_p 处精确抵消 —— 那个鞍点的成因是 D 对输入几乎不敏感
             # （实测 dinmax=0.30 的输入差异只换来 |z|max=0.0009 的输出差异，增益 0.003），
-            # 根子在 8 层 LeakyReLU(0.2) 的增益衰减。解法是给所有 conv 开 use_wscale，
-            # 让每层用 He 缩放保持输出方差（见 core/leras/models/PatchDiscriminator.py）。
+            # 根子在 8 层 LeakyReLU(0.2) 的增益衰减。早期曾给所有 conv 加 use_wscale
+            # 来保方差，实测**无效**（Adam 的有效步长≈lr×wscale，各层差 28 倍 → 顶层
+            # 飞快、底层不动）—— 已撤掉，回到官方原版的 xavier 初始化（见 docs/56）。
             #
             # 注意：`d1f` 来自**独立前向**（输入 detach 过），不是复用 G 的图 ——
             # 直接复用 pred_d1_raw 会在 G 的 backward 之后二次反向。
@@ -3417,8 +3419,9 @@ class SAEHDModel(ModelBase):
                     # 梯度来自每一个像素，不是来自均值，所以这里必须看 |z_t - z_p| 的均值。
                     _dpix = float((tgt_d1_raw - pred_d1_raw).abs().mean().detach().cpu())
                     _dpix_max = float((tgt_d1_raw - pred_d1_raw).abs().max().detach().cpu())
-                    # kernel std 才是最直接的指标：use_wscale 的层期望 std≈1.0。
-                    # 被「重置兜底」洗成 N(0,0.02) 后会是 0.0200 —— 一眼就能看出来。
+                    # kernel std 是最直接的指标：去掉 use_wscale 后健康权重各层 3x3 std
+                    # 随 fan_in 变化（~0.03~0.08）；被「重置兜底」洗成 N(0,0.02) 则是全
+                    # 0.0200（各层几乎相同，比值≈1）—— 一眼就能看出来。
                     # 而 |w| 对「同向小步」是盲的：实测 150 步里逐元素 |dW|rms 已到 8.9e-5，
                     # 但 L2 范数只动了 0.0009（位移与权重向量近似正交）。
                     _sd = -1.0

@@ -452,14 +452,15 @@ def load_or_reset(module, filename, optimizers=(), model_prefix=None,
                 _chk = check_weight_scale(module)
                 _bad = int(_chk.get('bad') or 0)
                 if _bad > 0:
-                    io.log_info('[权重] %s 的 use_wscale 层 std 越界：%d/%d 层，最小 %.4f @ %s'
+                    io.log_info('[权重] %s 的各层 3x3 kernel std 分布异常：%d/%d 层，最小 %.4f @ %s（比值 %.2f）'
                                 % (module_label(module, res), _bad, _chk['checked'],
-                                   float(_chk['worst_std'] or 0.0), _chk['worst_name']))
-                    io.log_info('[权重] 判定为损坏（应为 N(0,1)，实测接近 0.02 就是被洗过），重置')
+                                   float(_chk['worst_std'] or 0.0), _chk['worst_name'],
+                                   float(_chk.get('ratio') or 0.0)))
+                    io.log_info('[权重] 判定为损坏（各层 std 被洗成了同一常数 → 曾被 N(0,0.02) 兜底洗过），重置')
                     res = _lev.LoadResult(module=getattr(module, 'name', None),
                                           path=str(filename), ok=False,
                                           reason=_lev.REASON_CORRUPT,
-                                          detail='use_wscale 层 std 越界 [0.5,2.0]')
+                                          detail='判别器各层 std 分布异常（比值 %.2f）' % float(_chk.get('ratio') or 0.0))
             if _bad == 0:
                 return True, None
         except Exception:                                  # noqa: BLE001
