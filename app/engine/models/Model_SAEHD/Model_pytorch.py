@@ -952,6 +952,58 @@ class SAEHDModel(ModelBase):
                     f'dat 里仍记着 {plan.new_res}，排除故障后重启会自动重试。')
         return int(plan.old_res)
 
+    # --- 维度自动转换（Net2WiderNet） ---
+    def _auto_resize_dims(self):
+        """dat 的 e_dims / ae_dims / d_dims / d_mask_dims 与权重实际形状不一致时，
+        自动做维度转换（resize_dims 的 Net2WiderNet：加宽函数保持、缩窄按重要性）。
+
+        与分辨率(_auto_resize_inter)同一条思路：
+          · 一致（常态）→ 只读探测，不写任何文件；
+          · 不一致 → plan_dims + apply_dims_plan（备份 *.bak.<时间戳>，写完改 dat）；
+          · 失败 → 打日志并退回**权重**的维度继续加载（旧权重不能被随机初始化顶掉）。
+        """
+        try:
+            from models.Model_SAEHD import resize_dims as _rd
+        except Exception as _e:                                # noqa: BLE001
+            io.log_info(f'[DIMS] 跳过：resize_dims 不可用（{type(_e).__name__}: {_e}）')
+            return
+        _mn = str(self.get_model_name() or '')
+        _root = Path(self.get_model_root_path())
+        if not _mn or not (_root / (_mn + '_encoder.pth')).is_file():
+            return                                             # 首次训练 / 还没权重
+        try:
+            wd = _rd.infer_dims(_root, _mn)
+        except Exception as _e:                                # noqa: BLE001
+            io.log_info(f'[DIMS] 跳过：读不出权重维度（{type(_e).__name__}: {_e}）')
+            return
+        keys = ('e_dims', 'ae_dims', 'd_dims', 'd_mask_dims')
+        try:
+            want = {k: int(self.options.get(k, wd[k])) for k in keys}
+        except Exception:                                      # noqa: BLE001
+            return
+        if all(want[k] == int(wd[k]) for k in keys):
+            return
+        io.log_info('[DIMS] dat 维度 %s 与权重 %s 不一致 → 自动转换'
+                    % (' '.join('%s=%d' % (k, want[k]) for k in keys),
+                       ' '.join('%s=%d' % (k, wd[k]) for k in keys)))
+        try:
+            plan = _rd.plan_dims(_root, _mn, **want)
+            _rd.apply_dims_plan(plan, verbose=True)
+        except Exception as _e:                                # noqa: BLE001
+            io.log_info(f'[DIMS] [ERROR] 转换失败：{type(_e).__name__}: {_e}；'
+                        f'本次按权重原维度继续（dat 仍记着新维度，修好后重启会重试）')
+            for k in keys:
+                self.options[k] = int(wd[k])
+            return
+        try:
+            import pickle
+            _dat = Path(self.get_strpath_storage_for_file('data.dat'))
+            self.options.update(pickle.loads(_dat.read_bytes()).get('options', {}))
+        except Exception as _e:                                # noqa: BLE001
+            io.log_info(f'[DIMS] 警告：dat 重读失败（{type(_e).__name__}: {_e}）')
+        io.log_info('[DIMS] 完成：' + ' '.join('%s=%d' % (k, int(self.options.get(k, 0) or 0))
+                                               for k in keys))
+
     # --- initialization ---
     def on_initialize(self):
         eager = self.options.get('eager_mode', False)
@@ -975,6 +1027,9 @@ class SAEHDModel(ModelBase):
         # 首次运行（还没有权重）直接跳过；其余情况由 _auto_resize_inter 负责
         # "跳过 / 重建 / 失败回退"三种结局，且绝不抛异常。
         if not self.is_first_run():
+            # 维度转换先做（改 ae_dims 会改 inter 形状），再做分辨率重建（inter 重采样）
+            self._auto_resize_dims()
+            resolution = int(self.options['resolution'])
             resolution = self._auto_resize_inter(resolution)
             self.resolution = resolution
 

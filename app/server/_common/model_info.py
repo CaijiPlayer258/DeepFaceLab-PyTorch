@@ -24,13 +24,15 @@ from .paths import ROOT, WORKSPACE, _DFL_ROOT
 # 模型训练参数：读写 *_data.dat 里的 options
 # 结构性字段（分辨率/维度/架构）创建后不可改，白名单挡掉
 # ============================================================
-# 只有这 7 个是「创建后不可改」的结构参数：必须和 routes_models._STRUCTURAL_KEYS、
-# 前端 collectCfgPatch 的 STRUCT 三处一致，否则就是「界面能改、发上去存不进去」。
+# 只有 archi / face_type 是「创建后不可改」的结构参数：必须和
+# routes_models._STRUCTURAL_KEYS、前端 collectCfgPatch 的 STRUCT 三处一致，
+# 否则就是「界面能改、发上去存不进去」。
 # gan_power / true_face_power / face_style_power / models_opt_on_gpu 以前被误列在这里：
 # 它们是每次训练都能改的损失权重 / 放置开关（前三个还在 _HOT_OPTIONS 里），
 # 结果界面上能改、发上来却被 400 整单拒绝，同一次保存里的其它参数也跟着全失败。
-_CFG_STRUCTURAL = {"resolution", "archi", "e_dims", "ae_dims", "d_dims",
-                   "d_mask_dims", "face_type"}
+# ★ 2026-12 起：resolution + 四个维度（e/ae/d/d_mask）**放开可改** —— 训练启动时
+#   自动转换：分辨率重采样 inter（resize_inter），维度走 resize_dims 的 Net2Wider。
+_CFG_STRUCTURAL = {"archi", "face_type"}
 
 
 def _model_dat(name: str):
