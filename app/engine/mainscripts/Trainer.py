@@ -542,7 +542,10 @@ def trainerThread (s2c, c2s, e,
                 'face_style_power', 'bg_style_power',
                 # 训练策略开关
                 'masked_training', 'blur_out_mask', 'eyes_mouth_prio', 'uniform_yaw',
-                'lr', 'lr_cos', 'lr_dropout',
+                # 学习率 + 调度：优化器每步读这些属性（lr_cos / lr_total_steps /
+                # lr_warmup_steps / _lr_factor / _lr_patience / _lr_min_ratio）
+                'lr', 'lr_cos', 'lr_total_steps', 'lr_warmup_steps',
+                'lr_plateau_factor', 'lr_plateau_patience', 'lr_plateau_min_ratio',
                 # 数据增强（改的是生成器里每个样本项的配置）
                 'random_src_flip', 'random_dst_flip', 'random_hsv_power',
                 'random_warp', 'random_occlusion', 'random_noise',
@@ -553,6 +556,15 @@ def trainerThread (s2c, c2s, e,
                 'rotation_range', 'scale_range', 't_range',
                 # 眼睛 / 嘴巴缩放、边缘增强 —— 每步现读的属性
                 'eyes_scale', 'mouth_scale', 'edge_enhance_power',
+                # 身份损失：_id_power() 每步读 self.options
+                'id_loss_power',
+                # 固定判别器（权重常驻、模块惰性加载）：每步读 self.options
+                'fixed_d_feature_power', 'fixed_d_logit_power',
+                # 每步读 options 的开关 / 调度
+                'nan_guard',            # _opt_step_with_nan_guard / PrecisionKeeper 每步读
+                'preview_grade_alg',    # 预览时读
+                'target_iter',          # 主循环每步查 model.target_iter
+                'accum_steps',          # 每步读 options（梯度累积）
                 # Inter code 分布日志：train_one_iter 里每步读 options
                 'log_code_stats',
             }
@@ -590,10 +602,37 @@ def trainerThread (s2c, c2s, e,
                             model.options[k] = v
                             io.log_info(f'[control] Model option {k}: {old} -> {v}')
 
-                        # 余弦退火·热重启周期（Cosine Annealing with Warm Restarts）
-                        if k == 'lr_cos':
+                        # LR 调度：改的是优化器对象上的属性（每步读），主优化器 + 可选的两个
+                        # 辅助优化器（code_discriminator / GAN）一起改。
+                        if k in ('lr_cos', 'lr_total_steps', 'lr_warmup_steps',
+                                 'lr_plateau_factor', 'lr_plateau_patience',
+                                 'lr_plateau_min_ratio'):
+                            _nopt = 0
+                            for _on in ('src_dst_opt', 'D_code_opt', 'D_src_dst_opt'):
+                                _o = getattr(model, _on, None)
+                                if _o is None:
+                                    continue
+                                try:
+                                    if k == 'lr_cos':
+                                        _o.lr_cos = int(v)
+                                    elif k == 'lr_total_steps':
+                                        _o.lr_total_steps = int(v)
+                                    elif k == 'lr_warmup_steps':
+                                        _o.lr_warmup_steps = int(v)
+                                    elif k == 'lr_plateau_factor':
+                                        _o._lr_factor = float(v)
+                                    elif k == 'lr_plateau_patience':
+                                        _o._lr_patience = int(v) or (int(getattr(_o, 'lr_cos', 0) or 0) or 2000)
+                                    else:
+                                        _o._lr_min_ratio = float(v)
+                                    _nopt += 1
+                                except Exception:
+                                    pass
+                            io.log_info(f'[control] LR 调度 {k} -> {v}（已更新 {_nopt} 个优化器）')
+                        elif k == 'nan_guard':
                             try:
-                                model.src_dst_opt.lr_cos = int(v)
+                                if getattr(model, '_prec', None) is not None:
+                                    model._prec.nan_guard = bool(v)
                             except Exception:
                                 pass
                         elif k == 'max_backups':

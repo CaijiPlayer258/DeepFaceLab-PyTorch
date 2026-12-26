@@ -437,6 +437,8 @@
           if (_n && window.syncCfgBaseline) window.syncCfgBaseline();
         }
       } catch (e) {}
+      /* 这批晚挂上来的行（设备 / 预览调色…）也要能挂「热」标 */
+      try { if (window.markHotRows) window.markHotRows(); } catch (e) {}
       if (window.I18N && window.I18N.refresh) window.I18N.refresh();
     }, 80);
 
