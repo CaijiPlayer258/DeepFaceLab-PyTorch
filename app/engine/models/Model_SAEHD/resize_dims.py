@@ -624,6 +624,22 @@ def apply_dims_plan(plan: DimsPlan, verbose: bool = True) -> List[Path]:
         if verbose:
             print('  [DAT   ] ' + plan.dat_path.name + '  options dims -> '
                   + ', '.join('%s=%d' % (k, plan.new_dims[k]) for k in _DIM_KEYS))
+        # code_discriminator（true_face_power 用）的输入维度 = ae_dims：ae 变了它的
+        # 权重形状就对不上 → load 失败会记 shape 事件 → ModelBase.save() 的闸门会
+        # **一直**挡备份。跟优化器一样处理：改名退休，下次按新形状重建。
+        if int(plan.new_dims['ae_dims']) != int(plan.old_dims['ae_dims']):
+            for suf in ('_code_discriminator.pth', '_code_discriminator.pth.names.json'):
+                f = plan.model_dir / (plan.model_name + suf)
+                if not f.is_file():
+                    continue
+                b = f.with_name(f.name + '.bak.' + stamp)
+                n = 2
+                while b.exists():
+                    b = f.with_name(f.name + '.bak.' + stamp + '-' + str(n)); n += 1
+                os.replace(f, b)
+                backups.append((f, b)); touched.append(f)
+                if verbose:
+                    print('  [RETIRE] ' + f.name + '（ae_dims 变了，输入形状不再匹配）')
         return [b for _, b in backups]
     except Exception as e:
         done = 0
