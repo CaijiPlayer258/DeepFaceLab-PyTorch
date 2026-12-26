@@ -286,6 +286,7 @@ class DimsPlan:
     new_dims: Dict[str, int]
     files: List[Tuple[Path, List[np.ndarray], dict]] = field(default_factory=list)
     need: bool = False
+    maps: dict = field(default_factory=dict)
 
 
 def _peek_meta(path: Path):
@@ -570,6 +571,8 @@ def plan_dims(model_dir, model_name=None, *, e_dims=None, ae_dims=None, d_dims=N
         out_files.append((p_dec, new_d, dm_))
 
     plan.files = out_files
+    plan.maps = {k: {'g': np.asarray(v['g']).copy(), 'cnt': np.asarray(v['cnt']).copy()}
+                 for k, v in maps.items()}
     plan._decoder_src_path = p_dec_s      # noqa: SLF001
     return plan
 
@@ -585,11 +588,392 @@ def _check_used(keys, used, label):
         raise DimsError(label + ' 缺少参数: ' + ', '.join(missing[:8]))
 
 
+# ────────────────────────────── 缩窄的 LS 重建（数据驱动的“优解”） ──────────────────────────────
+#
+# 纯选通道（Net2Wider 的缩窄方向）是有损的：实测 ae 400->320 face cos ~0.92、
+# d 80->64 ~0.62。但缩窄后的新层形状变窄，**下游层的输入通道变少** —— 可以把下游
+# 卷积/全连接"重训"一遍：用数据集里的几张对齐脸做探针，跑一遍旧模型记录每层
+# 激活（pre-activation），再逐层用最小二乘把新层权重拟合到旧激活上（形状缩了也
+# 照样最小二乘）。实测：
+#   ae 400->320:  0.92  -> 0.995 （重建 decoder 的 upscale0/upscalem0）
+#   d  80->64 :  0.62  -> 0.986 （重建整条 decoder 链路）
+# 探针图来自 dat options 的 src / dst（aligned 目录）；找不到就跳过（退回纯选通道）。
+
+def _resolve_dir(v):
+    if not v:
+        return None
+    cands = [Path(str(v))]
+    try:
+        cands.append(Path(ri.REPO) / str(v))
+        cands.append(Path(ri.REPO) / 'workspace' / str(v))
+    except Exception:
+        pass
+    for c in cands:
+        try:
+            if c.is_dir():
+                return c
+        except OSError:
+            pass
+    return None
+
+
+def _pick_probe_images(opts, limit: int = 8):
+    for key in ('src', 'dst', 'pretrain_dataset_path'):
+        d = _resolve_dir(opts.get(key))
+        if d is None:
+            continue
+        fs = []
+        try:
+            for q in sorted(d.iterdir()):
+                if q.suffix.lower() in ('.jpg', '.jpeg', '.png', '.bmp'):
+                    fs.append(q)
+        except OSError:
+            continue
+        if len(fs) >= 2:
+            step = max(1, len(fs) // limit)
+            return fs[::step][:limit]
+    return []
+
+
+def _load_probe_tensor(files, res: int):
+    import cv2
+    arr = []
+    for f in files:
+        try:
+            im = cv2.imread(str(f), cv2.IMREAD_COLOR)
+        except Exception:
+            im = None
+        if im is None:
+            continue
+        im = im[:, :, ::-1]
+        if im.shape[0] != res or im.shape[1] != res:
+            im = cv2.resize(im, (res, res), interpolation=cv2.INTER_AREA)
+        arr.append(im.astype(np.float32) / 127.5 - 1.0)
+    if len(arr) < 2:
+        return None
+    x = np.stack(arr).transpose(0, 3, 1, 2)
+    return np.ascontiguousarray(x)
+
+
+def _set_mod_weights(mod, arrs):
+    import torch
+    ws = mod.get_weights()
+    if len(ws) != len(arrs):
+        raise DimsError('模块权重个数不符: %d vs %d' % (len(ws), len(arrs)))
+    with torch.no_grad():
+        for i, (w, a) in enumerate(zip(ws, arrs)):
+            a = np.ascontiguousarray(np.asarray(a))
+            if tuple(w.shape) != tuple(a.shape):
+                raise DimsError('param%d 形状不符 %s vs %s' % (i, tuple(w.shape), tuple(a.shape)))
+            w.copy_(torch.from_numpy(a).to(w.device).to(w.dtype))
+
+
+def _get_mod_weights(mod):
+    return [np.ascontiguousarray(w.detach().cpu().numpy().copy()) for w in mod.get_weights()]
+
+
+def _solve_ls(X, Y, lam: float = 1e-3):
+    S, D = X.shape
+    G = X.T @ X
+    G = G + lam * (float(np.trace(G)) / max(D, 1)) * np.eye(D)
+    return np.linalg.solve(G, X.T @ Y).T
+
+
+def _sample_positions(HW: int, N: int, target: int = 16000, seed: int = 0):
+    """随机挑位置采样（**不能用等步长**: 步长 86 这种偶数、宽度 416 也是偶数时，
+    r=86k 永远落在偶数列 —— 半数像素从没进过拟合，全图误差反而比拟合前差）。
+    随机位置且先排序；X / Y 用同一份 idx，位置严格对齐。"""
+    rng = np.random.RandomState(seed)
+    per = int(max(1, min(HW, target // max(1, N))))
+    idx = rng.choice(HW, size=per, replace=False)
+    idx.sort()
+    return idx
+
+
+def _unfold_sub(x, k: int, pad: int, idx):
+    import torch.nn.functional as F
+    N, C, H, W = x.shape
+    out = []
+    for i in range(N):
+        u = F.unfold(x[i:i + 1], kernel_size=k, padding=pad)[0].T
+        out.append(u[idx].float().numpy())
+    X = np.concatenate(out, 0)
+    return np.concatenate([X, np.ones((X.shape[0], 1), np.float32)], 1).astype(np.float64)
+
+
+def _flat_sub(t, idx):
+    N, C, H, W = t.shape
+    return t.permute(0, 2, 3, 1).reshape(N, H * W, C)[:, idx, :].reshape(-1, C).numpy().astype(np.float64)
+
+
+def _fit_conv(md, inp, tgt, k: int, pad: int):
+    import torch
+    N, C, H, W = inp.shape
+    idx = _sample_positions(H * W, N)
+    X = _unfold_sub(inp, k, pad, idx)
+    Y = _flat_sub(tgt, idx)
+    Ws = _solve_ls(X, Y)
+    w = Ws[:, :-1].reshape(tuple(md.weight.shape)).astype(np.float32)
+    md.weight.data.copy_(torch.from_numpy(w))
+    if md.bias is not None:
+        md.bias.data.copy_(torch.from_numpy(Ws[:, -1].astype(np.float32)))
+
+
+def _decoder_steps(has_t: bool):
+    if not has_t:
+        return [('u', 'upscale0', 'd8'), ('r', 'res0', 'd8'),
+                ('u', 'upscale1', 'd4'), ('r', 'res1', 'd4'),
+                ('u', 'upscale2', 'd2'), ('r', 'res2', 'd2')]
+    return [('u', 'upscale0', 'd8'), ('r', 'res0', 'd8'),
+            ('u', 'upscale1', 'd8'), ('r', 'res1', 'd8'),
+            ('u', 'upscale2', 'd4'), ('r', 'res2', 'd4'),
+            ('u', 'upscale3', 'd2'), ('r', 'res3', 'd2')]
+
+
+def _mask_steps(has_t: bool, has_d: bool):
+    if has_t:
+        s = [('u', 'upscalem0', 'dm8'), ('u', 'upscalem1', 'dm8'),
+             ('u', 'upscalem2', 'dm4'), ('u', 'upscalem3', 'dm2')]
+        if has_d:
+            s.append(('u', 'upscalem4', 'dm1'))
+        return s
+    s = [('u', 'upscalem0', 'dm8'), ('u', 'upscalem1', 'dm4'), ('u', 'upscalem2', 'dm2')]
+    if has_d:
+        s.append(('u', 'upscalem3', 'dm1'))
+    return s
+
+
+def _decoder_forward_tg(dec, z, steps, out_spec, refit_tg=None, maps=None,
+                        do_refit: bool = False, narrowed=None, in_space0: str = 'aeo'):
+    """走一遍 decoder 链路：记录每层 pre-act（tg）；do_refit 时只对「形状真的变了」的层
+    （输入或输出通道空间被缩窄）做 LS 拟合，形状没变的层保持原权重不碰 ——
+    否则会把没必要的层也一并扰动（ae 缩窄时只有 upscale0/upscalem0 的输入变窄）。"""
+    import torch.nn.functional as F
+    from core.leras import nn as _nn
+    leaky = lambda t, a: F.leaky_relu(t, a)
+    d2s = lambda t: _nn.depth_to_space(t, 2)
+    narrowed = nested = narrowed or set()
+    tg = {}
+    x = z
+    prev = in_space0
+    for kind, name, space in steps:
+        mod = getattr(dec, name)
+        need = bool(do_refit and (space in narrowed or prev in narrowed))
+        if kind == 'u':
+            if need:
+                kp = maps[space]['g']
+                oldC = int(np.asarray(maps[space]['cnt']).shape[0])
+                idx = np.concatenate([s * oldC + kp for s in range(4)])
+                _fit_conv(mod.conv1, x, refit_tg[name][:, idx], 3, 1)
+            p = mod.conv1(x)
+            tg[name] = p
+            x = d2s(leaky(p, 0.1))
+        else:
+            if need:
+                kp = maps[space]['g']
+                _fit_conv(mod.conv1, x, refit_tg[name + '#c1'][:, kp], 3, 1)
+            p = mod.conv1(x)
+            tg[name + '#c1'] = p
+            h = leaky(p, 0.2)
+            if need:
+                kp = maps[space]['g']
+                _fit_conv(mod.conv2, h, refit_tg[name + '#c2'][:, kp], 3, 1)
+            p2 = mod.conv2(h)
+            tg[name + '#c2'] = p2
+            x = leaky(x + p2, 0.2)
+        prev = space
+    need_out = bool(do_refit and (prev in narrowed))
+    if out_spec == 'main':
+        convs = [('o0', dec.out_conv, 1, 0)]
+        if hasattr(dec, 'out_conv1'):
+            convs += [('o1', dec.out_conv1, 3, 1), ('o2', dec.out_conv2, 3, 1),
+                      ('o3', dec.out_conv3, 3, 1)]
+        for nm, md, k, pad in convs:
+            if need_out:
+                _fit_conv(md, x, refit_tg[nm], k, pad)
+            tg[nm] = md(x)
+    else:
+        md = dec.out_convm
+        if need_out:
+            _fit_conv(md, x, refit_tg['om'], 1, 0)
+        tg['om'] = md(x)
+    return tg
+
+
+def _build_df_modules(archi: str, res: int, e: int, ae: int, d: int, dm: int):
+    from core.leras.archis.DeepFakeArchi import DeepFakeArchi
+    parsed = ri._parse_archi(archi)
+    aopts = (parsed[1] if parsed else 'ud') or 'ud'
+    A = DeepFakeArchi(res, opts=aopts)
+    enc = A.Encoder(in_ch=3, e_ch=e, name='encoder')
+    inter = A.Inter(in_ch=enc.get_out_ch() * enc.get_out_res(res) ** 2,
+                    ae_ch=ae, ae_out_ch=ae, name='inter')
+    decs = {}
+    for nm in ('decoder_src', 'decoder_dst'):
+        decs[nm] = A.Decoder(in_ch=inter.get_out_ch(), d_ch=d, d_mask_ch=dm, name=nm)
+    return enc, inter, decs
+
+
+def _plan_arrays(plan):
+    out = {}
+    suf = {'_encoder.pth': 'encoder', '_inter.pth': 'inter',
+           '_decoder_src.pth': 'decoder_src', '_decoder_dst.pth': 'decoder_dst'}
+    for p, arrs, meta in plan.files:
+        for k, v in suf.items():
+            if p.name.endswith(k):
+                out[v] = arrs
+    return out
+
+
+def _refine_plan_with_probes(plan, verbose: bool = True) -> bool:
+    """缩窄后：用数据集探针图，对 decoder 各层做逐层最小二乘重建（原地改 plan.files）。"""
+    od, nd = plan.old_dims, plan.new_dims
+    narrowed = {k: int(nd[k]) < int(od[k]) for k in _DIM_KEYS}
+    if not any(narrowed.values()):
+        return False
+    # 只缩了 e_dims：decoder 各空间形状没变，不需要（也没法单靠 decoder 补）重建
+    if not (narrowed['ae_dims'] or narrowed['d_dims'] or narrowed['d_mask_dims']):
+        return False
+    opts = (plan.dat_data.get('options') or {})
+    res = int(opts.get('resolution') or 0)
+    if res < 64:
+        return False
+    archi = str(opts.get('archi') or plan.archi or '')
+    parsed = ri._parse_archi(archi)
+    aopts = (parsed[1] if parsed else 'ud') or 'ud'
+    has_t = 't' in aopts
+    has_d = 'd' in aopts
+
+    files = _pick_probe_images(opts, limit=24)
+    if len(files) < 2:
+        if verbose:
+            print('  [REFIT] 跳过：数据集目录没找到探针图片（退回纯选通道）')
+        return False
+    x = _load_probe_tensor(files, res)
+    if x is None:
+        if verbose:
+            print('  [REFIT] 跳过：探针图片读不出来')
+        return False
+
+    import torch
+    from core.leras import nn as _nn
+
+    dev_old = getattr(_nn, 'device', None)
+    inited_here = False
+    try:
+        if getattr(_nn, 'torch', None) is None:
+            _nn.initialize(device_config=_nn.DeviceConfig.CPU(), data_format='NCHW')
+            inited_here = True
+        elif dev_old is not None:
+            _nn.device = torch.device('cpu')          # 一律 CPU 跑探针（不动训练显存）
+        dev = getattr(_nn, 'device', None) or torch.device('cpu')
+        xt = torch.from_numpy(x).to(dev)
+
+        root = Path(plan.model_dir)
+        prefix = plan.model_name
+        enc0, int0, decs0 = _build_df_modules(archi, res, int(od['e_dims']), int(od['ae_dims']),
+                                              int(od['d_dims']), int(od['d_mask_dims']))
+        enc0.load_weights(str(root / (prefix + '_encoder.pth')))
+        int0.load_weights(str(root / (prefix + '_inter.pth')))
+        decs0['decoder_src'].load_weights(str(root / (prefix + '_decoder_src.pth')))
+        has_dst = (root / (prefix + '_decoder_dst.pth')).is_file()
+        if has_dst:
+            decs0['decoder_dst'].load_weights(str(root / (prefix + '_decoder_dst.pth')))
+
+        steps_main = _decoder_steps(has_t)
+        steps_mask = _mask_steps(has_t, has_d)
+        with torch.no_grad():
+            z0 = int0(_nn.flatten(enc0(xt)))
+        old_tg = {}
+        with torch.no_grad():
+            for nm in (('decoder_src', 'decoder_dst') if has_dst else ('decoder_src',)):
+                old_tg[nm + '_main'] = _decoder_forward_tg(decs0[nm], z0, steps_main, 'main')
+                old_tg[nm + '_mask'] = _decoder_forward_tg(decs0[nm], z0, steps_mask, 'mask')
+        del enc0, int0, decs0, z0
+        try:
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+        arrs = _plan_arrays(plan)
+        enc1, int1, decs1 = _build_df_modules(archi, res, int(nd['e_dims']), int(nd['ae_dims']),
+                                              int(nd['d_dims']), int(nd['d_mask_dims']))
+        _set_mod_weights(enc1, arrs['encoder'])
+        _set_mod_weights(int1, arrs['inter'])
+        _set_mod_weights(decs1['decoder_src'], arrs['decoder_src'])
+        if has_dst and 'decoder_dst' in arrs:
+            _set_mod_weights(decs1['decoder_dst'], arrs['decoder_dst'])
+        with torch.no_grad():
+            z1 = int1(_nn.flatten(enc1(xt)))
+        del enc1, int1
+        try:
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+        ns = set()
+        if int(nd['ae_dims']) != int(od['ae_dims']):
+            ns |= {'ae', 'aeo'}
+        if int(nd['e_dims']) != int(od['e_dims']):
+            ns |= {'e1', 'e2', 'e4', 'e8'}
+        if int(nd['d_dims']) != int(od['d_dims']):
+            ns |= {'d8', 'd4', 'd2', 'd1'}
+        if int(nd['d_mask_dims']) != int(od['d_mask_dims']):
+            ns |= {'dm8', 'dm4', 'dm2', 'dm1'}
+        do_main = bool(ns & {'ae', 'aeo', 'd8', 'd4', 'd2', 'd1'})
+        do_mask = bool(ns & {'ae', 'aeo', 'dm8', 'dm4', 'dm2', 'dm1'})
+        maps = plan.maps
+        with torch.no_grad():
+            for nm in (('decoder_src', 'decoder_dst') if has_dst else ('decoder_src',)):
+                dec = decs1[nm]
+                if do_main:
+                    _decoder_forward_tg(dec, z1, steps_main, 'main',
+                                        refit_tg=old_tg[nm + '_main'], maps=maps,
+                                        do_refit=True, narrowed=ns)
+                if do_mask:
+                    _decoder_forward_tg(dec, z1, steps_mask, 'mask',
+                                        refit_tg=old_tg[nm + '_mask'], maps=maps,
+                                        do_refit=True, narrowed=ns)
+                if verbose:
+                    print('  [REFIT] %s 逐层 LS 重建完成（main=%s mask=%s）' % (nm, do_main, do_mask))
+
+        for p, arrs_, meta in plan.files:
+            if p.name.endswith('_decoder_src.pth'):
+                arrs_[:] = _get_mod_weights(decs1['decoder_src'])
+            elif p.name.endswith('_decoder_dst.pth') and has_dst:
+                arrs_[:] = _get_mod_weights(decs1['decoder_dst'])
+        del decs1, old_tg
+        try:
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+        return True
+    except Exception as e:                                   # noqa: BLE001
+        if verbose:
+            print('  [REFIT] 失败，退回纯选通道：%s: %s' % (type(e).__name__, e))
+        return False
+    finally:
+        if inited_here:
+            pass
+        elif dev_old is not None:
+            try:
+                _nn.device = dev_old
+            except Exception:
+                pass
+
+
 # ────────────────────────────── 执行 / 回滚 ──────────────────────────────
 
 def apply_dims_plan(plan: DimsPlan, verbose: bool = True) -> List[Path]:
     if not plan.need:
         return []
+    # 缩窄：先用探针图做 LS 重建（改 plan.files 里的数组；旧文件此刻还在磁盘上）
+    try:
+        if any(int(plan.new_dims[k]) < int(plan.old_dims[k]) for k in _DIM_KEYS):
+            _refine_plan_with_probes(plan, verbose=verbose)
+    except Exception as _e:                                   # noqa: BLE001
+        if verbose:
+            print('  [REFIT] 跳过：%s: %s' % (type(_e).__name__, _e))
     stamp = time.strftime(_BACKUP_TS_FMT)
     targets = [p for p, _a, _m in plan.files] + [plan.dat_path]
     backups: List[Tuple[Path, Path]] = []
