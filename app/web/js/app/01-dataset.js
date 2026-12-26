@@ -1835,7 +1835,11 @@
   var _mSig = "";
   function modelsSig(list) {
     return (list || []).map(function (m) {
-      return [m.name, m.iter, m.state, m.has_export ? 1 : 0].join(":");
+      /* 维度也要进签名：改了 ae/e/d/mask/分辨率 之后 iter 不会变，
+         以前签名不含它们 → 轮询判成「没变化」不重画 → 模型选择页的卡片
+         一直显示老维度（要重启面板才刷新）。 */
+      return [m.name, m.iter, m.state, m.has_export ? 1 : 0,
+              m.resolution, m.ae_dims, m.e_dims, m.d_dims, m.mask_dims].join(":");
     }).join("|");
   }
   function syncTrainer(list) {

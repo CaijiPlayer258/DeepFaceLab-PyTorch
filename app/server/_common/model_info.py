@@ -337,8 +337,10 @@ def _model_entry(dat_path: Path) -> dict:
         cached = json.loads(cache_json.read_text(encoding="utf-8", errors="replace"))
     except Exception:
         cached = None
+    # mtime 必须严格相等（以前留了 <1 秒容差：改完维度立刻回列表时，新 mtime 与旧缓存
+    # 只差零点几秒 → 命中旧缓存 → 卡片上的 ae/e/d/mask 还是老的）。
     if (cached and cached.get("ver") == _ENTRY_VER
-            and abs(float(cached.get("mtime", 0)) - mtime) < 1 and preview.exists()):
+            and abs(float(cached.get("mtime", 0)) - mtime) < 1e-3 and preview.exists()):
         entry = dict(cached)
         entry.pop("mtime", None)
         entry["preview_url"] = "/api/models/" + model_name + "/preview.png"

@@ -224,15 +224,15 @@
     var dm = (m.d_mask_dims !== undefined && m.d_mask_dims !== null) ? m.d_mask_dims : m.mask_dims;
     host.innerHTML =
       '<div class="cardhd"><b>模型结构</b>' +
-      '<span class="hint">分辨率 / 维度可改：保存后下次开始训练会自动转换（inter 重采样 / Net2Wider），旧权重备份为 .bak</span></div>' +
+      '<span class="hint">改后下次开训自动转换，旧权重备份 .bak</span></div>' +
       ro("名字", m.name) +
       ro("架构", (ap.display || m.archi) + (ap.sub ? " " + ap.sub : "") +
          (ap.lite && kernel ? " · " + kernel : "")) +
-      num("分辨率", "resolution", m.resolution, "改它 → 自动重采样 inter（已验证）") +
-      num("编码器宽度", "ae_dims", m.ae_dims, "ae_dims") +
-      num("编码器维度", "e_dims", m.e_dims, "e_dims") +
-      num("解码器维度", "d_dims", m.d_dims, "d_dims") +
-      num("遮罩维度", "d_mask_dims", dm, "d_mask_dims") +
+      num("分辨率", "resolution", m.resolution, "改 → 重采样 inter") +
+      num("编码器宽度", "ae_dims", m.ae_dims, "") +
+      num("编码器维度", "e_dims", m.e_dims, "") +
+      num("解码器维度", "d_dims", m.d_dims, "") +
+      num("遮罩维度", "d_mask_dims", dm, "") +
       ro("已训练", nfmt(m.iter || 0) + " iter · " + (m.optimizer || "—") +
          (m.weights ? " · 权重 " + m.weights : ""));
     /* 先给个基线；/config 回填（fillCfgRows）会再覆盖成 dat 里的真实值 */
