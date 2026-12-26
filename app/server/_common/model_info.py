@@ -49,7 +49,10 @@ _HOT_OPTIONS = {
     "crash_threshold", "backup_interval", "max_backups", "accum_steps",
     "face_style_power", "bg_style_power",
     "masked_training", "blur_out_mask", "eyes_mouth_prio", "uniform_yaw",
-    "lr", "lr_cos",
+    # 学习率调度：优化器每步读这些属性（lr_cos / lr_total_steps / lr_warmup_steps /
+    # _lr_factor / _lr_patience / _lr_min_ratio）→ 训练中改立刻生效
+    "lr", "lr_cos", "lr_total_steps", "lr_warmup_steps",
+    "lr_plateau_factor", "lr_plateau_patience", "lr_plateau_min_ratio",
     "random_src_flip", "random_dst_flip", "random_hsv_power",
     "random_warp", "random_occlusion", "random_noise",
     "random_color_power", "random_color_alg",
@@ -62,6 +65,12 @@ _HOT_OPTIONS = {
     # vgg_perceptual_power 不在这里 —— 它的 extractor 只在 __init__ 里建一次，
     # 放进来就是"界面说立即生效、实际不动"（写这行的时候已经踩过一次）。
     "id_loss_power",
+    # 固定判别器两项：每步读 self.options，模块惰性加载 → 可热改
+    "fixed_d_feature_power", "fixed_d_logit_power",
+    # 每步读 options 的开关 / 调度
+    "nan_guard",            # _opt_step_with_nan_guard / precision 每步读
+    "preview_grade_alg",    # 预览时读
+    "target_iter",          # 每步查 model.target_iter
     # Inter code 分布日志间隔
     "log_code_stats",
 }

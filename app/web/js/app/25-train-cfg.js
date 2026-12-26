@@ -186,6 +186,16 @@
     if (!box) return;
     var m = window.__cfgModel;
     var lt = window.__lastTrain;
+    /* 还没在训练页轮询过（比如直接进参数页 / 刷新后）→ __lastTrain 是空的，
+       以前 live 恒为 false → 热改参数一个「热」字都不显示。补一枪状态查询再标。 */
+    if (!lt && !window.__hotStatusBusy) {
+      window.__hotStatusBusy = 1;
+      fetch("/api/train/status").then(function (r) { return r.json(); }).then(function (d) {
+        window.__hotStatusBusy = 0;
+        window.__lastTrain = d;
+        if (window.markHotRows) window.markHotRows();
+      }).catch(function () { window.__hotStatusBusy = 0; });
+    }
     var live = !!(lt && lt.running && m && lt.name === m.name);
     /* 训练在跑时主按钮的语义变了：不是「开始训练」，而是「应用参数」 */
     var startBtn = $("cfgStart");
@@ -232,6 +242,11 @@
     }
     window.__cfgModel = m || window.__cfgModel || null;   /* 冻结层过滤要知道当前架构 */
     window.__cfgArchi = (m && m.archi) || window.__cfgArchi || "";
+    /* 记下这张页面是给哪个模型渲染的：go("train-cfg") 靠它判断是否需要重开
+       （以前只看 cfgBox 空不空 —— 换了个模型再进参数设置，页面还是旧的）。 */
+    try { box.setAttribute("data-model", (m && m.name) || ""); } catch (e) {}
+    /* 回填请求的序号：连续 openCfg 时晚到的旧响应不能把新模型的回填冲掉 */
+    var __cfgSeq = (window.__cfgSeq = (window.__cfgSeq || 0) + 1);
 
     /* 补充参数不再塞进 CFG_GROUPS：TrainExtra.mount() 会把它们并进同名卡片，
        这里只管渲染原有的分组，避免同一批参数出现两遍。 */
@@ -579,6 +594,10 @@
         }
         delete el.dataset.missing;
         filled++;
+        /* ★ 用户已经动过的行（dirty）不回填：/config 是异步的，晚到的一次回填
+           会把刚输入的值冲回 dat 里的旧值 —— 用户看着改了，保存时 patch 带的
+           却是旧值，后端算出 changed=0 → 「参数还是原来的值 / 无改动」。 */
+        if (el.dataset.dirty === "1") { el.dataset.filled = "1"; return; }
         if (el.tagName === "INPUT") {
           var _mulF = Number(el.dataset.mul || 1);
           var _shown = (typeof v === "number" && _mulF !== 1)
@@ -655,6 +674,7 @@
       fetch("/api/models/" + encodeURIComponent(m.name) + "/config")
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
+          if (__cfgSeq !== window.__cfgSeq) return;      /* 旧请求，丢弃 */
           if (!d || !d.options) return;
           var opts = d.options;
           window.__cfgOpts = opts;         /* 给晚挂的行（设备卡）留一份 */
@@ -674,6 +694,7 @@
           /* 设备下拉的选项是 /api/devices 回来后才填的，可能在这次回填之后：
              等它到货时把「还没有基线」的行再填一遍（否则设备行永远停在默认值）。 */
           setTimeout(function () {
+            if (__cfgSeq !== window.__cfgSeq) return;    /* 期间又开了别的模型 */
             var n = fillCfgRows(window.__cfgOpts, true);
             if (n && window.syncCfgBaseline) window.syncCfgBaseline();
             /* ★ 回填完（含晚到的设备卡那一轮）必须重算一次显存。

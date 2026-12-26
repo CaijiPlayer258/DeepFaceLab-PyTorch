@@ -574,9 +574,20 @@
       if (window.markHotRows) window.markHotRows();
       var cb = document.getElementById("cfgBox");
   setTimeout(function(){ if (window.paintVram) window.paintVram(); }, 0);
-      if (cb && !cb.children.length) {
-        var cm = window.__cfgModel || (MODELS && MODELS[0]) || null;
-        if (cm) openCfg(cm);
+      if (cb) {
+        /* 目标模型：__cfgModel（卡片/训练页刚同步过）→ __runModel → 列表第一个。
+           window.MODELS 优先：分片变量可能仍指着旧数组。 */
+        var _mlist = (window.MODELS && window.MODELS.length) ? window.MODELS
+                   : (typeof MODELS !== "undefined" && MODELS ? MODELS : []);
+        var cm = window.__cfgModel || window.__runModel || _mlist[0] || null;
+        /* ★ 以前只在 cfgBox 空的时候才 openCfg —— 从训练页的面包屑「参数设置」
+           再进来时，页面还留着上一次渲染（可能换了模型/旧基线），看着就不是当前
+           模型的参数。现在：空 / 渲染的是另一个模型 → 重开一次。
+           openCfg 自己写 data-model，所以不会递归。 */
+        var _shown = cb.getAttribute("data-model") || "";
+        if (cm && (!cb.children.length || _shown !== (cm.name || ""))) {
+          if (window.openCfg) window.openCfg(cm);
+        }
       }
     }
     if (key === "tool-frames" && window.framesBind) window.framesBind();

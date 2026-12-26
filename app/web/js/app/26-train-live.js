@@ -898,13 +898,21 @@
     crash_threshold: 1, backup_interval: 1, max_backups: 1,
     face_style_power: 1, bg_style_power: 1,
     masked_training: 1, blur_out_mask: 1, eyes_mouth_prio: 1, uniform_yaw: 1,
-    lr: 1, lr_cos: 1,
+    lr: 1, lr_cos: 1, lr_total_steps: 1, lr_warmup_steps: 1,
+    lr_plateau_factor: 1, lr_plateau_patience: 1, lr_plateau_min_ratio: 1,
     random_src_flip: 1, random_dst_flip: 1, random_hsv_power: 1,
     random_warp: 1, random_occlusion: 1, random_noise: 1,
     random_color_power: 1, random_color_alg: 1,
     ct_mode: 1,
     rotation_range: 1, scale_range: 1, t_range: 1,
     eyes_scale: 1, mouth_scale: 1, edge_enhance_power: 1,
+    id_loss_power: 1,
+    fixed_d_feature_power: 1, fixed_d_logit_power: 1,
+    nan_guard: 1, preview_grade_alg: 1,
+    target_iter: 1,
+    /* 界面这一行叫「目标批次」，换算成真正的 accum_steps 才落盘。
+       行上的 data-k 是 target_batch —— 两个都列上，热标记才挂得上去。 */
+    accum_steps: 1, target_batch: 1,
     log_code_stats: 1
   };
   window.HOT_KEYS = HOT_KEYS;
@@ -1019,7 +1027,19 @@
     function mark(e) {
       var t = e.target;
       var el = t && t.closest ? t.closest("[data-cfg]") : null;
-      if (el) el.dataset.dirty = "1";
+      if (!el) return;
+      /* ★ 单纯「点进输入框」不算改过：以前 click 也打 dirty。刚进参数页时
+         /config 还没回来，点几下输入框就把这些行标成「用户改过」→ 回填完
+         syncCfgBaseline 会跳过 dirty 行 → 基线还停在写死的默认值 → 点保存/
+         开始训练时 patch 里带着和 dat 一样的值 → 后端算 changed=0 →
+         「参数还是原来的值 / 无改动」。只有「点一下就变值」的控件（seg/sw）
+         才在 click 时算改。 */
+      if (e.type === "click") {
+        var isToggle = el.classList.contains("seg") || el.classList.contains("sw") ||
+          !!(t.closest && t.closest(".seg, .sw"));
+        if (!isToggle) return;
+      }
+      el.dataset.dirty = "1";
     }
     ["input", "change", "click"].forEach(function (ev) {
       document.addEventListener(ev, mark, true);
@@ -1128,6 +1148,10 @@
       var _b2 = patch.batch_size !== undefined ? patch.batch_size : Number((_bEl || {}).value || 1);
       var _t2 = patch.target_batch !== undefined ? patch.target_batch : Number((_tEl || {}).value || 0);
       patch.accum_steps = accumFromTarget(_b2, _t2);
+      /* target_batch 只是界面的换算中间量（引擎只认 accum_steps）——不写进 dat，
+         否则它每次都会被算进 changed 的 cold 列表，热改目标批次时提示
+         「还要重启 target_batch 才生效」。显示靠 fillCfgRows 现算（batch_size×accum_steps）。 */
+      delete patch.target_batch;
     }
     return patch;
   }
@@ -1148,6 +1172,10 @@
 
 
   function openRun(m) {
+    /* 正在看哪个模型的训练页，参数页的目标就跟着谁：
+       从顶栏面包屑「参数设置」进去时 go("train-cfg") 拿 __cfgModel 定位模型，
+       以前这里不更新 → 面包屑可能打开上一个别的模型的配置页。 */
+    if (m && m.name) window.__cfgModel = m;
     /* 进页面先把占位文案清掉：没连上后端时不该显示 "1.82 it/s · 正式训练" 这种假数据 */
     if ($("runSpeed")) $("runSpeed").textContent = "测速中…";
     if ($("runElapsed")) $("runElapsed").textContent = "—";
