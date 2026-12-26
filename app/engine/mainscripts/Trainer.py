@@ -565,6 +565,13 @@ def trainerThread (s2c, c2s, e,
                 'preview_grade_alg',    # 预览时读
                 'target_iter',          # 主循环每步查 model.target_iter
                 'accum_steps',          # 每步读 options（梯度累积）
+                'gradient_checkpointing',  # train_one_step 里每步读（只改执行路径，数学等价）
+                'clipgrad',             # 优化器属性 clipnorm（每步读）→ 热改全部优化器
+                'write_train_log',      # _write_train_log_row 每行读 options
+                'write_preview_history',  # 保存预览时读 model 属性
+                'vgg_perceptual_power', # 每步读 model.vgg_perceptual_power；从 0 开启会懒建 extractor
+                'gan_power',            # 每步读 model.gan_power（判别器已存在时才能热改）
+                'true_face_power',      # 每步读 options（code_discriminator 已存在时才能热改）
                 # Inter code 分布日志：train_one_iter 里每步读 options
                 'log_code_stats',
             }
@@ -635,6 +642,57 @@ def trainerThread (s2c, c2s, e,
                                     model._prec.nan_guard = bool(v)
                             except Exception:
                                 pass
+                        elif k == 'clipgrad':
+                            _nopt = 0
+                            for _on in ('src_dst_opt', 'D_code_opt', 'D_src_dst_opt'):
+                                _o = getattr(model, _on, None)
+                                if _o is None:
+                                    continue
+                                try:
+                                    _o.clipnorm = 1.0 if bool(v) else 0.0
+                                    _nopt += 1
+                                except Exception:
+                                    pass
+                            io.log_info(f'[control] clipgrad -> {bool(v)}（已更新 {_nopt} 个优化器 clipnorm）')
+                        elif k == 'gan_power':
+                            try:
+                                _gp = float(v)
+                            except (TypeError, ValueError):
+                                _gp = 0.0
+                            if _gp != 0.0 and getattr(model, 'D_src', None) is None:
+                                model.options[k] = old
+                                io.log_info('[control] gan_power 从 0 打开需要重启训练（模型里没有判别器 D_src），本次忽略')
+                            else:
+                                model.gan_power = _gp
+                                io.log_info(f'[control] gan_power -> {_gp}')
+                        elif k == 'true_face_power':
+                            try:
+                                _tfp = float(v)
+                            except (TypeError, ValueError):
+                                _tfp = 0.0
+                            if _tfp != 0.0 and getattr(model, 'code_discriminator', None) is None:
+                                model.options[k] = old
+                                io.log_info('[control] true_face_power 从 0 打开需要重启训练（模型里没有 code_discriminator），本次忽略')
+                            else:
+                                model.options[k] = _tfp
+                        elif k == 'vgg_perceptual_power':
+                            try:
+                                _vp = float(v)
+                            except (TypeError, ValueError):
+                                _vp = 0.0
+                            if _vp > 0.0 and getattr(model, 'vgg_extractor', None) is None:
+                                try:
+                                    _mmod = sys.modules.get(type(model).__module__)
+                                    _VGG = getattr(_mmod, 'VGGFeatureExtractor', None)
+                                    if _VGG is None:
+                                        raise RuntimeError('找不到 VGGFeatureExtractor')
+                                    model.vgg_extractor = _VGG().to(model.device)
+                                except Exception as _vge:
+                                    _vp = 0.0
+                                    model.options[k] = 0.0
+                                    io.log_info(f'[control] vgg_perceptual_power 启用失败（{type(_vge).__name__}: {str(_vge)[:120]}），保持 0')
+                            model.vgg_perceptual_power = _vp
+                            io.log_info(f'[control] vgg_perceptual_power -> {_vp}')
                         elif k == 'max_backups':
                             model.max_backups = int(v)
                         # 数据增强 / 颜色迁移：直接改生成器里每个样本项的配置。

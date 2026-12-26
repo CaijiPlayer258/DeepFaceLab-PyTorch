@@ -910,6 +910,9 @@
     fixed_d_feature_power: 1, fixed_d_logit_power: 1,
     nan_guard: 1, preview_grade_alg: 1,
     target_iter: 1,
+    gradient_checkpointing: 1, clipgrad: 1,
+    write_train_log: 1, write_preview_history: 1,
+    vgg_perceptual_power: 1, gan_power: 1, true_face_power: 1,
     /* 界面这一行叫「目标批次」，换算成真正的 accum_steps 才落盘。
        行上的 data-k 是 target_batch —— 两个都列上，热标记才挂得上去。 */
     accum_steps: 1, target_batch: 1,

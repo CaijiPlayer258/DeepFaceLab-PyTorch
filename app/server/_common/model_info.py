@@ -71,6 +71,13 @@ _HOT_OPTIONS = {
     "nan_guard",            # _opt_step_with_nan_guard / precision 每步读
     "preview_grade_alg",    # 预览时读
     "target_iter",          # 每步查 model.target_iter
+    "gradient_checkpointing",  # 每步读（只换执行路径，数学等价）
+    "clipgrad",             # 优化器 clipnorm 每步读 → 热改所有优化器
+    "write_train_log",      # 每行读 options
+    "write_preview_history",  # 保存预览时读 model 属性
+    "vgg_perceptual_power", # 每步读；从 0 开启会懒建 extractor
+    "gan_power",            # 每步读（判别器已存在时）
+    "true_face_power",      # 每步读（code_discriminator 已存在时）
     # Inter code 分布日志间隔
     "log_code_stats",
 }
