@@ -43,6 +43,7 @@ options['_resize_history'] 审计记录），其它键原样保留。
 from __future__ import annotations
 
 import argparse
+import json as _json
 import io as _io
 import math
 import os
@@ -113,7 +114,12 @@ def _entry_name(key) -> str:
 
 
 def load_saveable(path) -> dict:
-    """读取 .pth 权重（ZIP of .npy，或老式 pickle）。返回 原始键 -> ndarray。"""
+    """读取 .pth 权重（ZIP of .npy，或老式 pickle）。返回 原始键 -> ndarray。
+
+    ★ 非 .npy 条目（zip 里的 _names.json：8c7521f 起名字/形状元数据并进 .pth）
+      按**原始字节**读出来（bytes），不做 np.load —— 以前对所有条目一律 np.load，
+      于是新格式 .pth 一读就抛「This file contains pickled data」→ 分辨率重建失效。
+    """
     path = Path(path)
     if not path.exists():
         raise ResizeError('权重文件不存在: ' + str(path))
@@ -126,6 +132,9 @@ def load_saveable(path) -> dict:
                 for name in z.namelist():
                     if name.endswith('/'):
                         continue
+                    if not name.endswith('.npy'):
+                        result[name] = z.read(name)        # 元数据：原样字节
+                        continue
                     with z.open(name) as entry:
                         result[name] = np.load(entry)
             return result
@@ -137,9 +146,15 @@ def load_saveable(path) -> dict:
 
 
 def _save_zip(tmp: Path, data: dict) -> None:
-    """把 {键: ndarray} 原子写入 tmp（ZIP_STORED + param_<i>.npy，与引擎一致）。"""
+    """把 {键: ndarray|bytes} 原子写入 tmp（ZIP_STORED + param_<i>.npy，与引擎一致）。
+
+    bytes 值 = 元数据条目（如 _names.json），原样写入，不包成 npy。
+    """
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_STORED) as z:
         for key, arr in data.items():
+            if isinstance(arr, (bytes, bytearray, memoryview)):
+                z.writestr(str(key), bytes(arr))
+                continue
             buf = _io.BytesIO()
             np.save(buf, np.ascontiguousarray(np.asarray(arr)))
             z.writestr(_entry_name(key), buf.getvalue())
@@ -904,10 +919,21 @@ def _build_resized_data(plan: ResizePlan, ip: InterPlan):
             raise ResizeError(ip.path.name + ' param_' + str(i) + ' 重采样后形状 '
                               + str(tuple(new.shape)) + '，期望 ' + str(tuple(ip.new_shapes[i])))
         out.append(new)
-    if extra:
-        raise ResizeError(ip.path.name + ' 里含非 param 条目 ' + str(sorted(extra))
-                          + '，本工具不该动它，已中止')
     data = {'param_' + str(i): arr for i, arr in enumerate(out)}
+    # 元数据条目（zip 里的 _names.json）：原样带回，并把里面的 shapes 改成新形状
+    # （8c7521f 起名字/形状并进 .pth；以前这里看到非 param 条目直接中止 —— 新格式
+    #  的 .pth 就永远缩不了分辨率）。
+    for k, v in (extra or {}).items():
+        if k == '_names.json' and isinstance(v, (bytes, bytearray)):
+            try:
+                meta = _json.loads(bytes(v).decode('utf-8'))
+                if isinstance(meta, dict) and 'shapes' in meta and len(meta['shapes']) == len(out):
+                    meta['shapes'] = [list(map(int, a.shape)) for a in out]
+                    data[k] = _json.dumps(meta, ensure_ascii=False).encode('utf-8')
+                    continue
+            except Exception:
+                pass
+        data[k] = v
     return data, dict(ip.new_shapes)
 
 

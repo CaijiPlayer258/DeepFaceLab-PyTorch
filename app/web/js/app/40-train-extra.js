@@ -191,8 +191,11 @@
     el.textContent = txt;
   }
 
-  /* 现有模型：同一块结构信息，但只读 —— 结构建好就固定了，
-     用户还是想看到"我这个模型是 384 的 liae-ud、ae 352"。 */
+  /* 现有模型：结构信息。名字 / 架构只读；分辨率 + 四个维度**可编辑**。
+     ★ 2026-12：这些不再是死字段 —— 训练启动时自动转换：
+       · 分辨率 → resize_inter 重采样 inter（已实测）
+       · 维度   → resize_dims（Net2WiderNet：加宽函数保持，缩窄按 L2 重要性）
+     保存/开始训练后先把新值写进 dat，引擎加载时按新值转换权重并备份为 *.bak */
   function nmReadonlyPanel(m) {
     if (!m || NEW.on) return;
     var box = $("cfgBox");
@@ -210,21 +213,32 @@
       var v = (value === undefined || value === null || value === "") ? "—" : value;
       return '<div class="cfgrow"><span class="cl">' + label + '</span><span class="cv">' + v + "</span></div>";
     }
+    function num(label, k, value, hint) {
+      var v = (value === undefined || value === null || value === "") ? "" : value;
+      return '<div class="cfgrow"><span class="cl">' + label + '</span>' +
+        '<span class="cd">' + (hint || "") + '</span>' +
+        '<span class="cc"><input class="inp" data-cfg="' + k + '" value="' + v + '"></span></div>';
+    }
     var ap = m.archi_parsed || {};
     var kernel = String(ap.kernel || "").split(" - ")[0];
+    var dm = (m.d_mask_dims !== undefined && m.d_mask_dims !== null) ? m.d_mask_dims : m.mask_dims;
     host.innerHTML =
       '<div class="cardhd"><b>模型结构</b>' +
-      '<span class="hint">创建后不可修改，要换结构请新建模型</span></div>' +
+      '<span class="hint">分辨率 / 维度可改：保存后下次开始训练会自动转换（inter 重采样 / Net2Wider），旧权重备份为 .bak</span></div>' +
       ro("名字", m.name) +
       ro("架构", (ap.display || m.archi) + (ap.sub ? " " + ap.sub : "") +
          (ap.lite && kernel ? " · " + kernel : "")) +
-      ro("分辨率", m.resolution) +
-      ro("编码器宽度", m.ae_dims) +
-      ro("编码器维度", m.e_dims) +
-      ro("解码器维度", m.d_dims) +
-      ro("遮罩维度", m.mask_dims) +
+      num("分辨率", "resolution", m.resolution, "改它 → 自动重采样 inter（已验证）") +
+      num("编码器宽度", "ae_dims", m.ae_dims, "ae_dims") +
+      num("编码器维度", "e_dims", m.e_dims, "e_dims") +
+      num("解码器维度", "d_dims", m.d_dims, "d_dims") +
+      num("遮罩维度", "d_mask_dims", dm, "d_mask_dims") +
       ro("已训练", nfmt(m.iter || 0) + " iter · " + (m.optimizer || "—") +
          (m.weights ? " · 权重 " + m.weights : ""));
+    /* 先给个基线；/config 回填（fillCfgRows）会再覆盖成 dat 里的真实值 */
+    Array.prototype.forEach.call(host.querySelectorAll("input[data-cfg]"), function (el) {
+      el.dataset.v0 = String(el.value);
+    });
     i18nRefresh();
   }
 

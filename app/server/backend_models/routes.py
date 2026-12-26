@@ -526,8 +526,9 @@ def gpu_info():
 #      创建后改不了，要么走 spec，要么直接拒绝
 #  返回里带上「实际生效的 options」，界面按它渲染就不会和磁盘对不上。
 # ============================================================================
+# 2026-12：分辨率 + 四个维度放开（训练启动时自动转换：inter 重采样 / resize_dims）。
 _STRUCTURAL_KEYS = {
-    "resolution", "archi", "e_dims", "ae_dims", "d_dims", "d_mask_dims", "face_type",
+    "archi", "face_type",
 }
 
 

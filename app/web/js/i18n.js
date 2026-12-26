@@ -920,6 +920,9 @@
     "模型结构": "Model structure",
     "创建后不可修改，要换结构请新建模型":
       "Fixed after creation — create a new model to change it",
+    "分辨率 / 维度可改：保存后下次开始训练会自动转换（inter 重采样 / Net2Wider），旧权重备份为 .bak":
+      "Resolution / dims are editable: on next train start they convert automatically (inter resample / Net2Wider), old weights backed up to .bak",
+    "改它 → 自动重采样 inter（已验证）": "changes → auto-resample inter (verified)",
     "已训练": "Trained",
     "上次训练": "last trained",
     "还没有预览图（跑一会儿就有了）": "no preview yet (it appears once training runs)",

@@ -1032,13 +1032,14 @@
     var patch = {};
     window.__cfgDropped = [];
     if (!box) return patch;
-    /* 只有这 7 个是「创建后不可改」的结构参数（和 app.py 的 _CFG_STRUCTURAL、
+    /* 现在只有 archi / face_type（+ 模型名 name）是创建后不可改的（和 _CFG_STRUCTURAL、
        routes_models._STRUCTURAL_KEYS 三处必须一致）。
+       ★ 2026-12：resolution 与四个维度（e/ae/d/d_mask）已放开 —— 训练启动时自动转换
+       （分辨率重采样 inter / 维度走 resize_dims 的 Net2Wider），所以它们能进 patch 了。
        src / dst 是可改的数据集路径（引擎读 options.src/dst）；
        gan_power / true_face_power / face_style_power / models_opt_on_gpu 是每次训练
        都能改的损失权重与放置开关 —— 以前被错列在这里，改了静默丢弃、刷新回默认。 */
-    var STRUCT = ["resolution", "archi", "e_dims", "ae_dims", "d_dims", "d_mask_dims",
-                  "face_type", "name"];
+    var STRUCT = ["archi", "face_type", "name"];
     box.querySelectorAll("[data-cfg]").forEach(function (el) {
       var k = el.dataset.cfg;
       if (!k || STRUCT.indexOf(k) >= 0 || el.dataset.ro === "1") return;
