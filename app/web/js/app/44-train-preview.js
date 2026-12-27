@@ -125,6 +125,7 @@
     '      <div class="pvx-cmp" id="pvxCmp" hidden>',
     '        <div class="pvx-cmpp" id="pvxCmpA"><span class="pvx-cmptag">增强前</span><div class="pvx-cmpimg" id="pvxCmpImgA"></div></div>',
     '        <div class="pvx-cmpp" id="pvxCmpB"><span class="pvx-cmptag">增强后</span><div class="pvx-cmpimg" id="pvxCmpImgB"></div></div>',
+    '        <div class="pvx-cmpp" id="pvxCmpC"><span class="pvx-cmptag">差异 ×8</span><div class="pvx-cmpimg loading" id="pvxCmpImgC"></div></div>',
     '      </div>',
     '    </div>',
     '  </div>',
@@ -157,6 +158,8 @@
   var cmpB = doc.getElementById("pvxCmpB");
   var cmpImgA = doc.getElementById("pvxCmpImgA");
   var cmpImgB = doc.getElementById("pvxCmpImgB");
+  var cmpC = doc.getElementById("pvxCmpC");
+  var cmpImgC = doc.getElementById("pvxCmpImgC");
   var vCap = doc.getElementById("pvxVCap");
   var vClose = doc.getElementById("pvxVClose");
   var zoomInd = doc.getElementById("pvxZoom");
@@ -586,6 +589,67 @@
     elx.style.backgroundPosition = (nc > 1 ? (c * 100 / (nc - 1)) : 0) + "% " +
                                    (nr > 1 ? (r * 100 / (nr - 1)) : 0) + "%";
   }
+  /* 增强前后像素差（RGB 逐通道 增强后-增强前，0.5 灰 = 没变，亮 = 加，暗 = 减） */
+  var PVX_DIFF_GAIN = 8;
+  function pvxFmtDelta(v) {
+    var a = Math.abs(v);
+    var s = (a < 0.05) ? "0.0" : a.toFixed(1);
+    return (v > 0.05 ? "+" : (v < -0.05 ? "-" : "")) + s;
+  }
+  function pvxBuildDiff(preUrl, postUrl, nc, nr, c, r, gain, cb) {
+    var key = [preUrl.length, preUrl.slice(-32), postUrl.slice(-32), nc, nr, c, r, gain].join("|");
+    var cache = S.view.diffCache || (S.view.diffCache = {});
+    if (cache[key]) { cb(null, cache[key]); return; }
+    var ip = new Image(), iq = new Image();
+    var left = 2, done = false;
+    function fail() {
+      if (done) return;
+      done = true;
+      cb(new Error("load"));
+    }
+    function ready() {
+      if (--left > 0) return;
+      if (done) return;
+      try {
+        var w = Math.round(ip.naturalWidth / nc), h = Math.round(ip.naturalHeight / nr);
+        var crop = function (img) {
+          var cv = doc.createElement("canvas");
+          cv.width = w; cv.height = h;
+          var cx = cv.getContext("2d", { willReadFrequently: true });
+          cx.drawImage(img, c * w, r * h, w, h, 0, 0, w, h);
+          return cx.getImageData(0, 0, w, h);
+        };
+        var A = crop(ip).data, B = crop(iq).data;
+        var out = doc.createElement("canvas");
+        out.width = w; out.height = h;
+        var octx = out.getContext("2d");
+        var od = octx.createImageData(w, h);
+        var O = od.data;
+        var sum = [0, 0, 0], n = w * h;
+        for (var i = 0; i < A.length; i += 4) {
+          for (var ch = 0; ch < 3; ch++) {
+            var d = B[i + ch] - A[i + ch];          /* 0..255 单位 */
+            sum[ch] += d;
+            /* 死区 ±1.5：压掉两张 JPEG 的压缩噪声，只留真实差异 */
+            var dd = d > 1.5 ? d - 1.5 : (d < -1.5 ? d + 1.5 : 0);
+            var v = 128 + dd * gain;
+            O[i + ch] = v < 0 ? 0 : (v > 255 ? 255 : v);
+          }
+          O[i + 3] = 255;
+        }
+        octx.putImageData(od, 0, 0);
+        var info = { url: out.toDataURL("image/png"),
+                     mean: [sum[0] / n, sum[1] / n, sum[2] / n] };
+        if (Object.keys(cache).length > 16) cache = S.view.diffCache = {};
+        cache[key] = info;
+        done = true;
+        cb(null, info);
+      } catch (e) { fail(); }
+    }
+    ip.onload = ready; iq.onload = ready;
+    ip.onerror = fail; iq.onerror = fail;
+    ip.src = preUrl; iq.src = postUrl;
+  }
   function pvxOpenViewer(cell) {
     var meta = S.meta, src = S.sheet;
     if (!meta || !src) return;
@@ -597,6 +661,8 @@
     /* -c 分支（detail_enhance）的 pred 列：左键显示「增强前(解码器输出) | 增强后」对比 */
     var isPred = !def.orig && (!!def.loss || def.spec === "pred");
     var cmp = isPred && !!S.preSheet && S.preSheet !== src;
+    var seq = (S.view.seq || 0) + 1;
+    S.view.seq = seq;
     if (cmp) {
       vFrame.hidden = true;
       vCmp.hidden = false;
@@ -604,14 +670,21 @@
       cmpA.style.height = bh + "px";
       cmpB.style.width = bw + "px";
       cmpB.style.height = bh + "px";
+      cmpC.style.width = bw + "px";
+      cmpC.style.height = bh + "px";
       pvxSetCellBg(cmpImgA, S.preSheet, nc, nr, c, r);
       pvxSetCellBg(cmpImgB, src, nc, nr, c, r);
+      cmpImgC.style.backgroundImage = "";
+      cmpImgC.style.backgroundSize = "100% 100%";
+      cmpImgC.style.backgroundPosition = "center";
+      cmpImgC.classList.add("loading");
     } else {
       vCmp.hidden = true;
       vFrame.hidden = false;
       vFrame.style.width = bw + "px";
       vFrame.style.height = bh + "px";
       pvxSetCellBg(vImg, src, nc, nr, c, r);
+      cmpImgC.classList.remove("loading");
     }
     var side = def.side, file = cell.dataset.file || "";
     var cap = '<i class="pvx-tag ' + side + '">' + side + "</i>";
@@ -621,6 +694,7 @@
       var v = arr && arr[r];
       cap += '<span class="lv">loss <b>' + ((v == null || isNaN(Number(v))) ? "—" : Number(v).toFixed(4)) + "</b></span>";
     } else cap += "<span>" + esc(def.zh) + "</span>";
+    if (cmp) cap += '<span class="pvx-vcap-d" id="pvxVCapD"></span>';
     vCap.innerHTML = cap;
     pvxCloseMenu();
     clearTimeout(S.view.closeTimer);
@@ -629,10 +703,24 @@
     S.view.s = 1; S.view.tx = 0; S.view.ty = 0; S.view.drag = null;
     pvxViewApply();
     requestAnimationFrame(function () { viewer.classList.add("on"); });
+    if (cmp) {
+      pvxBuildDiff(S.preSheet, src, nc, nr, c, r, PVX_DIFF_GAIN, function (err, info) {
+        if (err || !S.view.open || seq !== S.view.seq) return;
+        cmpImgC.classList.remove("loading");
+        cmpImgC.style.backgroundImage = 'url("' + info.url + '")';
+        var dEl = doc.getElementById("pvxVCapD");
+        if (dEl) {
+          dEl.textContent = "Δ均值 R" + pvxFmtDelta(info.mean[0]) +
+            " G" + pvxFmtDelta(info.mean[1]) + " B" + pvxFmtDelta(info.mean[2]);
+        }
+      });
+    }
   }
   function pvxCloseViewer() {
     if (!S.view.open) return;
     S.view.open = false;
+    S.view.seq = (S.view.seq || 0) + 1;
+    cmpImgC.classList.remove("loading");
     S.view.drag = null;
     viewer.classList.remove("on");
     zoomInd.classList.remove("on");

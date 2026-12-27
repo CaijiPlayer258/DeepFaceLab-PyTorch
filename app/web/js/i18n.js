@@ -2020,6 +2020,11 @@
     "ae_dims：隐空间大小（瓶颈层），决定“能装下多少长相”":
       "ae_dims: latent (bottleneck) size — how much identity it can hold"
   });
+  /* 预览查看器：差异面板标签与 Δ 均值 */
+  PATTERNS.push(
+    [/^差异 ×(\d+)$/, "Diff ×$1"],
+    [/^Δ均值 R(\S+) G(\S+) B(\S+)$/, "mean Δ R$1 G$2 B$3"]
+  );
   window.I18N = {
     apply: apply,
     refresh: function () { apply(lang); },
