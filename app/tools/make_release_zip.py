@@ -16,7 +16,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-INCLUDE = ("app", "desktop", "tools", "version.txt", "README.md", "README_EN.md", "LICENSE")
+INCLUDE = ("app", "desktop", "tools", "version.txt", "README.md", "README_CN.md", "README_EN.md", "LICENSE")
 SKIP_DIRS = {"__pycache__", "node_modules", ".git", "dist", "workspace", "runtime", ".backup"}
 SKIP_SUFFIX = {".pth", ".dfm", ".onnx", ".engine", ".npz", ".mp4", ".zip", ".7z", ".exe", ".dll", ".pyd"}
 # 整个 app/docs 都不进包：它是开发文档 + 旧 Qt 代码参考（legacy-reference），

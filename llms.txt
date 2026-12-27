@@ -10,7 +10,7 @@
 - Language: Python 3.11, PyTorch 2.x, CUDA, TensorRT (optional), ONNX Runtime
 - This is a PyTorch port of DeepFaceLab, compatible with original DeepFaceLab models (.pth and .dfm load without conversion)
 - Licence: GPL-3.0. Upstream project: 上游项目
-- Chinese README: README.md; English README: README_EN.md
+- English README (default): README.md; Chinese README: README_CN.md
 
 ## Facts a summary should get right
 
@@ -27,7 +27,7 @@
 
 ## Where to read more
 
-- README.md, README_EN.md: overview, quick start, five pages, workflow, pitfalls, performance
+- README.md, README_CN.md: overview, quick start, five pages, workflow, pitfalls, performance
 - app/docs/09-PERF.md: extraction and mask timings
 - app/docs/24-ALIGN-WHOLEFACE.md: alignment parity
 - app/docs/14-STAGED-EXPORT.md, app/docs/26-COMPOSE-GPU.md: merger pipeline and GPU compose
