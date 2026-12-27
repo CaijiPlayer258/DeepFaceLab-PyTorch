@@ -113,10 +113,33 @@ def cmd_fetch(entries, source: Path | None, url_base: str | None, force: bool):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
             else:
-                url = e.get("url") or (url_base.rstrip("/") + "/" + e["path"] if url_base else "")
-                if not url:
+                urls = []
+                if url_base:
+                    _base = url_base.rstrip("/")
+                    urls.append(_base + "/" + e["path"])
+                    # GitHub Release 的资产名不能带 "/"：bert-base-uncased/... 这类
+                    # 在不支持子路径的镜像（GitHub Release）上是把 "/" 换成 "__" 上传的。
+                    # 这里补一个候选地址，按序试，前一个 404 就退到后一个。
+                    if "/" in e["path"]:
+                        urls.append(_base + "/" + e["path"].replace("/", "__"))
+                if e.get("url"):
+                    urls.append(e["url"])
+                if not urls:
                     raise RuntimeError("清单里没有 url，也没给 --source/--url-base")
-                _download(url, dst)
+                last_ex = None
+                for _u in urls:
+                    try:
+                        _download(_u, dst)
+                        last_ex = None
+                        break
+                    except Exception as _ex:
+                        last_ex = _ex
+                        try:
+                            dst.with_suffix(dst.suffix + ".part").unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                if last_ex is not None:
+                    raise last_ex
         except Exception as ex:
             print("   失败：%s" % ex)
             failed.append((e["path"], str(ex)))
