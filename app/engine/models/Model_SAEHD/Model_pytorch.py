@@ -1226,29 +1226,31 @@ class SAEHDModel(ModelBase):
         if ct_mode == 'none':
             ct_mode = None
 
-        # ---- 跳跃连接 / 细节增强（实验特性，默认关）----
-        # skip_mode: 'off' / 'color'（低频颜色场）/ 'full'（208/104/52 三级浅层特征）
-        # detail_enhance: 解码器输出后的小残差 CNN（零初始化 → 起点恒等）
-        _sm = str(self.options.get('skip_mode', 'off') or 'off').strip().lower()
-        if _sm in ('0', 'false', 'no', 'none', ''):
-            _sm = 'off'
-        if _sm not in ('off', 'color', 'full'):
-            io.log_info('[SKIP] 不认识的 skip_mode=%r，按 off 处理' % _sm)
-            _sm = 'off'
-        _de = bool(self.options.get('detail_enhance', False))
-        # 架构后缀 -c：把「skip_mode=color + detail_enhance」这一支当成独立架构分支，
-        # 例如 df-ud-c / df-udt-c（mod='c'，不是 DFLite）。不看 dat 里那两项选项，强制开启。
-        if str(archi_mod).strip().lower() == 'c':
-            _sm, _de = 'color', True
-            io.log_info('[SKIP] 架构后缀 -c：强制 skip_mode=color · detail_enhance=True')
+        # ---- 跳跃连接 / 细节增强：属于模型架构，只由 archi 后缀决定，不是可开关选项 ----
+        # 后缀 -c（df-ud-c / df-udt-c / liae-ud-c …）= C 分支：
+        #   skip_mode=color（编码器→解码器的低频颜色场跳跃连接）
+        #   + detail_enhance（解码器输出后的零初始化残差 CNN）
+        # 这两项会新增可训练权重（skip_*.pth / detail_*.pth）并改变前向图，
+        # 同一个 archi 必须对应同一种权重布局，所以不再读 options 里的 skip_mode /
+        # detail_enhance（旧 dat 里残留的这两个键会被忽略并提示）。
+        _is_c_branch = (str(archi_mod).strip().lower() == 'c')
         if archi_is_lite(archi_mod):
-            if _sm != 'off' or _de:
-                io.log_info('[SKIP] DFLite 架构暂不支持 skip / detail，已忽略')
-            _sm, _de = 'off', False
-        self.skip_mode = _sm
-        self.detail_enhance = _de
-        if _sm != 'off' or _de:
-            io.log_info('[SKIP] 已启用：skip_mode=%s · detail_enhance=%s' % (_sm, _de))
+            self.skip_mode = 'off'
+            self.detail_enhance = False
+        elif _is_c_branch:
+            self.skip_mode = 'color'
+            self.detail_enhance = True
+        else:
+            self.skip_mode = 'off'
+            self.detail_enhance = False
+        _sm, _de = self.skip_mode, self.detail_enhance
+        if _is_c_branch:
+            io.log_info('[SKIP] 架构分支 -c：skip_mode=color · detail_enhance=True')
+        else:
+            _stale = [k for k in ('skip_mode', 'detail_enhance') if k in self.options]
+            if _stale:
+                io.log_info('[SKIP] 忽略旧选项 %s：skip / detail 现在只由架构后缀 -c 决定'
+                            % ','.join(_stale))
 
         # ---- 难样本重采样（per-sample loss 高于中位数 → 后面多训练几次）----
         # hard_sample_boost: 每批最多拿多少比例的位置，重放 loss 仍偏高的样本
