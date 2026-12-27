@@ -61,7 +61,7 @@ EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 PYTHON = sys.executable
 
 # 英文译文里有意保留的中文片段：出现在译文里是对的，别当成漏译
-ALLOW = ["UI设计规范.md"]
+ALLOW = ["UI设计规范.md", "菜级玩家", "害羞7-416直播模型", "张元英", "阿証証証証-416", "|B|中文"]
 
 PROBE = '''  <script id="__probe">
   window.addEventListener("load", function () {
