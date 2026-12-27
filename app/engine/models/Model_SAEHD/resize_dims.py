@@ -425,7 +425,7 @@ def plan_dims(model_dir, model_name=None, *, e_dims=None, ae_dims=None, d_dims=N
     atype, aopts, amod = parsed
     if atype != 'df':
         raise DimsError('维度转换目前只支持 df 架构（当前 archi=' + archi + '）')
-    if amod:
+    if amod and amod != 'c':
         raise DimsError('DFLite 修饰符（' + archi + '）不支持维度转换')
     aopts = aopts or ''
     has_t = 't' in aopts
@@ -569,6 +569,39 @@ def plan_dims(model_dir, model_name=None, *, e_dims=None, ae_dims=None, d_dims=N
             names_used += [wn, bn]
         _check_used(dk, names_used, p_dec.name)
         out_files.append((p_dec, new_d, dm_))
+
+    # ---- skip fusion（-c 分支）：SkipFusion color 的 c1 输入=e1 / c2 输出=d2 空间 ----
+    #   c1#0 [16, e_dims, 1, 1]：输入吃 encoder E1（e1 空间），按 Net2Wider 输入规则
+    #         （按复制份数除以 div）映射；
+    #   c2#0 [2*d_dims, 16, 1, 1]：输出注入 decoder 阶段（d2 空间），按 g 复制输出通道。
+    # detail_*.pth 与 d_dims 无关（3→16→16→3），不动。
+    for _suf in ('_skip_src.pth', '_skip_dst.pth', '_skip_fuse.pth'):
+        p_sk = model_dir / (model_name + _suf)
+        if not p_sk.is_file():
+            continue
+        sk_w, sk_k, sk_m = _load_pth(p_sk)
+        ski = {k: i for i, k in enumerate(sk_k)}
+        if 'c1#0' not in ski or 'c2#0' not in ski:
+            raise DimsError(p_sk.name + ' 里找不到 SkipFusion color 的参数（c1/c2）—— '
+                            '只有 color 模式的 skip 支持维度转换')
+        new_sk = list(sk_w)
+        # c1: 输入通道 = e1 空间（e_dims）
+        g_e1, div_e1 = _g_in(_s('e1'), maps)
+        W1 = sk_w[ski['c1#0']]
+        if int(W1.shape[1]) != int(e_old):
+            raise DimsError(p_sk.name + ' c1 输入通道 %d != e_dims(%d)' % (W1.shape[1], e_old))
+        new_sk[ski['c1#0']] = np.ascontiguousarray(
+            (W1[:, g_e1, :, :] / div_e1[None, :, None, None]).astype(W1.dtype, copy=False))
+        new_sk[ski['c1#1']] = np.ascontiguousarray(sk_w[ski['c1#1']])
+        # c2: 输出通道 = d2 空间（2*d_dims），复制输出通道（不缩放，下游输入层已除份数）
+        g_d2 = _g_out(_s('d2'), maps)
+        W2 = sk_w[ski['c2#0']]
+        if int(W2.shape[0]) != int(d_old) * 2:
+            raise DimsError(p_sk.name + ' c2 输出通道 %d != 2*d_dims(%d)' % (W2.shape[0], d_old * 2))
+        new_sk[ski['c2#0']] = np.ascontiguousarray(W2[g_d2])
+        new_sk[ski['c2#1']] = np.ascontiguousarray(sk_w[ski['c2#1']][g_d2])
+        _check_used(sk_k, ['c1#0', 'c1#1', 'c2#0', 'c2#1'], p_sk.name)
+        out_files.append((p_sk, new_sk, sk_m))
 
     plan.files = out_files
     plan.maps = {k: {'g': np.asarray(v['g']).copy(), 'cnt': np.asarray(v['cnt']).copy()}

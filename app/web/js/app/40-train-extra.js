@@ -124,7 +124,7 @@
          要恢复：把这块加回去，同时清空 HIDDEN_ARCHI。 */
       row("分辨率", "对齐后的人脸边长，越大越吃显存",
           num("nmRes", S.recommend.resolution, S.limits.resolution[0], S.limits.resolution[1], 32)) +
-      row("编码器宽度", "ae_dims：瓶颈层宽度，决定“能装下多少长相”",
+      row("隐空间大小", "ae_dims：隐空间大小（瓶颈层），决定“能装下多少长相”",
           num("nmAe", d.ae_dims, S.limits.ae_dims[0], S.limits.ae_dims[1], 8)) +
       row("编码器维度", "e_dims：encoder 内部通道",
           num("nmE", d.e_dims, S.limits.e_dims[0], S.limits.e_dims[1], 8)) +
@@ -229,7 +229,7 @@
       ro("架构", (ap.display || m.archi) + (ap.sub ? " " + ap.sub : "") +
          (ap.lite && kernel ? " · " + kernel : "")) +
       num("分辨率", "resolution", m.resolution, "改 → 重采样 inter") +
-      num("编码器宽度", "ae_dims", m.ae_dims, "") +
+      num("隐空间大小", "ae_dims", m.ae_dims, "") +
       num("编码器维度", "e_dims", m.e_dims, "") +
       num("解码器维度", "d_dims", m.d_dims, "") +
       num("遮罩维度", "d_mask_dims", dm, "") +
@@ -393,7 +393,7 @@
       /* 后端会顺手把超范围的参数夹进合法区间（分辨率上限 640 等）。
          以前是静默的 —— 填 1024 建出来是 640，人还以为在训 1024。现在先说清楚。 */
       if (d.clamped && Object.keys(d.clamped).length) {
-        var _nm = { resolution: "分辨率", ae_dims: "编码器宽度", e_dims: "编码器维度",
+        var _nm = { resolution: "分辨率", ae_dims: "隐空间大小", e_dims: "编码器维度",
                     d_dims: "解码器维度", d_mask_dims: "遮罩维度" };
         var _txt = Object.keys(d.clamped).map(function (k) {
           var c = d.clamped[k];

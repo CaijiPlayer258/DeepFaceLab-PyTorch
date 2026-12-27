@@ -2011,6 +2011,15 @@
     "增强前": "Before",
     "增强后": "After"
   });
+  /* 难样本重采样参数 + ae_dims 改名「隐空间大小」 */
+  Object.assign(DICT, {
+    "难样本重采样": "Hard-sample resampling",
+    "0 = 关闭。每批最多用这个比例的位置重放 loss 偏高的样本（默认 0.25，上限 0.5）；loss 降回中位数附近就移出":
+      "0 = off. Up to this fraction of each batch replays high-loss samples (default 0.25, max 0.5); samples drop out once their loss falls back near the median",
+    "隐空间大小": "Latent size",
+    "ae_dims：隐空间大小（瓶颈层），决定“能装下多少长相”":
+      "ae_dims: latent (bottleneck) size — how much identity it can hold"
+  });
   window.I18N = {
     apply: apply,
     refresh: function () { apply(lang); },
