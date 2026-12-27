@@ -7102,3 +7102,168 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
 }
 
 
+/* ============================================================================
+   训练预览（44-train-preview.js）
+   5×N 网格 · 悬浮显示文件名 / loss · 右键菜单（排除/恢复/复制图像/打开文件）
+   · 左键放大查看（滚轮缩放）· 右上角复制预览大图 · 底部 toast / 窗口分辨率
+   ============================================================================ */
+#p-run .pvstage.pvx-stage{display:block;background:transparent;border:0;border-radius:0;
+  min-height:0;max-height:none;overflow:visible;text-align:left}
+#p-run .pvhd .pvx-tools{margin-left:auto;display:flex;align-items:center;gap:6px}
+.pvx-tbtn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;
+  border:1px solid var(--line-strong);border-radius:8px;background:var(--panel-2);
+  color:var(--ink);font-size:12px;cursor:pointer;
+  transition:background .12s ease,border-color .12s ease,color .22s ease}
+.pvx-tbtn:hover{background:var(--surface-hover)}
+.pvx-tbtn:disabled{cursor:default;opacity:.82}
+.pvx-tbtn:disabled:hover{background:var(--panel-2)}
+.pvx-tbtn svg{width:14px;height:14px;flex:none}
+.pvx-tbtn .ic-ok,.pvx-tbtn .ic-spin{display:none}
+.pvx-tbtn.spin svg{animation:pvx-spin .55s linear}
+@keyframes pvx-spin{to{transform:rotate(360deg)}}
+.pvx-tbtn.ok{color:var(--ok);border-color:rgba(var(--ok-rgb),.55);background:rgba(var(--ok-rgb),.12);
+  animation:pvx-btnok .5s ease-out}
+.pvx-tbtn.ok .ic-copy{display:none}
+.pvx-tbtn.ok .ic-ok{display:inline-block;animation:pvx-iconpop .32s cubic-bezier(.2,1.6,.4,1) both}
+.pvx-tbtn.busy{color:var(--ink-2);animation:pvx-btnglow 1s ease-in-out infinite}
+.pvx-tbtn.busy .ic-copy{display:none}
+.pvx-tbtn.busy .ic-spin{display:inline-block;animation:pvx-spin .7s linear infinite}
+@keyframes pvx-btnok{0%{box-shadow:0 0 0 0 rgba(var(--ok-rgb),.5)}100%{box-shadow:0 0 0 8px rgba(var(--ok-rgb),0)}}
+@keyframes pvx-iconpop{0%{transform:scale(.5);opacity:.2}60%{transform:scale(1.22);opacity:1}100%{transform:scale(1);opacity:1}}
+@keyframes pvx-btnglow{0%,100%{border-color:var(--line-strong)}50%{border-color:var(--ink-3)}}
+.pvx-tbtn.restore{animation:pvx-btnrest .32s ease-out}
+.pvx-tbtn.restore .ic-copy{display:inline-block;animation:pvx-iconrest .32s cubic-bezier(.2,1.5,.4,1) both}
+.pvx-tbtn.restore #pvCopyTx{display:inline-block;animation:pvx-txrest .3s ease both}
+@keyframes pvx-btnrest{0%{background:rgba(var(--ok-rgb),.12);border-color:rgba(var(--ok-rgb),.55)}
+  100%{background:var(--panel-2);border-color:var(--line-strong)}}
+@keyframes pvx-iconrest{0%{transform:scale(.55) rotate(-25deg);opacity:0}
+  65%{transform:scale(1.14) rotate(0);opacity:1}100%{transform:scale(1) rotate(0);opacity:1}}
+@keyframes pvx-txrest{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+
+.pvx-stage:not(.pvx-has) .pvx-wrap{display:none}
+.pvx-colhead,.pvx-grid{display:grid;gap:4px}
+.pvx-colhead{margin-bottom:4px}
+.pvx-colhead .pvx-ch{font-size:12px;color:var(--ink-2);text-align:center;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pvx-cell{position:relative;aspect-ratio:1/1;border-radius:9px;overflow:hidden;background:#0d0d10;
+  cursor:zoom-in;user-select:none;outline:none;transition:box-shadow .12s ease}
+.pvx-cell .pvx-img{position:absolute;inset:0;background-image:var(--pvx-sheet,none);
+  background-repeat:no-repeat;background-size:var(--pvx-size,500% 400%);
+  transition:filter .18s ease}
+.pvx-cell:hover .pvx-img{filter:brightness(1.03)}
+.pvx-cell:hover{box-shadow:0 0 0 2px var(--brand),0 0 0 4px rgba(var(--brand-rgb),.22)}
+.pvx-cell:focus-visible{box-shadow:0 0 0 2px var(--brand)}
+
+/* 悬浮才显示：原图列 = 文件名；pred 列 = loss（都在左下角） */
+.pvx-fname,.pvx-loss{position:absolute;z-index:2;left:6px;bottom:6px;display:inline-flex;
+  align-items:flex-start;gap:4px;max-width:calc(100% - 12px);padding:2px 6px 2px 4px;
+  border-radius:6px;background:rgba(8,8,10,.74);border:1px solid rgba(255,255,255,.09);
+  font-size:12px;line-height:1.25;color:#ececf0;pointer-events:none;
+  opacity:0;transform:translateY(2px);transition:opacity .13s ease,transform .13s ease}
+.pvx-cell:hover .pvx-fname,.pvx-cell:hover .pvx-loss,
+.pvx-cell:focus-visible .pvx-fname,.pvx-cell:focus-visible .pvx-loss{opacity:1;transform:none}
+.pvx-loss{align-items:center;font-family:var(--mono)}
+.pvx-fname .nm{font-family:var(--mono);min-width:0;flex:1;white-space:normal;
+  overflow-wrap:anywhere;word-break:break-all}
+.pvx-tag{font-family:var(--mono);font-style:normal;font-size:12px;font-weight:600;letter-spacing:.02em;
+  border-radius:3px;padding:0 3px;line-height:1.3;flex:none}
+.pvx-tag.src{color:var(--chart-src,#5563c9);background:rgba(127,140,240,.18)}
+.pvx-tag.dst{color:var(--chart-dst,#c98a1a);background:rgba(232,176,74,.18)}
+.pvx-loss .lv{font-size:12px;color:#ececf0;font-variant-numeric:tabular-nums}
+.pvx-loss .lv b{color:#fff;font-weight:600}
+
+/* 已排除态 */
+.pvx-cell.excluded .pvx-img{filter:grayscale(1) brightness(.42) contrast(.92)}
+.pvx-cell.excluded::before{content:"";position:absolute;inset:0;z-index:1;
+  background:repeating-linear-gradient(135deg,rgba(var(--bad-rgb),.10) 0 8px,transparent 8px 16px)}
+.pvx-badge{position:absolute;left:6px;top:6px;z-index:2;display:none;
+  font-size:12px;font-weight:600;color:var(--bad);
+  background:rgba(32,10,12,.82);border:1px solid rgba(var(--bad-rgb),.55);
+  border-radius:5px;padding:1px 6px;letter-spacing:.02em;pointer-events:none}
+.pvx-cell.excluded .pvx-badge{display:inline-block}
+.pvx-cell.excluded .pvx-loss{display:none}
+.pvx-cell.excluded .pvx-fname .nm{text-decoration:line-through}
+
+/* 右键菜单 */
+.pvx-menu{position:fixed;z-index:1500;min-width:236px;max-width:300px;
+  background:var(--surface-raised);border:1px solid var(--line-strong);border-radius:12px;
+  box-shadow:var(--elev-5);padding:5px;transform-origin:top left;animation:pvx-pop .12s ease both}
+.pvx-menu[hidden]{display:none}
+@keyframes pvx-pop{from{opacity:0;transform:scale(.97) translateY(-2px)}to{opacity:1;transform:none}}
+.pvx-menu-head{padding:3px}
+.pvx-menu-head[hidden],.pvx-menu-sep[hidden]{display:none}
+.pvx-menu-file{display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;
+  border-radius:7px;padding:6px 7px;cursor:pointer;text-align:left;
+  font-family:var(--mono);font-size:12px;color:var(--ink);font-weight:600;
+  transition:background .1s ease}
+.pvx-menu-file:hover{background:var(--surface-hover)}
+.pvx-menu-file .mf-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pvx-menu-file .mf-go{display:inline-flex;flex:none;color:var(--ink-3)}
+.pvx-menu-file:hover .mf-go{color:var(--ink-2)}
+.pvx-menu-file .mf-go svg{width:13px;height:13px}
+.pvx-menu-sep{height:1px;background:var(--line);margin:4px 2px}
+.pvx-mi{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;
+  border-radius:8px;padding:7px 9px;cursor:pointer;text-align:left;
+  font-size:12.5px;color:var(--ink);transition:background .1s ease}
+.pvx-mi:hover{background:var(--surface-hover)}
+.pvx-mi[hidden]{display:none}
+.pvx-mi svg{width:14px;height:14px;flex:none}
+.pvx-mi .pvx-mi-k{margin-left:auto;font-size:12px;color:var(--ink-3)}
+.pvx-mi-danger{color:var(--bad)}
+.pvx-mi-danger:hover{background:rgba(var(--bad-rgb),.13)}
+.pvx-mi-danger .pvx-mi-k{color:rgba(var(--bad-rgb),.72)}
+.pvx-mi-restore{color:var(--ok)}
+.pvx-mi-restore:hover{background:rgba(var(--ok-rgb),.12)}
+.pvx-mi-restore .pvx-mi-k{color:rgba(var(--ok-rgb),.66)}
+
+/* 大图查看器（左键点击放大；100% = 原图一格的实际像素，256 模型 = 256×256） */
+.pvx-viewer{position:fixed;inset:0;z-index:1400;background:rgba(6,6,8,.88);
+  backdrop-filter:blur(6px);opacity:0;pointer-events:none;transition:opacity .16s ease}
+.pvx-viewer[hidden]{display:none}
+.pvx-viewer.on{opacity:1;pointer-events:auto}
+.pvx-vstage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  overflow:hidden;cursor:grab}
+.pvx-vstage.drag{cursor:grabbing}
+.pvx-frame{position:relative;flex:none;border-radius:14px;overflow:hidden;background:#0d0d10;
+  box-shadow:0 18px 60px rgba(0,0,0,.65);will-change:transform;transform-origin:50% 50%}
+.pvx-vimg{position:absolute;inset:0;background-repeat:no-repeat}
+.pvx-vcap{position:absolute;left:24px;bottom:22px;z-index:2;display:inline-flex;align-items:center;
+  gap:5px;background:rgba(8,8,10,.74);border:1px solid rgba(255,255,255,.09);border-radius:7px;
+  padding:3px 9px 3px 5px;font-size:13px;color:#ececf0;font-family:var(--mono);pointer-events:none}
+.pvx-vcap .lv{color:#b9b9c4;font-size:12px}
+.pvx-vcap .lv b{color:#fff;font-weight:600}
+.pvx-vx{position:absolute;right:20px;top:18px;z-index:3;width:34px;height:34px;border-radius:50%;
+  border:1px solid var(--line-strong);background:rgba(20,20,24,.82);color:#f2f2f4;
+  font-size:15px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;
+  transition:background .12s ease}
+.pvx-vx:hover{background:rgba(46,46,56,.92)}
+.pvx-zoom{position:fixed;left:50%;bottom:34px;z-index:1460;transform:translateX(-50%) translateY(5px);
+  font-family:var(--mono);font-size:13px;font-variant-numeric:tabular-nums;
+  background:rgba(20,20,24,.9);border:1px solid var(--line-strong);border-radius:999px;
+  padding:4px 15px;color:#f2f2f4;pointer-events:none;opacity:0;
+  transition:opacity .45s ease,transform .45s ease}
+.pvx-zoom.on{opacity:1;transform:translateX(-50%);transition:opacity .07s ease,transform .07s ease}
+
+/* 窗口分辨率提示（调整窗口大小时底部正中浮现，停手后渐隐） */
+.pvx-res{position:fixed;left:50%;bottom:26px;z-index:1470;transform:translateX(-50%) translateY(8px);
+  text-align:center;background:var(--surface-raised);border:1px solid var(--line-strong);
+  border-radius:10px;padding:7px 16px 8px;box-shadow:var(--elev-3);pointer-events:none;opacity:0;
+  transition:opacity .35s ease,transform .35s ease}
+.pvx-res.on{opacity:1;transform:translateX(-50%);transition:opacity .08s ease,transform .08s ease}
+.pvx-res .pvx-res-k{font-size:12px;color:var(--ink-2);line-height:1.4}
+.pvx-res .pvx-res-v{font-family:var(--mono);font-size:15px;font-weight:600;color:var(--ink);
+  font-variant-numeric:tabular-nums;line-height:1.35;margin-top:1px}
+
+/* 底部 toast（出现 / 消失都有过渡；2.5s 自动淡出） */
+.pvx-toast{position:fixed;left:50%;bottom:26px;z-index:1480;display:flex;align-items:center;gap:12px;
+  max-width:min(560px,90vw);background:var(--surface-raised);border:1px solid var(--line-strong);
+  border-radius:10px;padding:8px 8px 8px 14px;box-shadow:var(--elev-3);
+  font-size:13px;color:var(--ink);opacity:0;transform:translateX(-50%) translateY(10px);
+  pointer-events:none;transition:opacity .22s ease,transform .22s ease}
+.pvx-toast[hidden]{display:none}
+.pvx-toast.show{opacity:1;transform:translateX(-50%) translateY(0);pointer-events:auto}
+.pvx-toast-tx{font-size:13px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pvx-toast button{height:26px;padding:0 11px;border:1px solid var(--line-strong);border-radius:7px;
+  background:var(--panel-2);color:var(--ink);font-size:12px;cursor:pointer;flex:none;
+  transition:background .12s ease}
+.pvx-toast button:hover{background:var(--surface-hover)}

@@ -771,6 +771,8 @@
     idx = Math.max(0, Math.min(3, parseInt(idx, 10) || 0));
     st.idx = idx;
     window.__pv = st;
+    /* 自定义预览网格（44-train-preview.js）：内部按 key 比较，数据没变就不碰 DOM */
+    if (window.__pvGrid && window.__pvGrid.show) window.__pvGrid.show(idx);
     var tabs = document.querySelectorAll("#pvTabs b");
     Array.prototype.forEach.call(tabs, function (b) {
       b.classList.toggle("on", Number(b.dataset.v) === idx);
@@ -811,7 +813,7 @@
 
   function pvFetch(silent) {
     var btn = document.getElementById("pvRefresh");
-    if (btn && !silent) { btn.disabled = true; btn.textContent = "等新图…"; }
+    if (btn && !silent) { btn.disabled = true; btn.classList.add("spin"); }
     /* wait=8：后端会一直等到 4.0 真的吐出一张新图（最多 8 秒）。
        不带这个参数只会立刻返回缓存 —— 点刷新像没反应，就是这个原因。
        进页面那次也给 6 秒：训练在跑的话通常一进来就有图，不用先点一下。 */
@@ -825,15 +827,16 @@
       }
       st.iter = j.iter || (window.__lastTrain || {}).iter || 0;
       st.fresh = !!j.fresh;
+      st.meta = j.labels || st.meta || null;
       pvShow(st.idx || 0);
-      if (btn && !silent) { btn.disabled = false; btn.textContent = "刷新"; }
+      if (btn && !silent) { btn.disabled = false; btn.classList.remove("spin"); }
       if (!silent) {
         if (!list.length) toast("预览还没准备好", "4.0 通常几十秒后才有第一张", "info");
         else if (!j.fresh) toast("没拿到新图", "训练那边还没出下一张，稍后再点一次", "info");
       }
       return { n: list.length, fresh: !!j.fresh };
     }).catch(function () {
-      if (btn && !silent) { btn.disabled = false; btn.textContent = "刷新"; }
+      if (btn && !silent) { btn.disabled = false; btn.classList.remove("spin"); }
       return { n: 0, fresh: false };
     });
   }
@@ -860,7 +863,7 @@
   document.addEventListener("click", function (e) {
     var t = e.target;
     if (!t) return;
-    if (t.id === "pvRefresh") { pvFetch(false); return; }
+    if (t.closest && t.closest("#pvRefresh")) { pvFetch(false); return; }
     var tab = t.closest ? t.closest("#pvTabs b") : null;
     if (tab) { pvShow(Number(tab.dataset.v)); }
   });

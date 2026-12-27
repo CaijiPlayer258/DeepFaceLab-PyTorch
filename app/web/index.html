@@ -816,12 +816,20 @@
               <b data-v="2">输入</b>
               <b data-v="3">合并</b>
             </div>
-            <span class="hint" id="prevHint">—</span>
-            <button class="mini" id="pvRefresh">刷新</button>
+            <div class="pvx-tools">
+              <button class="pvx-tbtn" id="pvCopy" type="button" title="复制当前预览大图">
+                <svg class="ic-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
+                <svg class="ic-ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                <svg class="ic-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.2-8.56"/></svg>
+                <span id="pvCopyTx">复制</span>
+              </button>
+              <button class="pvx-tbtn" id="pvRefresh" type="button" title="刷新预览">
+                <svg class="ic-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                <span>刷新</span>
+              </button>
+            </div>
           </div>
           <div class="pvstage" id="pvStage">
-            <img id="pvImg" alt="" style="display:none">
-            <div id="pvCrop" class="pvcrop" style="display:none"></div>
             <span class="pvempty" id="pvEmpty">还没有预览图 —— 训练跑起来后点「刷新」</span>
           </div>
         </div>

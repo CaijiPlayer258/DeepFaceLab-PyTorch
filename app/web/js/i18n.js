@@ -1954,6 +1954,58 @@
     [/^构建日期 (\d+) 月 (\d+) 日$/, "Build date $1/$2"],
     [/^快速导出 ·\s*(.*)$/, "Fast export · $1"]
   );
+  /* 训练预览网格（44-train-preview.js）与预览工具按钮 */
+  Object.assign(DICT, {
+    "src 原图": "src",
+    "src 重建": "src-pred",
+    "dst 原图": "dst",
+    "dst 重建": "dst-pred",
+    "换脸输出": "dst-src",
+    "偏色原图": "color cast",
+    "调色预览": "graded preview",
+    "已排除": "Excluded",
+    "打开文件夹并选中该文件": "Open folder and select the file",
+    "排除此图": "Exclude this image",
+    "从数据集中删除": "Remove from dataset",
+    "恢复此图": "Restore this image",
+    "放回数据集": "Put back in dataset",
+    "复制图像": "Copy image",
+    "复制文件名": "Copy file name",
+    "关闭 (Esc)": "Close (Esc)",
+    "窗口分辨率": "Window size",
+    "复制当前预览大图": "Copy the full preview image",
+    "刷新预览": "Refresh preview",
+    "正在合成预览大图…": "Composing preview…",
+    "已复制到剪贴板": "Copied to clipboard",
+    "图像合成失败": "Failed to compose image",
+    "预览合成失败": "Failed to compose preview",
+    "预览图加载失败": "Failed to load preview",
+    "剪贴板不可用，已下载图像": "Clipboard unavailable — image downloaded",
+    "剪贴板不可用，已下载预览大图": "Clipboard unavailable — preview downloaded",
+    "还没有预览图": "No preview yet"
+  });
+  PATTERNS.push(
+    [/^已复制预览大图 · (\d+)×(\d+)$/, "Preview copied · $1×$2"],
+    [/^已复制图像 · (\d+)×(\d+)$/, "Image copied · $1×$2"],
+    [/^已复制文件名 · (.+)$/, "File name copied · $1"],
+    [/^已排除 (src|dst) · (.+)$/, "Excluded $1 · $2"],
+    [/^已恢复 (src|dst) · (.+)$/, "Restored $1 · $2"],
+    [/^排除失败 · (.+)$/, "Exclude failed · $1"],
+    [/^恢复失败 · (.+)$/, "Restore failed · $1"],
+    [/^打开文件夹失败 · (.+)$/, "Could not open folder · $1"]
+  );
+  /* 动态标题 / 文本补译（预览页审计发现的 3 条） */
+  Object.assign(DICT, {
+    "还没有任何训练记录": "No training runs yet"
+  });
+  PATTERNS.push(
+    [/^实际使用的 ffmpeg（来源：(.+)）。想换请设环境变量 DFL_FFMPEG$/, "ffmpeg actually in use (source: $1). Set DFL_FFMPEG to change it"],
+    [/^compose_frame_gpu（torch CUDA）。seamless 也走 GPU（Poisson \/ DST）；1080p 单脸下可能比 CPU 慢，起不来会自动回退并告警$/, "compose_frame_gpu (torch CUDA). seamless also runs on GPU (Poisson / DST); for a single 1080p face it may be slower than CPU, falls back with a warning if it cannot start"]
+  );
+  Object.assign(DICT, {
+    "compose_frame_gpu（torch CUDA）。seamless 也走 GPU（Poisson / DST）；实测 1080p 单脸下 detect 会被挤、整条线可能比 CPU 慢，起不来会自动回退并告警":
+      "compose_frame_gpu (torch CUDA). seamless also runs on GPU (Poisson / DST); at 1080p single-face detect may get squeezed and the whole pipeline can be slower than CPU; falls back with a warning if it cannot start"
+  });
   window.I18N = {
     apply: apply,
     refresh: function () { apply(lang); },

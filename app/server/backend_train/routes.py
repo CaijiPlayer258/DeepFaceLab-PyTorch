@@ -612,3 +612,127 @@ def api_devices():
     return {"gpus": gpus, "cpu": cpu}
 
 
+# ============================================================
+# 训练预览右键菜单 → 数据集文件操作（打开文件夹 / 排除 / 恢复）
+# ============================================================
+def _pv_ds_dir(name, side):
+    """按模型 dat 的 options.src / options.dst 解析数据集目录。"""
+    if side not in ("src", "dst"):
+        raise HTTPException(400, "side 只能是 src / dst")
+    if not name:
+        with _train_job_lock:
+            name = str(_train_job.get("name") or "")
+    dat = _model_dat(name) if name else None
+    if dat is None:
+        raise HTTPException(404, "找不到模型 " + str(name or "?"))
+    import pickle as _pk
+    try:
+        opts = _pk.loads(dat.read_bytes()).get("options") or {}
+    except Exception:
+        opts = {}
+    raw = str(opts.get(side) or "").strip() or ("data_%s/aligned" % side)
+    p = Path(raw.replace("\\", "/"))
+    if not p.is_absolute():
+        for base in (WORKSPACE, WORKSPACE.parent):
+            cand = base / p
+            if cand.is_dir():
+                return cand
+        p = WORKSPACE / p
+    return p
+
+
+def _pv_safe_name(file):
+    """只要纯文件名（防止 ../ 穿越）。"""
+    f = str(file or "").strip()
+    if (not f or "/" in f or "\\" in f or ":" in f or f in (".", "..")
+            or "\x00" in f):
+        raise HTTPException(400, "文件名不合法")
+    return f
+
+
+@router.post("/api/train/preview/reveal")
+def preview_reveal(body: dict):
+    """右键菜单点文件名：在资源管理器里打开所在文件夹并选中该文件。"""
+    body = body or {}
+    name = str(body.get("name") or "").strip()
+    side = str(body.get("side") or "").strip()
+    file = _pv_safe_name(body.get("file"))
+    d = _pv_ds_dir(name, side)
+    cand = [d / file, d / "_excluded" / file]
+    target = next((p for p in cand if p.exists()), None)
+    if target is None:
+        raise HTTPException(404, "找不到文件：%s" % file)
+    try:
+        import sys as _sys
+        flags = getattr(_app_mod, "_NO_WINDOW", 0)
+        if _sys.platform.startswith("win"):
+            _sp.Popen(["explorer", "/select," + str(target)], creationflags=flags)
+        elif _sys.platform == "darwin":
+            _sp.Popen(["open", "-R", str(target)])
+        else:
+            _sp.Popen(["xdg-open", str(target.parent)])
+    except Exception as e:                                  # noqa: BLE001
+        raise HTTPException(500, "打不开所在目录：%s" % str(e)[:160])
+    return {"ok": True, "path": str(target)}
+
+
+@router.post("/api/train/preview/exclude")
+def preview_exclude(body: dict):
+    """把预览里的数据集图片排除：移进 <数据集>/_excluded/。
+
+    只挪文件不删除（可以「恢复此图」）。正在跑的训练不用停：
+    SampleLoaderV4 读不到文件会自动跳过（_load_one_process 返回 None → 剔除）。
+    """
+    body = body or {}
+    name = str(body.get("name") or "").strip()
+    side = str(body.get("side") or "").strip()
+    file = _pv_safe_name(body.get("file"))
+    d = _pv_ds_dir(name, side)
+    src_p = d / file
+    dst_dir = d / "_excluded"
+    dst_p = dst_dir / file
+    if not src_p.exists():
+        if dst_p.exists():
+            return {"ok": True, "file": file, "side": side, "already": True}
+        raise HTTPException(404, "找不到文件：%s" % file)
+    try:
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        if dst_p.exists():
+            dst_p = dst_dir / (Path(file).stem + "." + str(int(time.time())) + Path(file).suffix)
+        try:
+            os.replace(str(src_p), str(dst_p))
+        except OSError:
+            import shutil
+            shutil.move(str(src_p), str(dst_p))
+    except Exception as e:                                  # noqa: BLE001
+        raise HTTPException(500, "排除失败：%s" % str(e)[:160])
+    return {"ok": True, "file": file, "side": side, "moved_to": str(dst_p)}
+
+
+@router.post("/api/train/preview/restore")
+def preview_restore(body: dict):
+    """恢复被排除的图：把 _excluded/ 里的文件挪回数据集目录。"""
+    body = body or {}
+    name = str(body.get("name") or "").strip()
+    side = str(body.get("side") or "").strip()
+    file = _pv_safe_name(body.get("file"))
+    d = _pv_ds_dir(name, side)
+    src_p = d / "_excluded" / file
+    dst_p = d / file
+    if not src_p.exists():
+        if dst_p.exists():
+            return {"ok": True, "file": file, "side": side, "already": True}
+        raise HTTPException(404, "找不到被排除的文件：%s" % file)
+    try:
+        if dst_p.exists():
+            raise HTTPException(409, "数据集里已经有同名文件：%s" % file)
+        try:
+            os.replace(str(src_p), str(dst_p))
+        except OSError:
+            import shutil
+            shutil.move(str(src_p), str(dst_p))
+    except HTTPException:
+        raise
+    except Exception as e:                                  # noqa: BLE001
+        raise HTTPException(500, "恢复失败：%s" % str(e)[:160])
+    return {"ok": True, "file": file, "side": side}
