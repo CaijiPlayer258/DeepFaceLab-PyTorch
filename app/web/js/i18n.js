@@ -2025,6 +2025,9 @@
     [/^差异 ×(\d+)$/, "Diff ×$1"],
     [/^Δ均值 R(\S+) G(\S+) B(\S+)$/, "mean Δ R$1 G$2 B$3"]
   );
+  Object.assign(DICT, {
+    "差异层": "Diff layer"
+  });
   window.I18N = {
     apply: apply,
     refresh: function () { apply(lang); },

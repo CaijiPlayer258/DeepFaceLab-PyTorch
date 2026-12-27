@@ -7284,3 +7284,9 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
 .pvx-cmpimg.loading{background:repeating-linear-gradient(45deg,#17171c 0 6px,#1e1e24 6px 12px)}
 .pvx-vcap-d{margin-left:8px;padding-left:8px;border-left:1px solid rgba(255,255,255,.18);
   color:#b9b9c4;font-size:12px;font-variant-numeric:tabular-nums}
+
+/* 差异层（RGBA 透明叠图）：透明区域显示棋盘格 */
+#pvxCmpC{background-color:#26262c;
+  background-image:linear-gradient(45deg,#3a3a44 25%,transparent 25%,transparent 75%,#3a3a44 75%),
+                   linear-gradient(45deg,#3a3a44 25%,transparent 25%,transparent 75%,#3a3a44 75%);
+  background-size:16px 16px;background-position:0 0,8px 8px}

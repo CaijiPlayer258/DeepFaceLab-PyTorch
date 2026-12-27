@@ -125,7 +125,7 @@
     '      <div class="pvx-cmp" id="pvxCmp" hidden>',
     '        <div class="pvx-cmpp" id="pvxCmpA"><span class="pvx-cmptag">增强前</span><div class="pvx-cmpimg" id="pvxCmpImgA"></div></div>',
     '        <div class="pvx-cmpp" id="pvxCmpB"><span class="pvx-cmptag">增强后</span><div class="pvx-cmpimg" id="pvxCmpImgB"></div></div>',
-    '        <div class="pvx-cmpp" id="pvxCmpC"><span class="pvx-cmptag">差异 ×8</span><div class="pvx-cmpimg loading" id="pvxCmpImgC"></div></div>',
+    '        <div class="pvx-cmpp pvx-diffpane" id="pvxCmpC"><span class="pvx-cmptag">差异层</span><div class="pvx-cmpimg loading" id="pvxCmpImgC"></div></div>',
     '      </div>',
     '    </div>',
     '  </div>',
@@ -589,15 +589,17 @@
     elx.style.backgroundPosition = (nc > 1 ? (c * 100 / (nc - 1)) : 0) + "% " +
                                    (nr > 1 ? (r * 100 / (nr - 1)) : 0) + "%";
   }
-  /* 增强前后像素差（RGB 逐通道 增强后-增强前，0.5 灰 = 没变，亮 = 加，暗 = 减） */
-  var PVX_DIFF_GAIN = 8;
+  /* 差异层：由「增强前 A」+「增强后 B」求一张 RGBA 透明图 F/α，
+     满足 A*(1-α) + F*α = B —— 把它叠在 A 上就得到 B（差值 Matte 分解）。
+     每像素取满足 F∈[0,1] 所需的最小 α，再统一按全图最大 α 归一化到 1，
+     F = A + (B-A)/α；没变化的像素 α=0（透明）。 */
   function pvxFmtDelta(v) {
     var a = Math.abs(v);
     var s = (a < 0.05) ? "0.0" : a.toFixed(1);
     return (v > 0.05 ? "+" : (v < -0.05 ? "-" : "")) + s;
   }
-  function pvxBuildDiff(preUrl, postUrl, nc, nr, c, r, gain, cb) {
-    var key = [preUrl.length, preUrl.slice(-32), postUrl.slice(-32), nc, nr, c, r, gain].join("|");
+  function pvxBuildDiff(preUrl, postUrl, nc, nr, c, r, cb) {
+    var key = [preUrl.length, preUrl.slice(-32), postUrl.slice(-32), nc, nr, c, r, "matte"].join("|");
     var cache = S.view.diffCache || (S.view.diffCache = {});
     if (cache[key]) { cb(null, cache[key]); return; }
     var ip = new Image(), iq = new Image();
@@ -620,22 +622,49 @@
           return cx.getImageData(0, 0, w, h);
         };
         var A = crop(ip).data, B = crop(iq).data;
+        var n = w * h;
+        var req = new Float32Array(n);          /* 每像素满足 F∈[0,1] 所需的最小 alpha */
+        var sum = [0, 0, 0];
+        var maxReq = 0;
+        for (var p = 0; p < n; p++) {
+          var i = p * 4;
+          var mx = 0, rq = 0;
+          for (var ch = 0; ch < 3; ch++) {
+            var a = A[i + ch] / 255, b = B[i + ch] / 255;
+            var d = b - a;
+            sum[ch] += d * 255;
+            if (Math.abs(d) > mx) mx = Math.abs(d);
+            if (d > 0) {
+              if (a < 1) rq = Math.max(rq, d / (1 - a));
+            } else if (d < 0) {
+              if (a > 0) rq = Math.max(rq, (-d) / a);
+            }
+          }
+          if (mx * 255 < 1.5) { req[p] = 0; continue; }   /* ±1.5 死区压 JPEG 噪声 */
+          rq = Math.min(1, rq);
+          req[p] = rq;
+          if (rq > maxReq) maxReq = rq;
+        }
         var out = doc.createElement("canvas");
         out.width = w; out.height = h;
         var octx = out.getContext("2d");
         var od = octx.createImageData(w, h);
         var O = od.data;
-        var sum = [0, 0, 0], n = w * h;
-        for (var i = 0; i < A.length; i += 4) {
-          for (var ch = 0; ch < 3; ch++) {
-            var d = B[i + ch] - A[i + ch];          /* 0..255 单位 */
-            sum[ch] += d;
-            /* 死区 ±1.5：压掉两张 JPEG 的压缩噪声，只留真实差异 */
-            var dd = d > 1.5 ? d - 1.5 : (d < -1.5 ? d + 1.5 : 0);
-            var v = 128 + dd * gain;
-            O[i + ch] = v < 0 ? 0 : (v > 255 ? 255 : v);
+        var invMax = maxReq > 0 ? (1 / maxReq) : 0;
+        for (var p2 = 0; p2 < n; p2++) {
+          var i2 = p2 * 4;
+          var rq2 = req[p2];
+          if (rq2 <= 0) { O[i2] = O[i2 + 1] = O[i2 + 2] = O[i2 + 3] = 0; continue; }
+          var al = rq2 * invMax;                 /* >= 所需最小 alpha，且全图最大为 1 */
+          if (al > 1) al = 1;
+          for (var c2 = 0; c2 < 3; c2++) {
+            var av = A[i2 + c2] / 255;
+            var dv = (B[i2 + c2] - A[i2 + c2]) / 255;
+            var fv = av + dv / al;
+            if (fv < 0) fv = 0; else if (fv > 1) fv = 1;
+            O[i2 + c2] = Math.round(fv * 255);
           }
-          O[i + 3] = 255;
+          O[i2 + 3] = Math.round(al * 255);
         }
         octx.putImageData(od, 0, 0);
         var info = { url: out.toDataURL("image/png"),
@@ -704,7 +733,7 @@
     pvxViewApply();
     requestAnimationFrame(function () { viewer.classList.add("on"); });
     if (cmp) {
-      pvxBuildDiff(S.preSheet, src, nc, nr, c, r, PVX_DIFF_GAIN, function (err, info) {
+      pvxBuildDiff(S.preSheet, src, nc, nr, c, r, function (err, info) {
         if (err || !S.view.open || seq !== S.view.seq) return;
         cmpImgC.classList.remove("loading");
         cmpImgC.style.backgroundImage = 'url("' + info.url + '")';
