@@ -556,9 +556,13 @@
     } catch (e) { /* 权重检查失败不能挡住参数页 */ }
 
     try {
-      if (typeof nmReadonlyPanel === "function") {
-        nmReadonlyPanel(m || window.__cfgModel || (window.MODELS || [])[0] || null);
-      }
+      /* ★ nmReadonlyPanel 定义在 40-train-extra 的 IIFE 里（本来就取不到，typeof 恒为
+         "undefined"）—— 于是「模型结构」卡只有走 40-train-extra 包装过的
+         window.openCfg 时才会出现；模型卡片「参数」按钮调的是裸 openCfg，
+         从那条路进来就看不到模型的名字/架构/分辨率/维度/已训练。
+         现在 40-train-extra 把它挂到 window 上，这里直接拿。 */
+      var _nmFn = window.nmReadonlyPanel || (typeof nmReadonlyPanel === "function" ? nmReadonlyPanel : null);
+      if (_nmFn) _nmFn(m || window.__cfgModel || (window.MODELS || [])[0] || null);
     } catch (e) { /* 结构卡失败不影响参数页 */ }
 
     var sub = $("cfgSub");

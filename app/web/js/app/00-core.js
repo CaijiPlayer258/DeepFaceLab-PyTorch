@@ -585,8 +585,35 @@
            模型的参数。现在：空 / 渲染的是另一个模型 → 重开一次。
            openCfg 自己写 data-model，所以不会递归。 */
         var _shown = cb.getAttribute("data-model") || "";
-        if (cm && (!cb.children.length || _shown !== (cm.name || ""))) {
-          if (window.openCfg) window.openCfg(cm);
+        if (cm) {
+          if (!cb.children.length || _shown !== (cm.name || "")) {
+            if (window.openCfg) window.openCfg(cm);
+          }
+        } else if (!window.__cfgWaitTimer) {
+          /* ★ 刷新 / 重启后直接落在 #train-cfg：启动时这一句 go() 是脚本同步跑完的，
+             /api/models 还没回来 → __cfgModel / window.MODELS 都是空 → 以前这里直接放弃，
+             参数页从此一直空白（就是「参数设置界面没有模型的参数」）。等列表到货再开。 */
+          var _cfgWaited = 0;
+          window.__cfgWaitTimer = setInterval(function () {
+            var _cfgBox = document.getElementById("cfgBox");
+            var _onPage = document.querySelector(".page.on");
+            if (!_cfgBox || !_onPage || _onPage.id !== "p-train-cfg") {
+              clearInterval(window.__cfgWaitTimer); window.__cfgWaitTimer = null; return;
+            }
+            var _cfgList = (window.MODELS && window.MODELS.length) ? window.MODELS
+                         : (typeof MODELS !== "undefined" && MODELS ? MODELS : []);
+            var _cfgM = window.__cfgModel || window.__runModel || _cfgList[0] || null;
+            if (_cfgM) {
+              clearInterval(window.__cfgWaitTimer); window.__cfgWaitTimer = null;
+              var _cfgShown = _cfgBox.getAttribute("data-model") || "";
+              if (!_cfgBox.children.length || _cfgShown !== (_cfgM.name || "")) {
+                if (window.openCfg) window.openCfg(_cfgM);
+              }
+              return;
+            }
+            _cfgWaited += 200;
+            if (_cfgWaited >= 10000) { clearInterval(window.__cfgWaitTimer); window.__cfgWaitTimer = null; }
+          }, 200);
         }
       }
     }

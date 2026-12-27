@@ -241,6 +241,9 @@
     });
     i18nRefresh();
   }
+  /* 给 25-train-cfg 的 openCfg 用：它所在的 IIFE 看不到这个函数（以前 typeof 恒为
+     "undefined"，结构卡只在 40-train-extra 包装过的 window.openCfg 路径才出现）。 */
+  window.nmReadonlyPanel = nmReadonlyPanel;
 
   function nmEnter(on) {
     NEW.on = !!on;
@@ -453,7 +456,12 @@
     window.openCfg = function (m) {
       var r = _openCfg.apply(this, arguments);
       var mm = m || window.__cfgModel || (window.MODELS || [])[0] || null;
-      setTimeout(function () { nmReadonlyPanel(mm); }, 60);
+      /* openCfg 现在自己就会画结构卡（window.nmReadonlyPanel）。这里只兜底：
+         卡不在才补一次 —— 否则 60ms 后按列表里的 m 重画会把 /config 回填好的
+         新值（和用户改过的值）盖回旧值。 */
+      setTimeout(function () {
+        if (!document.getElementById("nmInfo")) nmReadonlyPanel(mm);
+      }, 60);
       return r;
     };
   }
