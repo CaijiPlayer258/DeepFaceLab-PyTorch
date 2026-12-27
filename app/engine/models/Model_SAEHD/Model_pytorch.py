@@ -1851,6 +1851,7 @@ class SAEHDModel(ModelBase):
                 'ct_mode': ct_mode,
                 'face_type': self.face_type,
                 'random_color_cast': random_color_power,
+                'random_hsv_shift_amount': random_hsv_power,
                 'data_format': nn.data_format,
                 'resolution': resolution,
             }] if _cast_pv_on else [])
@@ -1862,6 +1863,7 @@ class SAEHDModel(ModelBase):
                 'channel_type': SampleProcessor.ChannelType.BGR,
                 'face_type': self.face_type,
                 'random_color_cast': random_color_power,
+                'random_hsv_shift_amount': random_hsv_power_dst,
                 'data_format': nn.data_format,
                 'resolution': resolution,
             }] if (_cast_pv_on and not _freeze_dst_branch) else [])
@@ -1906,6 +1908,9 @@ class SAEHDModel(ModelBase):
                         'ct_mode': ct_mode,
                         'face_type': self.face_type,
                         'random_color_cast': random_color_cast_target,
+                        # HSV 随机色调同时作用于输入与重建目标（同一 seed → 同一个色调），
+                        # 这样目标 = 「变色后的原图」，AE 才会学到丰富色彩（热更新同样两项一起改）
+                        'random_hsv_shift_amount': random_hsv_power,
                         'data_format': nn.data_format,
                         'resolution': resolution,
                     },
@@ -1952,6 +1957,7 @@ class SAEHDModel(ModelBase):
                         'channel_type': SampleProcessor.ChannelType.BGR,
                         'face_type': self.face_type,
                         'random_color_cast': random_color_cast_target_dst,
+                        'random_hsv_shift_amount': random_hsv_power_dst,
                         'data_format': nn.data_format,
                         'resolution': resolution,
                     },
@@ -2036,6 +2042,7 @@ class SAEHDModel(ModelBase):
                                     'channel_type': SampleProcessor.ChannelType.BGR,
                                     'ct_mode': ct_mode,
                                     'random_color_cast': random_color_cast_target,
+                                    'random_hsv_shift_amount': random_hsv_power,
                                     'face_type': self.face_type,
                                     'data_format': nn.data_format,
                                     'resolution': resolution,
@@ -2090,6 +2097,7 @@ class SAEHDModel(ModelBase):
                                     'channel_type': SampleProcessor.ChannelType.BGR,
                                     'face_type': self.face_type,
                                     'random_color_cast': random_color_cast_target_dst,
+                                    'random_hsv_shift_amount': random_hsv_power_dst,
                                     'data_format': nn.data_format,
                                     'resolution': resolution,
                                 },

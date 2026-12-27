@@ -696,9 +696,10 @@ def trainerThread (s2c, c2s, e,
                         elif k == 'max_backups':
                             model.max_backups = int(v)
                         # 数据增强 / 颜色迁移：直接改生成器里每个样本项的配置。
-                        # 只改 output_sample_types[0]（每路生成器的第一项就是「喂进网络的输入图」），
+                        # 默认只改 output_sample_types[0]（每路生成器的第一项就是「喂进网络的输入图」），
                         # 目标项该不该一起改由模型自己决定，我们不动它 ——
-                        # 唯一例外是 ct_mode：输入项和目标项要保持一致。
+                        # 例外：ct_mode（输入/目标要一致）、random_hsv_power（HSV 色调
+                        # 同时作用于输入+重建目标，重建目标 = 变色后的原图）。
                         elif k in ('random_warp', 'random_occlusion', 'random_noise',
                                    'random_color_power', 'random_hsv_power', 'ct_mode'):
                             _FIELD = {
@@ -722,10 +723,25 @@ def trainerThread (s2c, c2s, e,
                                     _val = None if str(v) in ('', 'none', 'None') else str(v)
 
                                 _n = 0
+                                # SampleProcessor.SampleType.FACE_IMAGE（Trainer 不 import samplelib，
+                                # 这里直接用数值：输入项 / 目标项 / 偏色原图项都是它，遮罩项=3）
+                                _SPST_FACE_IMAGE = 2
                                 for _gen in model.get_training_data_generators():
                                     _ots = getattr(_gen, 'output_sample_types', None) or []
                                     for _i, _item in enumerate(_ots):
-                                        if not isinstance(_item, dict) or _FIELD not in _item:
+                                        if not isinstance(_item, dict):
+                                            continue
+                                        if k == 'random_hsv_power':
+                                            # 随机 HSV 是「整张样本」的色调扰动：输入项 + 重建目标项
+                                            # （+ 偏色原图项）都要用同一幅度（同 seed → 同一色调）。
+                                            # 以前这里只改 _i == 0（输入项）→ 热调后输入变色、
+                                            # 目标还是旧值(0)，pred 不变色；现在 FACE_IMAGE 项全改。
+                                            if _item.get('sample_type') != _SPST_FACE_IMAGE:
+                                                continue
+                                            _item[_FIELD] = _val
+                                            _n += 1
+                                            continue
+                                        if _FIELD not in _item:
                                             continue
                                         if k != 'ct_mode' and _i != 0:
                                             continue
