@@ -738,6 +738,8 @@ def trainerThread (s2c, c2s, e,
                                             # 目标还是旧值(0)，pred 不变色；现在 FACE_IMAGE 项全改。
                                             if _item.get('sample_type') != _SPST_FACE_IMAGE:
                                                 continue
+                                            if _item.get('preview_only'):
+                                                continue      # 预览用干净原图：永远不带 HSV
                                             _item[_FIELD] = _val
                                             _n += 1
                                             continue

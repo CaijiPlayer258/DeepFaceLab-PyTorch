@@ -1868,6 +1868,38 @@ class SAEHDModel(ModelBase):
                 'resolution': resolution,
             }] if (_cast_pv_on and not _freeze_dst_branch) else [])
 
+            # ---- 预览用「干净原图」项（不带 HSV）----
+            # HSV 随机色调同时作用在输入项 & 重建目标项（重建目标 = 变色后的原图），
+            # 但预览里的「原图」列仍要显示没变色的原图 → 额外抽一路不带 HSV 的干净原图，
+            # 只给 onGetPreview 的 S/D 列显示用；训练只读 samples[0..3]，多余项不进 loss。
+            # 无条件带上（hsv 关时它和目标一模一样）→ 训练中途热开 HSV 也有干净原图列可看。
+            # preview_only 标记：Trainer 热更新 random_hsv_power 时跳过它（不能被染色）。
+            _clean_entry_src = [{
+                'sample_type': SampleProcessor.SampleType.FACE_IMAGE,
+                'warp': False,
+                'transform': True,
+                'channel_type': SampleProcessor.ChannelType.BGR,
+                'ct_mode': ct_mode,
+                'face_type': self.face_type,
+                'data_format': nn.data_format,
+                'resolution': resolution,
+                'preview_only': True,
+            }]
+            _clean_entry_dst = [{
+                'sample_type': SampleProcessor.SampleType.FACE_IMAGE,
+                'warp': False,
+                'transform': True,
+                'channel_type': SampleProcessor.ChannelType.BGR,
+                'face_type': self.face_type,
+                'data_format': nn.data_format,
+                'resolution': resolution,
+                'preview_only': True,
+            }]
+            self._src_cast_idx = 4 if _cast_pv_on else None
+            self._dst_cast_idx = 4 if (_cast_pv_on and not _freeze_dst_branch) else None
+            self._src_clean_idx = 4 + (1 if self._src_cast_idx is not None else 0)
+            self._dst_clean_idx = 4 + (1 if self._dst_cast_idx is not None else 0)
+
             if use_fast:
                 # === 快速生成器路径（V4 loader + V2 generator）===
                 src_loader = SampleLoaderV4(
@@ -1934,7 +1966,7 @@ class SAEHDModel(ModelBase):
                         'data_format': nn.data_format,
                         'resolution': resolution,
                     },
-                ] + _cast_entry_src
+                ] + _cast_entry_src + _clean_entry_src
 
                 gen_dst_outputs = [
                     {
@@ -1981,7 +2013,7 @@ class SAEHDModel(ModelBase):
                         'data_format': nn.data_format,
                         'resolution': resolution,
                     },
-                ] + _cast_entry_dst
+                ] + _cast_entry_dst + _clean_entry_dst
 
                 self.set_training_data_generators(
                     [
@@ -2067,7 +2099,7 @@ class SAEHDModel(ModelBase):
                                     'data_format': nn.data_format,
                                     'resolution': resolution,
                                 },
-                            ] + _cast_entry_src,
+                            ] + _cast_entry_src + _clean_entry_src,
                             uniform_yaw_distribution=bool(self.options['uniform_yaw']) or self.pretrain,
                             generators_count=src_generators_count,
                         ),
@@ -2121,7 +2153,7 @@ class SAEHDModel(ModelBase):
                                     'data_format': nn.data_format,
                                     'resolution': resolution,
                                 },
-                            ] + _cast_entry_dst,
+                            ] + _cast_entry_dst + _clean_entry_dst,
                             uniform_yaw_distribution=bool(self.options['uniform_yaw']) or self.pretrain,
                             generators_count=dst_generators_count,
                         ),
@@ -4172,13 +4204,22 @@ class SAEHDModel(ModelBase):
         _db = samples[1] if len(samples) > 1 else _sb
         warped_src, target_src, target_srcm, target_srcm_em = _sb[:4]
         warped_dst, target_dst, target_dstm, target_dstm_em = _db[:4]
-        # 第 5 个输出（可选）= 偏色但无其它增强的原图 C
-        cast_src = _sb[4] if len(_sb) > 4 else None
-        cast_dst = _db[4] if len(_db) > 4 else None
+        # 可选输出项按 init 时记录的索引取：
+        #   cast  = 偏色但无其它增强的原图 C（随机偏色开启时才有）
+        #   clean = 不带 HSV 的干净原图（HSV 开启时才有）→ 预览 S/D 列要显示原图原色，
+        #           而训练目标（target_src/target_dst）本身是「变色后的原图」。
+        _cast_i = getattr(self, '_src_cast_idx', None)
+        cast_src = _sb[_cast_i] if (_cast_i is not None and len(_sb) > _cast_i) else None
+        _cast_i = getattr(self, '_dst_cast_idx', None)
+        cast_dst = _db[_cast_i] if (_cast_i is not None and len(_db) > _cast_i) else None
+        _clean_i = getattr(self, '_src_clean_idx', None)
+        disp_src = _sb[_clean_i] if (_clean_i is not None and len(_sb) > _clean_i) else target_src
+        _clean_i = getattr(self, '_dst_clean_idx', None)
+        disp_dst = _db[_clean_i] if (_clean_i is not None and len(_db) > _clean_i) else target_dst
 
         # 预测输入改用「训练输入」(warped：已含随机扭曲/遮挡/噪点)，对齐原版 DFL；预览会差一点但更真实。S/D 参照仍取干净目标图。
         _ae_out = list(self.AE_view(warped_src, warped_dst))
-        S, D = [np.clip(nn.to_data_format(x, 'NHWC', self.model_data_format), 0.0, 1.0) for x in (target_src, target_dst)]
+        S, D = [np.clip(nn.to_data_format(x, 'NHWC', self.model_data_format), 0.0, 1.0) for x in (disp_src, disp_dst)]
         SS, SSM, DD, DDM, SD, SDM = [np.clip(nn.to_data_format(x, 'NHWC', self.model_data_format), 0.0, 1.0) for x in _ae_out]
 
         # Convert target masks to NHWC (1-channel masks)
