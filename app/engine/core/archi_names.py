@@ -26,6 +26,7 @@
     'df-udt-lx'    -> ('df',   'udt', 'lx')     DFLite，dw5 + 瓶颈 stride 投影
     'df-udt-l5x'   -> ('df',   'udt', 'l5x')    DFLite，repdw5 + stride
     'df-udt-l3x'   -> ('df',   'udt', 'l3x')    DFLite，3x3 + stride
+    'df-ud-c'      -> ('df',   'ud',  'c')      C 分支：skip_mode=color + detail_enhance
 
 第三段是可选后缀，**不放进 opts** —— 否则 lite 里的 `t` 会被当成「编码器多下一次采样」，
 `l` 也不是合法单字符选项。这样旧模型文件（两段式）与旧 CLI 输入完全不受影响。
@@ -33,7 +34,7 @@
 
 ARCHI_BASE_TYPES = ('df', 'liae')
 ARCHI_OPTS_CHARS = ('u', 'd', 't', 'c')
-ARCHI_MODS = ('', 'l', 'l3', 'l5', 'lm', 'lx', 'l3x', 'l5x', 'lmx', 'l35', 'l35x')
+ARCHI_MODS = ('', 'c', 'l', 'l3', 'l5', 'lm', 'lx', 'l3x', 'l5x', 'lmx', 'l35', 'l35x')
 
 
 def parse_archi_string(archi):

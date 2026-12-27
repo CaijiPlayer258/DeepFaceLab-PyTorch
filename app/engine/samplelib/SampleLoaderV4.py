@@ -548,6 +548,22 @@ class SampleLoaderV4:
         self.buffer = collections.deque(maxlen=batch_size * 16)
         self.buffer_lock = threading.Lock()
 
+        # ---- 难样本重采样（loss 反馈驱动）----
+        # 训练侧每步把 per-sample loss 回传（feedback_losses）：
+        #   高于近期中位数 × _hard_enter → 进热名单
+        #   降回中位数附近（≤ 中位数 × _hard_exit）→ 移出热名单
+        # get_batch 每批最多拿 boost 比例的位置重放热名单里的样本（用重新加载过的
+        # item dict，生成器每次都会重新做随机增强，所以不是同一张死图重复）。
+        # 默认关闭（boost=0），由模型初始化时按选项 configure_hard_sampling 打开。
+        self._hard_boost = 0.0
+        self._hard_enter = 1.15
+        self._hard_exit = 1.05
+        self._recent_losses = collections.deque(maxlen=256)
+        self._last_loss = {}
+        self._hot = {}
+        self._seen_items = collections.OrderedDict()
+        self._hard_stats = {'replays': 0, 'hot': 0}
+
         print(f"[SampleLoaderV4] 正在初始化 {self.aligned_path.name} ...")
 
         # 1) 立即扫描文件（普通文件 或 PAK）
@@ -816,6 +832,113 @@ class SampleLoaderV4:
     # 公开接口
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # 难样本重采样（loss 反馈）
+    # ------------------------------------------------------------------
+    def configure_hard_sampling(self, boost=0.0, enter=1.15, exit_=1.05):
+        """开启 / 关闭难样本重采样。
+
+        boost: 每批最多用多少比例的位置重放高 loss 样本（0 = 关闭，上限 0.5）。
+        enter: 高于近期中位数多少倍算「高 loss」（默认 1.15）。
+        exit_: 降回中位数多少倍以内算「学会了」（默认 1.05）。
+        """
+        try:
+            self._hard_boost = max(0.0, min(0.5, float(boost or 0.0)))
+            self._hard_enter = max(1.01, float(enter or 1.15))
+            self._hard_exit = min(self._hard_enter, max(1.0, float(exit_ or 1.05)))
+        except Exception:
+            self._hard_boost = 0.0
+        return self._hard_boost
+
+    def feedback_losses(self, filenames, losses):
+        """训练侧每步回传 per-sample loss，维护热名单（高 loss → 多采几次）。"""
+        if self._hard_boost <= 0.0:
+            return
+        vals = []
+        n = min(len(filenames), len(losses))
+        for i in range(n):
+            fn = str(filenames[i] or "").strip()
+            if not fn:
+                continue
+            try:
+                v = float(losses[i])
+            except Exception:
+                continue
+            if v != v or v in (float("inf"), float("-inf")):
+                continue
+            vals.append((fn, v))
+        if not vals:
+            return
+        for _, v in vals:
+            self._recent_losses.append(v)
+        if len(self._recent_losses) < 8:
+            return
+        med = sorted(self._recent_losses)[len(self._recent_losses) // 2]
+        enter = med * self._hard_enter
+        exit_th = med * self._hard_exit
+        for fn, v in vals:
+            self._last_loss[fn] = v
+            if v > enter:
+                self._hot[fn] = v
+            elif fn in self._hot and v <= exit_th:
+                self._hot.pop(fn, None)
+        if len(self._hot) > 512:
+            keep = sorted(self._hot.items(), key=lambda kv: kv[1], reverse=True)[:512]
+            self._hot = dict(keep)
+        self._hard_stats["hot"] = len(self._hot)
+
+    def _remember_items(self, batch):
+        """记住最近发出去的 item（按文件名 LRU），重放时直接复用（生成器会重新增强）。"""
+        try:
+            for it in batch:
+                if isinstance(it, dict):
+                    fn = it.get("filename")
+                    if fn:
+                        self._seen_items[fn] = it
+                        self._seen_items.move_to_end(fn)
+            while len(self._seen_items) > 64:
+                self._seen_items.popitem(last=False)
+        except Exception:
+            pass
+
+    def _pick_replay(self):
+        """从热名单里挑本批要重复训练的样本（最多 boost 比例，留至少 1 个新样本位置）。"""
+        if self._hard_boost <= 0.0 or not self._hot:
+            return []
+        cand = [(fn, v) for fn, v in self._hot.items() if fn in self._seen_items]
+        if not cand:
+            return []
+        k = int(round(self.batch_size * self._hard_boost))
+        if k < 1:
+            k = 1
+        k = min(k, len(cand), max(0, self.batch_size - 1))
+        if k <= 0:
+            return []
+        fn_list = [fn for fn, _ in cand]
+        # 越难（loss 越高）越容易被抽到
+        w = [max(1e-6, float(v)) for _, v in cand]
+        picked = []
+        try:
+            chosen = set()
+            for _ in range(k * 4):
+                if len(picked) >= k or len(chosen) >= len(fn_list):
+                    break
+                f = random.choices(fn_list, weights=w, k=1)[0]
+                if f in chosen:
+                    continue
+                chosen.add(f)
+                picked.append(f)
+        except Exception:
+            picked = fn_list[:k]
+        out = []
+        for f in picked:
+            it = self._seen_items.get(f)
+            if it is not None:
+                out.append(it)
+        if out:
+            self._hard_stats["replays"] = self._hard_stats.get("replays", 0) + len(out)
+        return out
+
     def get_batch(self):
         """获取一个批次（从缓冲中随机采样，返回随机组成的批次）。"""
         if not self.file_paths:
@@ -823,13 +946,19 @@ class SampleLoaderV4:
 
         batch = []
 
+        # 0) 难样本重采样：先把热名单里的高 loss 样本放进这一批（最多 boost 比例）
+        _rep = self._pick_replay()
+        if _rep:
+            batch.extend(_rep)
+
         # 1) 从缓冲里顺序取（popleft，O(1)）
         #    以前是 random.sample(range(buf_len), bs) + list(buffer) + 重建 deque：
         #    每步要把 512 项的 buffer 整个浅拷贝一遍、再筛 480 项 append 回去。
         #    而随机的目的（打散样本）在 _scan_files 里 shuffle 一次就够了。
         with self.buffer_lock:
-            if len(self.buffer) >= self.batch_size:
-                batch = [self.buffer.popleft() for _ in range(self.batch_size)]
+            need = self.batch_size - len(batch)
+            if need > 0 and len(self.buffer) >= need:
+                batch.extend([self.buffer.popleft() for _ in range(need)])
 
         # 2) 缓冲不足时等待 consumer 线程填充
         while len(batch) < self.batch_size:
@@ -876,6 +1005,7 @@ class SampleLoaderV4:
                               % (_short, self.batch_size, _pad), flush=True)
                     except Exception:                      # noqa: BLE001
                         pass
+            self._remember_items(batch)
             self.total_batches_produced += 1
             return batch
         return None

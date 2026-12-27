@@ -1236,6 +1236,11 @@ class SAEHDModel(ModelBase):
             io.log_info('[SKIP] 不认识的 skip_mode=%r，按 off 处理' % _sm)
             _sm = 'off'
         _de = bool(self.options.get('detail_enhance', False))
+        # 架构后缀 -c：把「skip_mode=color + detail_enhance」这一支当成独立架构分支，
+        # 例如 df-ud-c / df-udt-c（mod='c'，不是 DFLite）。不看 dat 里那两项选项，强制开启。
+        if str(archi_mod).strip().lower() == 'c':
+            _sm, _de = 'color', True
+            io.log_info('[SKIP] 架构后缀 -c：强制 skip_mode=color · detail_enhance=True')
         if archi_is_lite(archi_mod):
             if _sm != 'off' or _de:
                 io.log_info('[SKIP] DFLite 架构暂不支持 skip / detail，已忽略')
@@ -1244,6 +1249,30 @@ class SAEHDModel(ModelBase):
         self.detail_enhance = _de
         if _sm != 'off' or _de:
             io.log_info('[SKIP] 已启用：skip_mode=%s · detail_enhance=%s' % (_sm, _de))
+
+        # ---- 难样本重采样（per-sample loss 高于中位数 → 后面多训练几次）----
+        # hard_sample_boost: 每批最多拿多少比例的位置，重放 loss 仍偏高的样本
+        #   （0 = 关闭；默认 0.25 → bs8 时最多 2 个位置）。
+        # hard_sample_enter / exit: 高于近期中位数 ×enter 进热名单；
+        #   降回中位数附近（≤ ×exit）移出热名单。详见 SampleLoaderV4.feedback_losses。
+        try:
+            self.hard_sample_boost = max(0.0, min(0.5, float(self.options.get('hard_sample_boost', 0.25))))
+        except Exception:
+            self.hard_sample_boost = 0.25
+        try:
+            self.hard_sample_enter = max(1.01, float(self.options.get('hard_sample_enter', 1.15)))
+        except Exception:
+            self.hard_sample_enter = 1.15
+        try:
+            self.hard_sample_exit = min(self.hard_sample_enter,
+                                        max(1.0, float(self.options.get('hard_sample_exit', 1.05))))
+        except Exception:
+            self.hard_sample_exit = 1.05
+        if self.hard_sample_boost > 0.0:
+            io.log_info('[HARD] 难样本重采样：每批最多 %.0f%% 位置重放高 loss 样本'
+                        '（>中位数×%.2f 进 / ≤×%.2f 出）'
+                        % (self.hard_sample_boost * 100.0, self.hard_sample_enter,
+                           self.hard_sample_exit))
 
         # build model
         input_ch = 3
@@ -1914,6 +1943,18 @@ class SAEHDModel(ModelBase):
                     resolution=resolution,
                     use_yaw_sampling=bool(self.options['uniform_yaw']) or self.pretrain,
                 )
+                # 难样本重采样：把每批最多 boost 比例的位置留给 loss 偏高的样本
+                try:
+                    src_loader.configure_hard_sampling(
+                        getattr(self, 'hard_sample_boost', 0.0),
+                        getattr(self, 'hard_sample_enter', 1.15),
+                        getattr(self, 'hard_sample_exit', 1.05))
+                    dst_loader.configure_hard_sampling(
+                        getattr(self, 'hard_sample_boost', 0.0),
+                        getattr(self, 'hard_sample_enter', 1.15),
+                        getattr(self, 'hard_sample_exit', 1.05))
+                except Exception:
+                    pass
 
                 src_ct_loader = dst_loader  # always create CT loader for runtime ct_mode switching
 
@@ -3878,27 +3919,16 @@ class SAEHDModel(ModelBase):
         # 窗口计数：step 之后归零，否则继续累
         self._accum_i = 0 if _do_step else (_ai + 1)
 
-        # per-sample 向量是给 WebUI 预览的。每步都 .cpu() 会强制一次 GPU→CPU
-        # 同步（.cpu() 要等所有 pending kernel 跑完），把流水线打断。
-        # 预览最多每 10 步更新一次，所以这里降到同样的节奏。
-        # 416 实测：这一步的 4 次 .cpu() + 2 次 float() 合计约 50 ms/步的开销里
-        # 有一部分就来自这里。
-        self._psv_tick = (getattr(self, '_psv_tick', 0) + 1) % 10
-        if self._psv_tick == 0:
-            self._last_src_loss_per_sample = src_loss_vec.detach().cpu()
-            self._last_dst_loss_per_sample = dst_loss_vec.detach().cpu()
-        # 平均 loss 必须每步拿（Trainer 要打日志），这是一次不可避免的同步。
-        # 用一次 stack 把两个平均值一起取回，省掉第二次 .cpu()。
-        # loss 数值必须同步取回（Trainer 每步要打日志）。
-        #
-        # 试过「延后一步 + pinned 非阻塞拷贝」，实测无效：_tp2 之后没有
-        # cuda.synchronize()，.cpu() 那 38 ms 就是在等 GPU 算完最后一段；
-        # 把它挪到下一步之后，下一步第一件事是 _np_to_torch 的 H2D 拷贝，
-        # 同样要等 GPU 空闲 —— **单 stream 下同步躲不掉，只会换位置发生**。
-        # 实测：train_one_step 内部 279→250 ms，但 Trainer 侧 293→290 ms。
-        # 唯一真办法是多 stream 或整条流水线异步，收益不抵复杂度。
+        # per-sample 向量每步都要（难样本重采样要用它区分哪些图片 loss 高），
+        # 和均值合并成同一次 GPU→CPU 同步：把两条 per-sample 向量 stack 后
+        # 拷回 CPU，再在 CPU 上算均值 —— 同步次数和以前取均值一样（1 次）。
+        # 预览用的 _last_* 也順带每步更新。
         _t_sync0 = time.perf_counter() if _PROF_ON else 0.0
-        _means = torch.stack([src_loss_vec.mean(), dst_loss_vec.mean()]).detach().cpu()
+        _ps_cpu = torch.stack([src_loss_vec.detach().float(),
+                               dst_loss_vec.detach().float()]).cpu()
+        self._last_src_loss_per_sample = _ps_cpu[0]
+        self._last_dst_loss_per_sample = _ps_cpu[1]
+        _means = _ps_cpu.mean(dim=1)
         if _PROF_ON:
             _sync_ms = (time.perf_counter() - _t_sync0) * 1000.0
             self._sync_n = getattr(self, '_sync_n', 0) + 1
@@ -4157,7 +4187,36 @@ class SAEHDModel(ModelBase):
                 pass
         for _k in _KEYS:
             _out.append((_k, _scal.get(_k, 0.0)))
+        # 把这一步的 per-sample loss 回传给数据加载器（难样本重采样）
+        try:
+            self._hard_feedback(src_only=_src_only_now)
+        except Exception:
+            pass
         return tuple(_out)
+
+    def _hard_feedback(self, src_only=False):
+        """把这一步每个样本的 loss 回传给对应 loader（高 loss → 后续多采几次）。"""
+        if float(getattr(self, 'hard_sample_boost', 0.0) or 0.0) <= 0.0:
+            return
+        gens = getattr(self, 'generator_list', None) or []
+        fns_all = getattr(self, 'last_filenames', None) or []
+        for i, gen in enumerate(gens):
+            if src_only and i > 0:
+                break
+            loader = getattr(gen, 'loader', None)
+            if loader is None or not hasattr(loader, 'feedback_losses'):
+                continue
+            vec = self._last_src_loss_per_sample if i == 0 else self._last_dst_loss_per_sample
+            names = fns_all[i] if i < len(fns_all) else None
+            if vec is None or not names:
+                continue
+            try:
+                vals = vec.detach().cpu().tolist() if hasattr(vec, 'detach') else list(vec)
+            except Exception:
+                continue
+            n = min(len(names), len(vals))
+            if n > 0:
+                loader.feedback_losses(names[:n], vals[:n])
 
     # --- preview / merge ---
     def AE_view(self, in_src, in_dst):

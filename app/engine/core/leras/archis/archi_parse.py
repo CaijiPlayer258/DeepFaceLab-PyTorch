@@ -24,6 +24,7 @@ def build_archi_classes(mod, mod_kwargs=None):
     """按修饰符返回 (ArchiClass, 额外 kwargs)。
 
     mod 为空 ->原版 DeepFakeArchi（行为与改动前完全一致）。
+    mod == 'c' -> DeepFakeArchi 的 C 分支（skip_mode=color + detail_enhance）。
     mod 含 'l' -> DFLiteArchi，后缀字母的含义：
         '3' -> kernel='3x3'    稠密 3x3 + RepBlock（可折，感受野 3x3）
         '5' -> kernel='repdw5' DW5x5+identity 可折叠加块（可折，感受野 5x5）
@@ -37,7 +38,10 @@ def build_archi_classes(mod, mod_kwargs=None):
     # import archi_parse 也能用（CLI 侧就是这种情况）。
     import core.leras.layers  # noqa: F401
     import core.leras.models.ModelBase  # noqa: F401
-    if not mod:
+    if not mod or str(mod).strip().lower() == 'c':
+        # 空 mod = 原版 DeepFakeArchi；mod='c' = C 分支（skip_mode=color +
+        # detail_enhance，由 Model_SAEHD 按 archi_mod == 'c' 强制打开），
+        # 两者都用 DeepFakeArchi 类，只是开关不同。
         if not hasattr(_nn, 'DeepFakeArchi'):
             import core.leras.archis.DeepFakeArchi  # noqa: F401
         return _nn.DeepFakeArchi, {}

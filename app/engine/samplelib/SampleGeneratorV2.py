@@ -139,10 +139,15 @@ class SampleGeneratorV2(SampleGeneratorBase):
 
         # 1) 取上一批**已经算好**的增强结果（GPU 算上一步时后台线程就做完了）
         prev = None
+        prev_fnames = []
         if self._aug_fut is not None:
             _t0 = time.perf_counter()
             try:
-                prev = self._aug_fut.result()
+                _res = self._aug_fut.result()
+                if isinstance(_res, tuple) and len(_res) == 2:
+                    prev, prev_fnames = _res
+                else:
+                    prev = _res
             except Exception as _e:
                 # 以前这里静默吞掉 → prev=None → 上层报「生成器返回空数据」，
                 # 真正炸在哪一步（哪张样本）完全看不到。现在打日志。
@@ -162,6 +167,8 @@ class SampleGeneratorV2(SampleGeneratorBase):
             time.sleep(0.05)
             batch = self.loader.get_batch()
         if not batch or len(batch) == 0:
+            if prev is not None:
+                self._last_filenames = prev_fnames
             return prev
 
         ct_batch = paired_batch
@@ -175,7 +182,7 @@ class SampleGeneratorV2(SampleGeneratorBase):
             # 会返回 None 让上层报「生成器返回空数据」。
             self._primed = True
             _t0 = time.perf_counter()
-            out = self._process_batch(batch, paired_batch=ct_batch)
+            out, out_fnames = self._process_batch_ex(batch, paired_batch=ct_batch)
             self._aug_ms.append((time.perf_counter() - _t0) * 1000.0)
             if len(self._aug_ms) > 64:
                 del self._aug_ms[:32]
@@ -183,15 +190,28 @@ class SampleGeneratorV2(SampleGeneratorBase):
                 nxt = self.loader.get_batch()
                 if nxt:
                     nct = self.ct_loader.get_batch() if self.ct_loader is not None else None
-                    self._aug_fut = ex.submit(self._process_batch, nxt, nct)
+                    self._aug_fut = ex.submit(self._process_batch_ex, nxt, nct)
+            self._last_filenames = out_fnames
             return out
 
-        self._aug_fut = ex.submit(self._process_batch, batch, ct_batch)
+        self._aug_fut = ex.submit(self._process_batch_ex, batch, ct_batch)
+        self._last_filenames = prev_fnames
         return prev
 
     # ------------------------------------------------------------------
     # 批处理核心
     # ------------------------------------------------------------------
+
+    def _process_batch_ex(self, batch, paired_batch=None):
+        """同 _process_batch，但同时返回这批样本的文件名。
+
+        文件名由**主线程**在拿到这一批结果时写进 _last_filenames —— 以前是在后台
+        增强线程里写，返回上一批的同时下一批正在后台跑，会互相覆盖导致
+        「loss 向量 ↔ 文件名」错位。
+        """
+        fnames = [item.get('filename', '') for item in batch]
+        out = self._process_batch(batch, paired_batch=paired_batch)
+        return out, fnames
 
     def _process_batch(self, batch, paired_batch=None):
         """处理整个批次，返回每输出类型堆叠后的数组列表。
@@ -200,8 +220,6 @@ class SampleGeneratorV2(SampleGeneratorBase):
             paired_batch: list[dict] | None，配对批次的原始数据。
                           用于色彩迁移参考。
         """
-        self._last_filenames = [item.get('filename', '') for item in batch]
-
         SPST = SampleProcessor.SampleType
         SPFMT = SampleProcessor.FaceMaskType
 
