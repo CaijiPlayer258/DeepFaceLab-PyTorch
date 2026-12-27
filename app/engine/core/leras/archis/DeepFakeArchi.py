@@ -739,6 +739,10 @@ class DeepFakeArchi(ArchiBase):
                     x = self.c2(x)
                     x = act(x, 0.1)
                     d = self.c3(x)
+                    # 高频残差：减去 7×7 局部均值 → 不能整体改颜色/亮度，只能修边缘与纹理。
+                    # （不加这步时 d 会被 MSE/DSSIM 训练成近似全局调色：平移色偏降 loss 最快。）
+                    d = d - F.avg_pool2d(F.pad(d, (3, 3, 3, 3), mode='reflect'),
+                                         kernel_size=7, stride=1)
                     return torch.clamp(img + d, 0.0, 1.0)
 
         self.Encoder = Encoder
