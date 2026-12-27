@@ -842,6 +842,34 @@ class SAEHDModel(ModelBase):
                 return self.encoder(x)
         return self.encoder(x)
 
+    def _encode_with_skips(self, x):
+        """编码器前向，skip_mode 开时顺带拿回浅层特征。
+
+        返回 (enc_feature, skips)；skips=None（关）或 {'1':208级,'2':104级,'3':52级}。
+        冻结编码器时和 _enc 一样走 no_grad。
+        """
+        if getattr(self, 'skip_mode', 'off') == 'off':
+            return self._enc(x), None
+        if getattr(self, '_enc_frozen', False):
+            with torch.no_grad():
+                out, sk = self.encoder(x, return_skips=True)
+        else:
+            out, sk = self.encoder(x, return_skips=True)
+        return out, sk
+
+    def _skip_delta(self, fuser, skips, detach=False):
+        """SkipFusion 前向：没有模块 / 没 skips 时返回 None。"""
+        if fuser is None or skips is None:
+            return None
+        if detach:
+            return fuser({k: v.detach() for k, v in skips.items()})
+        return fuser(skips)
+
+    def _detail(self, head, img):
+        if head is None:
+            return img
+        return head(img)
+
     def _move_leras_model_to_device(self, model):
         # leras ModelBase不是torch.nn.Module，但内部LayerBase是；逐层to即可
         try:
@@ -1198,6 +1226,25 @@ class SAEHDModel(ModelBase):
         if ct_mode == 'none':
             ct_mode = None
 
+        # ---- 跳跃连接 / 细节增强（实验特性，默认关）----
+        # skip_mode: 'off' / 'color'（低频颜色场）/ 'full'（208/104/52 三级浅层特征）
+        # detail_enhance: 解码器输出后的小残差 CNN（零初始化 → 起点恒等）
+        _sm = str(self.options.get('skip_mode', 'off') or 'off').strip().lower()
+        if _sm in ('0', 'false', 'no', 'none', ''):
+            _sm = 'off'
+        if _sm not in ('off', 'color', 'full'):
+            io.log_info('[SKIP] 不认识的 skip_mode=%r，按 off 处理' % _sm)
+            _sm = 'off'
+        _de = bool(self.options.get('detail_enhance', False))
+        if archi_is_lite(archi_mod):
+            if _sm != 'off' or _de:
+                io.log_info('[SKIP] DFLite 架构暂不支持 skip / detail，已忽略')
+            _sm, _de = 'off', False
+        self.skip_mode = _sm
+        self.detail_enhance = _de
+        if _sm != 'off' or _de:
+            io.log_info('[SKIP] 已启用：skip_mode=%s · detail_enhance=%s' % (_sm, _de))
+
         # build model
         input_ch = 3
         self.model_filename_list = []
@@ -1207,8 +1254,9 @@ class SAEHDModel(ModelBase):
         # ae_out_ch 一致，所以显式传进去。
         _ArchiClass, _archi_kwargs = build_archi_classes(
             archi_mod, {'ae_dims': ae_dims} if archi_is_lite(archi_mod) else None)
+        _archi_extra = {} if archi_is_lite(archi_mod) else {'skip_mode': self.skip_mode}
         model_archi = _ArchiClass(resolution, use_fp16=use_fp16, use_bf16=use_bf16,
-                                  opts=archi_opts, **_archi_kwargs)
+                                  opts=archi_opts, **_archi_kwargs, **_archi_extra)
         self.archi_class_name = _ArchiClass.__name__
 
         if 'df' in archi_type:
@@ -1227,6 +1275,17 @@ class SAEHDModel(ModelBase):
                 [self.decoder_src, 'decoder_src.pth'],
                 [self.decoder_dst, 'decoder_dst.pth'],
             ]
+            # 实验模块：单独存 pth（不动 encoder/inter/decoder 的权重布局 → 旧 pth 可直接加载）
+            if self.skip_mode != 'off':
+                self.skip_src = model_archi.SkipFusion(self.skip_mode, e_dims, d_dims, name='skip_src')
+                self.skip_dst = model_archi.SkipFusion(self.skip_mode, e_dims, d_dims, name='skip_dst')
+                self.model_filename_list += [[self.skip_src, 'skip_src.pth'],
+                                             [self.skip_dst, 'skip_dst.pth']]
+            if self.detail_enhance:
+                self.detail_src = model_archi.DetailHead(name='detail_src')
+                self.detail_dst = model_archi.DetailHead(name='detail_dst')
+                self.model_filename_list += [[self.detail_src, 'detail_src.pth'],
+                                             [self.detail_dst, 'detail_dst.pth']]
 
             if self.is_training and float(self.options['true_face_power']) != 0.0:
                 self.code_discriminator = nn.CodeDiscriminator(ae_dims, code_res=self.inter.get_out_res(), name='dis')
@@ -1250,6 +1309,13 @@ class SAEHDModel(ModelBase):
                 [self.inter_B, 'inter_B.pth'],
                 [self.decoder, 'decoder.pth'],
             ]
+            # 实验模块：单独存 pth（不动 encoder/inter/decoder 的权重布局）
+            if self.skip_mode != 'off':
+                self.skip_fuse = model_archi.SkipFusion(self.skip_mode, e_dims, d_dims, name='skip_fuse')
+                self.model_filename_list += [[self.skip_fuse, 'skip_fuse.pth']]
+            if self.detail_enhance:
+                self.detail_head = model_archi.DetailHead(name='detail_head')
+                self.model_filename_list += [[self.detail_head, 'detail_head.pth']]
 
         else:
             raise ValueError(f'Unsupported architecture type: {archi_type}')
@@ -1298,6 +1364,12 @@ class SAEHDModel(ModelBase):
             getattr(self, 'inter_AB', None),
             getattr(self, 'inter_B', None),
             getattr(self, 'decoder', None),
+            getattr(self, 'skip_src', None),
+            getattr(self, 'skip_dst', None),
+            getattr(self, 'skip_fuse', None),
+            getattr(self, 'detail_src', None),
+            getattr(self, 'detail_dst', None),
+            getattr(self, 'detail_head', None),
             getattr(self, 'code_discriminator', None),
             getattr(self, 'D_src', None),
         ]:
@@ -1410,11 +1482,19 @@ class SAEHDModel(ModelBase):
                             % (lr_warmup_steps, lr_warmup_steps))
 
             if 'df' in archi_type:
+                _aux_src_w, _aux_dst_w = [], []
+                if self.skip_mode != 'off':
+                    _aux_src_w += list(self.skip_src.get_weights())
+                    _aux_dst_w += list(self.skip_dst.get_weights())
+                if self.detail_enhance:
+                    _aux_src_w += list(self.detail_src.get_weights())
+                    _aux_dst_w += list(self.detail_dst.get_weights())
                 self.src_dst_saveable_weights = (
                     list(self.encoder.get_weights())
                     + list(self.inter.get_weights())
                     + list(self.decoder_src.get_weights())
                     + list(self.decoder_dst.get_weights())
+                    + _aux_src_w + _aux_dst_w
                 )
                 if self.pretrain_single_decoder:
                     # decoder_dst 不参与前向/反向，从优化器参数表摘除，
@@ -1424,15 +1504,22 @@ class SAEHDModel(ModelBase):
                         list(self.encoder.get_weights())
                         + list(self.inter.get_weights())
                         + list(self.decoder_src.get_weights())
+                        + _aux_src_w
                     )
                 else:
                     self.src_dst_trainable_weights = self.src_dst_saveable_weights
             else:
+                _aux_w = []
+                if self.skip_mode != 'off':
+                    _aux_w += list(self.skip_fuse.get_weights())
+                if self.detail_enhance:
+                    _aux_w += list(self.detail_head.get_weights())
                 self.src_dst_saveable_weights = (
                     list(self.encoder.get_weights())
                     + list(self.inter_AB.get_weights())
                     + list(self.inter_B.get_weights())
                     + list(self.decoder.get_weights())
+                    + _aux_w
                 )
                 # ★ 以前 random_warp=False 时优化器参数表会**少掉 inter_AB**：
                 #   warp 一开一关，src_dst_opt.pth 里的位置整体错一格，而 inter_AB 和
@@ -2144,12 +2231,19 @@ class SAEHDModel(ModelBase):
                     self.decoder_src = parent.decoder_src
                     self.decoder_dst = parent.decoder_dst
                     self.is_df = True
+                    self.skip_mode = getattr(parent, 'skip_mode', 'off')
+                    self.skip_src = getattr(parent, 'skip_src', None)
+                    self.skip_dst = getattr(parent, 'skip_dst', None)
+                    self.detail_src = getattr(parent, 'detail_src', None)
                 else:
                     self.encoder = parent.encoder
                     self.inter_AB = parent.inter_AB
                     self.inter_B = parent.inter_B
                     self.decoder = parent.decoder
                     self.is_df = False
+                    self.skip_mode = getattr(parent, 'skip_mode', 'off')
+                    self.skip_fuse = getattr(parent, 'skip_fuse', None)
+                    self.detail_head = getattr(parent, 'detail_head', None)
 
             def forward(self, in_face):
                 # in_face: NHWC float32 [0..1]
@@ -2157,17 +2251,38 @@ class SAEHDModel(ModelBase):
                 if hasattr(self, 'model_dtype') and x.dtype != self.model_dtype:
                     x = x.to(self.model_dtype)
                 if self.is_df:
-                    code = self.inter(self.encoder(x))
-                    out_celeb_face, out_celeb_face_mask = self.decoder_src(code)
-                    _, out_face_mask = self.decoder_dst(code)
+                    if self.skip_mode != 'off':
+                        _e, _sk = self.encoder(x, return_skips=True)
+                        code = self.inter(_e)
+                        out_celeb_face, out_celeb_face_mask = self.decoder_src(
+                            code, self.skip_src(_sk))
+                        _, out_face_mask = self.decoder_dst(code, self.skip_dst(_sk))
+                        if self.detail_src is not None:
+                            out_celeb_face = self.detail_src(out_celeb_face)
+                    else:
+                        code = self.inter(self.encoder(x))
+                        out_celeb_face, out_celeb_face_mask = self.decoder_src(code)
+                        _, out_face_mask = self.decoder_dst(code)
                 else:
-                    code = self.encoder(x)
-                    inter_b = self.inter_B(code)
-                    inter_ab = self.inter_AB(code)
-                    code_dst = torch.cat([inter_b, inter_ab], dim=1)
-                    code_src_dst = torch.cat([inter_ab, inter_ab], dim=1)
-                    out_celeb_face, out_celeb_face_mask = self.decoder(code_src_dst)
-                    _, out_face_mask = self.decoder(code_dst)
+                    if self.skip_mode != 'off':
+                        _e, _sk = self.encoder(x, return_skips=True)
+                        inter_b = self.inter_B(_e)
+                        inter_ab = self.inter_AB(_e)
+                        code_dst = torch.cat([inter_b, inter_ab], dim=1)
+                        code_src_dst = torch.cat([inter_ab, inter_ab], dim=1)
+                        _sf = self.skip_fuse(_sk)
+                        out_celeb_face, out_celeb_face_mask = self.decoder(code_src_dst, _sf)
+                        _, out_face_mask = self.decoder(code_dst, _sf)
+                        if self.detail_head is not None:
+                            out_celeb_face = self.detail_head(out_celeb_face)
+                    else:
+                        code = self.encoder(x)
+                        inter_b = self.inter_B(code)
+                        inter_ab = self.inter_AB(code)
+                        code_dst = torch.cat([inter_b, inter_ab], dim=1)
+                        code_src_dst = torch.cat([inter_ab, inter_ab], dim=1)
+                        out_celeb_face, out_celeb_face_mask = self.decoder(code_src_dst)
+                        _, out_face_mask = self.decoder(code_dst)
 
                 # Cast outputs to FP32 for ONNX Runtime compatibility
                 out_celeb_face = out_celeb_face.to(torch.float32)
@@ -2289,28 +2404,42 @@ class SAEHDModel(ModelBase):
                 _nm = getattr(_lay, "name", type(_lay).__name__)
                 for _sub in _lay.modules():
                     _hs.append(_sub.register_forward_hook(_mkh(_nm)))
-            _e = self._enc(warped_src)
+            _e, _sk_src = self._encode_with_skips(warped_src)
             for _h in _hs:
                 _h.remove()
             _e = _chk("encoder(src)", _e)
         else:
-            _e = _chk("encoder(src)", self._enc(warped_src))
+            _e, _sk_src = self._encode_with_skips(warped_src)
+            _e = _chk("encoder(src)", _e)
         src_code = _chk("inter(enc)", self.inter(_e))
         _chk("warped_dst", warped_dst)
-        _e2 = _chk("encoder(dst)", self._enc(warped_dst))
+        _e2, _sk_dst = self._encode_with_skips(warped_dst)
+        _e2 = _chk("encoder(dst)", _e2)
         dst_code = _chk("inter(enc2)", self.inter(_e2))
 
-        pred_src_src, pred_src_srcm = self.decoder_src(src_code)
-        pred_dst_dst, pred_dst_dstm = self.decoder_dst(dst_code)
+        # skip 注入：decoder_src 用在 src 重建（src 浅层）& 换脸（dst 浅层＝目标图颜色）；
+        # decoder_dst 用 dst 浅层。detail 头接在各自 decoder 的输出之后。
+        _fs_s = self._skip_delta(getattr(self, 'skip_src', None), _sk_src)
+        _fs_d = self._skip_delta(getattr(self, 'skip_src', None), _sk_dst)
+        _fd_d = self._skip_delta(getattr(self, 'skip_dst', None), _sk_dst)
+        _ds = getattr(self, 'detail_src', None)
+        _dd = getattr(self, 'detail_dst', None)
+        pred_src_src, pred_src_srcm = self.decoder_src(src_code, _fs_s)
+        pred_src_src = self._detail(_ds, pred_src_src)
+        pred_dst_dst, pred_dst_dstm = self.decoder_dst(dst_code, _fd_d)
+        pred_dst_dst = self._detail(_dd, pred_dst_dst)
         # 换脸输出（pred_src_dst / _no_code_grad）只被 face_style / bg_style 使用。
         # 两个 style 都为 0 时（默认配置）任何 loss 都不会读它们 —— 属于纯死算，
         # 每步白跑两次 decoder 前向。按需计算可省掉约一半解码器前向。
         if need_swap:
-            pred_src_dst, pred_src_dstm = self.decoder_src(dst_code)
+            pred_src_dst, pred_src_dstm = self.decoder_src(dst_code, _fs_d)
+            pred_src_dst = self._detail(_ds, pred_src_dst)
         else:
             pred_src_dst, pred_src_dstm = None, None
         if need_swap_ng:
-            pred_src_dst_no_code_grad, _ = self.decoder_src(dst_code.detach())
+            _fs_det = self._skip_delta(getattr(self, 'skip_src', None), _sk_dst, detach=True)
+            pred_src_dst_no_code_grad, _ = self.decoder_src(dst_code.detach(), _fs_det)
+            pred_src_dst_no_code_grad = self._detail(_ds, pred_src_dst_no_code_grad)
         else:
             pred_src_dst_no_code_grad = None
 
@@ -2329,8 +2458,11 @@ class SAEHDModel(ModelBase):
     def _forward_df_src_only(self, warped_src):
         """冻结 decoder_dst 时的训练前向：只跑 src 分支（encoder+inter+decoder_src），
         完全跳过 dst 前向，反向也只经过 src 分支（真正提速）。预览走 AE_view 不受影响。"""
-        src_code = self.inter(self.encoder(warped_src))
-        pred_src_src, pred_src_srcm = self.decoder_src(src_code)
+        _e, _sk = self._encode_with_skips(warped_src)
+        src_code = self.inter(_e)
+        _sa = self._skip_delta(getattr(self, 'skip_src', None), _sk)
+        pred_src_src, pred_src_srcm = self.decoder_src(src_code, _sa)
+        pred_src_src = self._detail(getattr(self, 'detail_src', None), pred_src_src)
         return {
             'src_code': src_code,
             'pred_src_src': pred_src_src,
@@ -2347,15 +2479,21 @@ class SAEHDModel(ModelBase):
         DF 架构里 decoder_src / decoder_dst 是两组权重，所以这里用 decoder_dst；
         LIAE 里两个分支共用一个 decoder，见下面分支。
         """
-        dst_code = self.inter(self.encoder(warped_dst))
+        _e, _sk = self._encode_with_skips(warped_dst)
         if 'df' in self.archi_type:
-            pred_dst_dst, pred_dst_dstm = self.decoder_dst(dst_code)
+            dst_code = self.inter(_e)
+            _sd = self._skip_delta(getattr(self, 'skip_dst', None), _sk)
+            pred_dst_dst, pred_dst_dstm = self.decoder_dst(dst_code, _sd)
+            pred_dst_dst = self._detail(getattr(self, 'detail_dst', None), pred_dst_dst)
         else:
             # LIAE：decoder 输入是 [inter_B(code), inter_AB(code)] 拼起来，
             # 但单独跑 dst 时我们只需要 dst→dst 那一路，用 inter_AB 的输出拼自己。
+            dst_code = _e
             _ab = self.inter_AB(dst_code)
             _b = self.inter_B(dst_code)
-            pred_dst_dst, pred_dst_dstm = self.decoder(torch.cat([_b, _ab], 1))
+            _sf = self._skip_delta(getattr(self, 'skip_fuse', None), _sk)
+            pred_dst_dst, pred_dst_dstm = self.decoder(torch.cat([_b, _ab], 1), _sf)
+            pred_dst_dst = self._detail(getattr(self, 'detail_head', None), pred_dst_dst)
         return {
             'dst_code': dst_code,
             'pred_dst_dst': pred_dst_dst,
@@ -2369,7 +2507,7 @@ class SAEHDModel(ModelBase):
                 if torch.is_tensor(_t) and _t.is_floating_point() and not torch.isfinite(_t).all():
                     io.log_info("[NAN] 输入 %s 就含非有限值 (max=%.3g)" % (_n, float(_t[torch.isfinite(_t)].abs().max()) if torch.isfinite(_t).any() else float("inf")))
 
-        src_code = self.encoder(warped_src)
+        src_code, _sk_src = self._encode_with_skips(warped_src)
         if _dbg:
             _f = torch.isfinite(src_code)
             io.log_info("[NAN] encoder 输出: dtype=%s finite=%s max=%.4g"
@@ -2383,22 +2521,30 @@ class SAEHDModel(ModelBase):
                            float(src_inter_ab[_f].abs().max()) if _f.any() else float("inf")))
         src_code_cat = torch.cat([src_inter_ab, src_inter_ab], dim=1)
 
-        dst_code = self.encoder(warped_dst)
+        dst_code, _sk_dst = self._encode_with_skips(warped_dst)
         dst_inter_b = self.inter_B(dst_code)
         dst_inter_ab = self.inter_AB(dst_code)
         dst_code_cat = torch.cat([dst_inter_b, dst_inter_ab], dim=1)
 
         src_dst_code_cat = torch.cat([dst_inter_ab, dst_inter_ab], dim=1)
 
-        pred_src_src, pred_src_srcm = self.decoder(src_code_cat)
-        pred_dst_dst, pred_dst_dstm = self.decoder(dst_code_cat)
+        _fh = getattr(self, 'detail_head', None)
+        _fs_s = self._skip_delta(getattr(self, 'skip_fuse', None), _sk_src)
+        _fs_d = self._skip_delta(getattr(self, 'skip_fuse', None), _sk_dst)
+        pred_src_src, pred_src_srcm = self.decoder(src_code_cat, _fs_s)
+        pred_src_src = self._detail(_fh, pred_src_src)
+        pred_dst_dst, pred_dst_dstm = self.decoder(dst_code_cat, _fs_d)
+        pred_dst_dst = self._detail(_fh, pred_dst_dst)
         # 同 _forward_df：只在 face_style / bg_style 需要时才计算换脸输出
         if need_swap:
-            pred_src_dst, pred_src_dstm = self.decoder(src_dst_code_cat)
+            pred_src_dst, pred_src_dstm = self.decoder(src_dst_code_cat, _fs_d)
+            pred_src_dst = self._detail(_fh, pred_src_dst)
         else:
             pred_src_dst, pred_src_dstm = None, None
         if need_swap_ng:
-            pred_src_dst_no_code_grad, _ = self.decoder(src_dst_code_cat.detach())
+            _fs_det = self._skip_delta(getattr(self, 'skip_fuse', None), _sk_dst, detach=True)
+            pred_src_dst_no_code_grad, _ = self.decoder(src_dst_code_cat.detach(), _fs_det)
+            pred_src_dst_no_code_grad = self._detail(_fh, pred_src_dst_no_code_grad)
         else:
             pred_src_dst_no_code_grad = None
 
@@ -4309,19 +4455,24 @@ class SAEHDModel(ModelBase):
     def AE_merge(self, warped_dst):
         warped_dst = self._np_to_torch(warped_dst)
         with torch.no_grad():
+            _e, _sk = self._encode_with_skips(warped_dst)
             if 'df' in self.archi_type:
-                dst_code = self.inter(self.encoder(warped_dst))
-                pred_src_dst, pred_src_dstm = self.decoder_src(dst_code)
-                _, pred_dst_dstm = self.decoder_dst(dst_code)
+                dst_code = self.inter(_e)
+                _fs = self._skip_delta(getattr(self, 'skip_src', None), _sk)
+                _fd = self._skip_delta(getattr(self, 'skip_dst', None), _sk)
+                pred_src_dst, pred_src_dstm = self.decoder_src(dst_code, _fs)
+                _, pred_dst_dstm = self.decoder_dst(dst_code, _fd)
+                pred_src_dst = self._detail(getattr(self, 'detail_src', None), pred_src_dst)
             else:
-                dst_code = self.encoder(warped_dst)
+                dst_code = _e
                 dst_inter_b = self.inter_B(dst_code)
                 dst_inter_ab = self.inter_AB(dst_code)
                 dst_code_cat = torch.cat([dst_inter_b, dst_inter_ab], dim=1)
                 src_dst_code_cat = torch.cat([dst_inter_ab, dst_inter_ab], dim=1)
-
-                pred_src_dst, pred_src_dstm = self.decoder(src_dst_code_cat)
-                _, pred_dst_dstm = self.decoder(dst_code_cat)
+                _sf = self._skip_delta(getattr(self, 'skip_fuse', None), _sk)
+                pred_src_dst, pred_src_dstm = self.decoder(src_dst_code_cat, _sf)
+                _, pred_dst_dstm = self.decoder(dst_code_cat, _sf)
+                pred_src_dst = self._detail(getattr(self, 'detail_head', None), pred_src_dst)
 
         return (
             pred_src_dst.detach().cpu().numpy(),

@@ -263,11 +263,27 @@ class DeepFakeArchi(ArchiBase):
             ''
             't'
     """
-    def __init__(self, resolution, use_fp16=False, use_bf16=False, mod=None, opts=None):
+    def __init__(self, resolution, use_fp16=False, use_bf16=False, mod=None, opts=None,
+                 skip_mode=None, detail_enhance=False):
         super().__init__()
 
         if opts is None:
             opts = ''
+
+        # ---- 跳跃连接（skip） / 细节增强（detail）：实验特性，默认关 ----
+        # skip_mode: '' / 'off' = 关；'color' = 浅层低频颜色场；'full' = 208/104/52 三级浅层特征
+        # detail_enhance: 解码器输出（0~1）之后的小型残差 CNN，零初始化 → 起点恒等
+        skip_mode = str(skip_mode or '').strip().lower()
+        if skip_mode not in ('color', 'full'):
+            skip_mode = ''
+        detail_enhance = bool(detail_enhance)
+        # 各级 skip 接到 Decoder 的哪个 res 阶段之后（按空间分辨率对齐）
+        #   no-t：r0=52  r1=104 r2=208 ；t：r1=52 r2=104 r3=208
+        _SKIP_STAGE = {
+            'hi':  ('r3' if 't' in opts else 'r2'),
+            'mid': ('r2' if 't' in opts else 'r1'),
+            'lo':  ('r1' if 't' in opts else 'r0'),
+        }
 
         # PyTorch使用torch.bfloat16 / torch.float16 / torch.float32
         if use_bf16:
@@ -393,21 +409,26 @@ class DeepFakeArchi(ArchiBase):
                     else:
                         self.down1 = DownscaleBlock(self.in_ch, self.e_ch, n_downscales=4 if 't' not in opts else 5, kernel_size=5)
 
-                def forward(self, x):
+                def forward(self, x, return_skips=False):
                     if use_fp16:
                         x = x.to(torch.float16)
 
                     # ---- 前半段：正常精度 ----
                     # 这一段在 fp16 下激活值只有 1 ~ 1e3 量级，远低于上限 65504。
+                    skips = {}
                     if 't' in opts:
-                        for _ly in (self.down1, self.res1, self.down2,
-                                    self.down3, self.down4):
-                            x = _ly(x)
+                        x = self.down1(x); skips['1'] = x     # 208 级（最高分辨率浅层）
+                        x = self.res1(x)
+                        x = self.down2(x); skips['2'] = x     # 104 级
+                        x = self.down3(x); skips['3'] = x     # 52 级
+                        x = self.down4(x)
                         _tail = (self.down5, self.res5)
                     else:
                         _ds = self.down1.downs
-                        for _ly in _ds[:-1]:
+                        for _i, _ly in enumerate(_ds[:-1]):
                             x = _ly(x)
+                            if _i < 3:
+                                skips[str(_i + 1)] = x        # 208 / 104 / 52 三级
                         _tail = (_ds[-1],)
 
                     # ================= 数值安全区 =================
@@ -446,6 +467,8 @@ class DeepFakeArchi(ArchiBase):
 
                     if use_fp16:
                         x = x.to(torch.float32)
+                    if return_skips:
+                        return x, skips
                     return x
 
                 def get_out_res(self, res):
@@ -540,13 +563,22 @@ class DeepFakeArchi(ArchiBase):
 
 
 
-                def forward(self, z):
+                def forward(self, z, skip_add=None):
+                    # skip_add: {阶段名: delta}（由外部的 SkipFusion 模块算出，残差加法注入）
+                    #   no-t: r0=52 级 / r1=104 级 / r2=208 级
+                    #   t   : r1=52 级 / r2=104 级 / r3=208 级
                     x = self.upscale0(z)
                     x = self.res0(x)
+                    if skip_add is not None and 'r0' in skip_add:
+                        x = x + skip_add['r0']
                     x = self.upscale1(x)
                     x = self.res1(x)
+                    if skip_add is not None and 'r1' in skip_add:
+                        x = x + skip_add['r1']
                     x = self.upscale2(x)
                     x = self.res2(x)
+                    if skip_add is not None and 'r2' in skip_add:
+                        x = x + skip_add['r2']
 
                     # ---- 尾部：拆成两段，只有 out_conv 组走安全区 ----
                     #
@@ -572,6 +604,8 @@ class DeepFakeArchi(ArchiBase):
                     if 't' in opts:
                         x = self.upscale3(x)
                         x = self.res3(x)
+                        if skip_add is not None and 'r3' in skip_add:
+                            x = x + skip_add['r3']
                         # 兜底：res3 累积放大到 1.7e4 时 clamp 回 ±60000。
                         # 只在 fp16 档生效（bf16/fp32 下 _fp16_clamp 是恒等）。
                         x = _fp16_clamp(x)
@@ -625,8 +659,92 @@ class DeepFakeArchi(ArchiBase):
 
                     return x, m
 
+            class SkipFusion(nn.ModelBase):
+                """把 encoder 浅层特征接到 decoder 的融合模块（实验特性）。
+
+                mode='color'：E1（最高分辨率的浅层）→ avg_pool 到 1/16 → 1×1 降维到 16
+                              → 双线性上采样回原尺寸 → 1×1 投到 decoder 通道 → 残差加法。
+                mode='full' ：208/104/52 三级浅层各一个 1×1 投影 → 残差加法。
+                所有投影的最后一层权重 0 初始化 → 刚开开关时 step 0 与旧模型逐位一致。
+                返回 {decoder res 阶段名: delta}，直接喂 Decoder.forward(z, skip_add=...)。
+                """
+                def __init__(self, mode, e_ch, d_ch, **kwargs):
+                    self.mode = str(mode)
+                    self.e_ch = int(e_ch)
+                    self.d_ch = int(d_ch)
+                    super().__init__(**kwargs)
+
+                def _zero_(self, conv):
+                    try:
+                        with torch.no_grad():
+                            conv.weight.zero_()
+                            if getattr(conv, 'bias', None) is not None:
+                                conv.bias.zero_()
+                    except Exception:
+                        pass
+
+                def on_build(self):
+                    e_ch, d_ch = self.e_ch, self.d_ch
+                    if self.mode == 'color':
+                        self.c1 = nn.Conv2D(e_ch, 16, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                        self.c2 = nn.Conv2D(16, d_ch * 2, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                        self._zero_(self.c2)
+                    else:
+                        self.p1 = nn.Conv2D(e_ch, d_ch * 2, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                        self.p2 = nn.Conv2D(e_ch * 2, d_ch * 4, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                        self.p3 = nn.Conv2D(e_ch * 4, d_ch * 8, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                        self._zero_(self.p1)
+                        self._zero_(self.p2)
+                        self._zero_(self.p3)
+
+                def forward(self, skips):
+                    out = {}
+                    if self.mode == 'color':
+                        e = skips['1']
+                        h, w = int(e.shape[-2]), int(e.shape[-1])
+                        sh, sw = max(1, h // 16), max(1, w // 16)
+                        p = F.adaptive_avg_pool2d(e, (sh, sw))
+                        p = self.c1(p)
+                        p = act(p, 0.1)
+                        if (sh, sw) != (h, w):
+                            p = F.interpolate(p, size=(h, w), mode='bilinear', align_corners=False)
+                        out[_SKIP_STAGE['hi']] = self.c2(p)
+                    else:
+                        out[_SKIP_STAGE['hi']] = self.p1(skips['1'])
+                        out[_SKIP_STAGE['mid']] = self.p2(skips['2'])
+                        out[_SKIP_STAGE['lo']] = self.p3(skips['3'])
+                    return out
+
+            class DetailHead(nn.ModelBase):
+                """解码器输出（sigmoid 后 0~1 的 3 通道图）之后的小残差 CNN，加细节/锐度。
+
+                3×3(3→16) → act → 3×3(16→16) → act → 1×1(16→3) → out = clamp(img + d, 0, 1)
+                最后一层 0 初始化 → 起点恒等（旧模型 warm-start 无损）。
+                """
+                def on_build(self):
+                    self.c1 = nn.Conv2D(3, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.c2 = nn.Conv2D(16, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.c3 = nn.Conv2D(16, 3, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    try:
+                        with torch.no_grad():
+                            self.c3.weight.zero_()
+                            if getattr(self.c3, 'bias', None) is not None:
+                                self.c3.bias.zero_()
+                    except Exception:
+                        pass
+
+                def forward(self, img):
+                    x = self.c1(img)
+                    x = act(x, 0.1)
+                    x = self.c2(x)
+                    x = act(x, 0.1)
+                    d = self.c3(x)
+                    return torch.clamp(img + d, 0.0, 1.0)
+
         self.Encoder = Encoder
         self.Inter = Inter
         self.Decoder = Decoder
+        self.SkipFusion = SkipFusion
+        self.DetailHead = DetailHead
 
 nn.DeepFakeArchi = DeepFakeArchi
