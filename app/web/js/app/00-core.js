@@ -154,7 +154,7 @@
     "tool-frames": [{ t: "工具" }, { t: "视频切帧" }],
     "tool-frames-run": [{ t: "工具" }, { t: "视频切帧", go: "tool-frames" }, { t: "切帧中" }],
     "tool-angle": [{ t: "工具" }, { t: "角度可视化" }],
-    "tool-engine": [{ t: "工具" }, { t: "引擎编译" }],
+    "tool-engine": [{ t: "工具" }, { t: "引擎编译/下载" }],
     debug: [{ t: "关于", go: "about" }, { t: "调试" }],
     "bili-jobs": [{ t: "工具" }, { t: "B 站下载", go: "tool-bili" }, { t: "下载中" }],
     merge: [{ t: "合成工作室" }]

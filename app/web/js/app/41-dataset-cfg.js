@@ -326,9 +326,11 @@
     var stateText = { ready: "已编译", stale: "需重编", missing: "未编译" };
     var stateCls = { ready: "ok", stale: "warn", missing: "" };
 
-    function row(m, job) {
+    function row(m, job, dl) {
       var _running = !!(job && job.running && job.name === m.name);
       var _busy = !!(job && job.running && !_running);
+      var _dl = !!(dl && dl.running && dl.name === m.name);
+      var _dlbusy = !!(dl && dl.running && !_dl);
       /* 状态列只放一个东西：
            已编译 → 绿色标签
            其余   → 按钮本身就是状态（点击即编译）
@@ -343,6 +345,16 @@
         /* 正在编译的哪一行：转圈 + 百分比，不再只给一个按不动的「编译」按钮 */
         cell = '<span class="engrun" title="正在编译"><span class="engspin"></span>'
              + ' ' + (job.pct || 0) + '%</span>';
+      } else if (_dl) {
+        /* 正在下载权重（缺 onnx 的模型）：转圈，等 onnx 落盘后这一行自动变回「编译」 */
+        cell = '<span class="engrun" title="正在下载 ' + (dl.line || "") + '">'
+             + '<span class="engspin"></span> 下载中…</span>';
+      } else if (m.state === "no-model" && m.weight_files && m.weight_files.length) {
+        /* 不存在的模型（onnx 缺失、weights/ 里有对应权重文件）：按钮 = 下载。
+           下完 onnx 出现，state 变 missing/stale → 按钮自动变回「编译」。 */
+        cell = '<button class="mini" data-engdl="' + m.name + '"'
+             + ((_busy || _dlbusy) ? ' disabled' : '')
+             + ' title="点击下载 ' + m.name + ' 权重（' + m.weight_files.join("、") + '）">下载</button>';
       } else if (m.state === "ready") {
         cell = '<span class="tag ok"' + (_precLbl ? ' title="这份引擎是 ' + _precLbl + ' 编译的"' : "") + '>'
              + '已编译' + (_precLbl ? " · " + _precLbl : "") + '</span>';
@@ -371,7 +383,8 @@
 
     function paint(st) {
       var job = st.job || {};
-      var html = (st.models || []).map(function (m) { return row(m, job); }).join("") ||
+      var dl = st.dl || {};
+      var html = (st.models || []).map(function (m) { return row(m, job, dl); }).join("") ||
         '<tr><td colspan="6" class="hint">没有可编译的模型</td></tr>';
       if (html !== lastRows) { tbody.innerHTML = html; lastRows = html; }
 
@@ -409,7 +422,29 @@
       });
     }
 
+    function download(name) {
+      /* 缺 onnx 的模型点「下载」：后台从权重镜像（设置→权重包里的镜像，没填用默认 release）下 */
+      var base = "";
+      try { base = window.localStorage.getItem("dfl-weights-mirror") || ""; } catch (e) {}
+      fetch("/api/engines/download", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name, url_base: base })
+      }).then(function (r) {
+        return r.json().then(function (d) {
+          if (!r.ok) throw new Error((d && (d.detail || d.error)) || ("HTTP " + r.status));
+          return d;
+        });
+      }).then(function (d) {
+        toast("开始下载", name + "：" + (d.files || []).join("、"), "info");
+        load();
+      }).catch(function (e) {
+        toast("下载失败", String((e && e.message) || e).slice(0, 140), "error");
+      });
+    }
+
     tbody.addEventListener("click", function (e) {
+      var d = e.target.closest("[data-engdl]");
+      if (d) { download(d.getAttribute("data-engdl")); return; }
       var t = e.target.closest("[data-eng]");
       if (t) build(t.getAttribute("data-eng"));
     });
@@ -421,9 +456,7 @@
           var todo = (st.models || []).filter(function (m) { return m.state !== "ready"; });
           if (!todo.length) { toast("全部编译", "所有引擎都已就绪", "info"); return; }
           var i = 0;
-          (function next() {
-            if (i >= todo.length) { load(); return; }
-            var name = todo[i++].name;
+          function waitCompile(name) {
             fetch("/api/engines/build", {
               method: "POST", headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ name: name })
@@ -435,6 +468,32 @@
                 });
               }, 1500);
             });
+          }
+          (function next() {
+            if (i >= todo.length) { load(); return; }
+            var m = todo[i++];
+            var name = m.name;
+            if (m.state === "no-model" && m.weight_files && m.weight_files.length) {
+              /* 不存在的模型：先下载权重，等 onnx 出现再接着编译 */
+              download(name);
+              var td = setInterval(function () {
+                fetch("/api/engines").then(function (r) { return r.json(); }).then(function (s) {
+                  paint(s);
+                  if (s.dl && s.dl.running) return;
+                  clearInterval(td);
+                  var now = (s.models || []).filter(function (x) { return x.name === name; })[0];
+                  if (!now || !now.onnx) {
+                    toast("全部编译", name + " 下载没成功" +
+                      ((s.dl && s.dl.error) ? "：" + s.dl.error : ""), "error");
+                    load();
+                    return;
+                  }
+                  waitCompile(name);
+                });
+              }, 1500);
+              return;
+            }
+            waitCompile(name);
           })();
         });
       });

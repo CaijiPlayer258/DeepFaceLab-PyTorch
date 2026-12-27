@@ -994,6 +994,7 @@
 
   Object.assign(DICT, {
     "引擎编译": "Engine build",
+  "引擎编译/下载": "Engine build / download",
     "全部编译": "Build all",
     "编译日志": "Build log",
     "已编译": "Ready",
