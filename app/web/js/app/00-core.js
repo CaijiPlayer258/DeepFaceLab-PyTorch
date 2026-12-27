@@ -237,8 +237,10 @@
   /* 模型转换页：设计稿（convert-page-live.html）里没有列表 —— 进来要么是在跑的那张卡，
      要么什么都没有（从模型卡片点「转换」时，那边已经设好 __cvPick 并由 start() 直接接管）。 */
   /* ---- 转换卡片的渲染（顶层，和 cvRun 在一起）---- */
-  var CV_SPIN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" ' +
+  var CV_SPIN = '<svg class="cvspin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" ' +
                 'stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></svg>';
+  var CV_CHECK = '<svg class="cvchk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" ' +
+                 'stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.6l4.7 4.6L19 7.2"/></svg>';
   function cvEsc(s) {
     return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
       return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c];
@@ -247,9 +249,26 @@
   function cvStepSet(id, cls, mark) {
     var el = document.getElementById(id);
     if (!el) return;
-    el.className = "cvstep " + (cls || "");
+    var wantCls = "cvstep " + (cls || "");
+    if (el.className !== wantCls) el.className = wantCls;
     var ic = el.querySelector(".cvic");
-    if (ic) ic.innerHTML = (mark === "spin") ? CV_SPIN : String(mark);
+    if (!ic) return;
+    var want = (mark === "spin") ? CV_SPIN
+             : (mark === "✓" ? CV_CHECK : String(mark == null ? "" : mark));
+    /* ★ 标记没变就别碰 innerHTML：cvPoll 每 200ms（导出页 400ms）调一次 paint，
+       以前每次都把加载圈的 svg 重写一遍 → CSS 旋转动画每 200ms 从 0 重新开始，
+       只转到 ~1/4 圈就跳回起点，看着像在抖。现在只在「真的换标记」时才写。 */
+    if (ic.__mark === want) return;
+    ic.__mark = want;
+    ic.innerHTML = want;
+    /* 换成勾 / ！ 时让圆点弹一下（class 重新加之前先移除 + 回流，保证能重复触发） */
+    try {
+      ic.classList.remove("pop");
+      if (want === CV_CHECK || want === "!") {
+        void ic.offsetWidth;
+        ic.classList.add("pop");
+      }
+    } catch (e) {}
   }
   function cvRowsHtml(mods) {
     return (mods || []).map(function (m) {
@@ -378,7 +397,7 @@
       var cls, mark;
       if (isErr && i === Math.max(0, cur)) { cls = "err open"; mark = "!"; }
       else if (i < cur) { cls = "done"; mark = "✓"; }
-      else if (i === cur) { cls = "on open"; mark = CV_SPIN; }
+      else if (i === cur) { cls = "on open"; mark = "spin"; }
       else { cls = ""; mark = String(i + 1); }
       cvStepSet(sid, cls, mark);
     }
