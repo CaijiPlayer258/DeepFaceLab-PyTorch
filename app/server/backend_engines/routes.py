@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -24,6 +25,12 @@ router = APIRouter()
 
 # ---------------- TensorRT 引擎（编译/状态） ----------------
 _engine_job = {"running": False, "name": "", "log": [], "error": "", "done": False}
+
+# 引擎页的「下载」：缺 onnx 的模型从 weights 镜像（默认是 weights-1227 这个
+# GitHub prerelease）拉权重文件，下完 onnx 出现，按钮自动变回「编译」。
+_engine_dl_job = {"running": False, "name": "", "files": [], "pct": 0, "line": "", "error": ""}
+_engine_dl_lock = threading.Lock()
+DEFAULT_WEIGHTS_MIRROR = "https://github.com/CaijiPlayer258/DeepFaceLab-PyTorch/releases/download/weights-1227"
 
 
 def _engine_roots():
@@ -82,6 +89,8 @@ def engines_status():
     from ..backend_models.engines import status as _st
     st = _st(WORKSPACE, _engine_roots())
     st["job"] = dict(_engine_job)
+    with _engine_dl_lock:
+        st["dl"] = dict(_engine_dl_job)
     return st
 
 
@@ -179,6 +188,103 @@ def engines_build(payload: dict | None = None):
         _engine_job.update({"running": True, "name": name, "log": [], "error": "", "done": False, "pct": 0})
     threading.Thread(target=_engine_build_worker, args=(name,), daemon=True).start()
     return {"ok": True, "name": name}
+
+
+def _engine_dl_worker(name, files, url_base):
+    """工作线程：跑 modelhub.fetch --file ...，把等到的 onnx 落进 weights/。"""
+    import re
+    import subprocess
+    import sys
+    from .._paths import weights_dir
+
+    engine = Path(__file__).resolve().parents[2] / "engine"
+    cmd = [sys.executable, "-u", "-m", "modelhub.fetch"]
+    for f in files:
+        cmd += ["--file", f]
+    if url_base:
+        cmd += ["--url-base", url_base]
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["DFL_WEIGHTS_DIR"] = str(weights_dir())
+    err = ""
+    proc = None
+    rc = None
+    try:
+        proc = subprocess.Popen(cmd, cwd=str(engine), env=env,
+                                stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, encoding="utf-8", errors="replace",
+                                bufsize=1, creationflags=_NO_WINDOW)
+        for raw in proc.stdout or []:
+            line = str(raw or "").strip()
+            if not line:
+                continue
+            m = re.search(r"(\d+(?:\.\d+)?)\s*%", line)
+            with _engine_dl_lock:
+                if m:
+                    try:
+                        _engine_dl_job["pct"] = int(float(m.group(1)))
+                    except Exception:
+                        pass
+                _engine_dl_job["line"] = line[:300]
+            if ("失败：" in line or "✗" in line or "Traceback" in line) and not err:
+                err = line[:300]
+        rc = proc.wait()
+    except Exception as ex:
+        err = err or ("下载进程没能起来：%s" % ex)
+    finally:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        if rc is None:
+            try:
+                rc = proc.wait(timeout=5) if proc is not None else -1
+            except Exception:
+                rc = -1
+        if rc != 0 and not err:
+            err = "下载进程退出码 %s" % rc
+        with _engine_dl_lock:
+            _engine_dl_job.update(running=False, error=err[:300],
+                                  pct=(100 if (rc == 0 and not err) else _engine_dl_job.get("pct") or 0))
+
+
+@router.post("/api/engines/download")
+def engines_download(payload: dict | None = None):
+    """{name, url_base?} → 后台下载这个模型缺的权重文件（weights/ 里的 onnx）。
+
+    不传 url_base 用默认镜像（weights-1227 release）；设置 → 权重包 里填过镜像的话
+    前端会把那个 value 传进来。只负责把文件下到 weights/，下载完 onnx 出现后
+    引擎页那一行自动变回「编译」按钮（不自动编）。
+    """
+    payload = payload or {}
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "缺少 name")
+    raw_base = payload.get("url_base")
+    url_base = str(raw_base or "").strip() or os.environ.get("DFL_WEIGHTS_MIRROR") or DEFAULT_WEIGHTS_MIRROR
+    low = url_base.lower()
+    if not (low.startswith("http://") or low.startswith("https://")) \
+            or any(c in url_base for c in "\r\n\t "):
+        raise HTTPException(400, "url_base 必须是 http(s):// 开头的镜像地址：%r" % url_base)
+
+    from ..backend_models.engines import status as _st
+    st = _st(WORKSPACE, _engine_roots())
+    row = next((m for m in st["models"] if m["name"] == name), None)
+    if row is None:
+        raise HTTPException(404, "没有这个引擎模型：" + name)
+    files = row.get("weight_files") or []
+    if not files:
+        raise HTTPException(400, "这个模型没有可下载的权重文件（weights/manifest.json 里找不到）：" + name)
+    with _engine_dl_lock:
+        if _engine_dl_job.get("running"):
+            raise HTTPException(409, "已有下载任务在跑：" + str(_engine_dl_job.get("name")))
+        _engine_dl_job.update(running=True, name=name, files=list(files), pct=0,
+                              line="准备下载 …", error="")
+    threading.Thread(target=_engine_dl_worker, args=(name, list(files), url_base), daemon=True).start()
+    return {"ok": True, "name": name, "files": list(files), "url_base": url_base}
 
 
 # 启动时后台核对一次引擎状态（md5 + SM 对不上会被标成过期/未编译）。

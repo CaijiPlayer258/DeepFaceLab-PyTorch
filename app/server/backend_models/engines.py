@@ -164,14 +164,57 @@ def find_models(workspace, roots):
     return out
 
 
+def _spec_rels(name):
+    """MODEL_SPECS 里这个模型的 onnx 相对路径候选。"""
+    for _n, rels, _v in MODEL_SPECS:
+        if _n == name:
+            return list(rels)
+    return []
+
+
+def _manifest_paths():
+    """weights/manifest.json 里的文件相对路径（拿不到就空表）。"""
+    try:
+        from .._paths import weights_dir
+        for cand in (Path(weights_dir()) / "manifest.json",
+                     Path(__file__).resolve().parents[3] / "weights" / "manifest.json"):
+            if cand.is_file():
+                data = json.loads(cand.read_text(encoding="utf-8", errors="replace"))
+                return [str(e.get("path") or "") for e in (data.get("files") or [])]
+    except Exception:
+        pass
+    return []
+
+
+def weight_files_for(name, manifest_paths=None):
+    """这个引擎模型缺 onnx 时要下载哪些 weights 文件（manifest 里的 path）。
+
+    只有权重在 weights/ 平铺的那几颗（tinymog / retinaface_10g / insightface_2d106 /
+    hrffa68 / arcface_mbf）能下；xseglite / xseg 是 workspace/model 下用户自己训练的
+    遮罩模型 → []。同名伴随文件（tinymog.onnx.data）一起带上。
+    """
+    paths = manifest_paths if manifest_paths is not None else _manifest_paths()
+    out = []
+    for rel in _spec_rels(name):
+        for p in paths:
+            if p == rel or p.startswith(rel + "."):
+                if p not in out:
+                    out.append(p)
+    return out
+
+
 def status(workspace, roots):
     """给前端的状态表：每个模型的 onnx 是否存在、引擎是否就绪/过期。"""
     sm = sm_tag()
     rows = []
+    _mpaths = None
     for item in find_models(workspace, roots):
         row = {"name": item["name"], "onnx": item["onnx"], "verify": item["verify"],
                "sm": sm, "md5": None, "engine": None, "state": "no-model", "size_mb": None}
         if item["onnx"] is None:
+            if _mpaths is None:
+                _mpaths = _manifest_paths()
+            row["weight_files"] = weight_files_for(item["name"], _mpaths)
             rows.append(row)
             continue
         p = Path(item["onnx"])

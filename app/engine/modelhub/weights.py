@@ -185,7 +185,9 @@ def dir(rel: str = "") -> Path:
 
 
 def manifest() -> dict:
-    mf = root() / "manifest.json"
-    if mf.is_file():
-        return json.loads(mf.read_text(encoding="utf-8", errors="replace"))
+    # 先看权重根，再退回仓库自带那份 —— DFL_WEIGHTS_DIR 指向空目录（还没往里放过
+    # manifest.json）时，fetch 也要能按清单知道该下哪些文件（backend weights.py 同此口径）。
+    for mf in (root() / "manifest.json", repo_root() / "weights" / "manifest.json"):
+        if mf.is_file():
+            return json.loads(mf.read_text(encoding="utf-8", errors="replace"))
     return {"version": 1, "files": []}
