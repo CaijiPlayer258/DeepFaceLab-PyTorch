@@ -7267,3 +7267,15 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
   background:var(--panel-2);color:var(--ink);font-size:12px;cursor:pointer;flex:none;
   transition:background .12s ease}
 .pvx-toast button:hover{background:var(--surface-hover)}
+
+
+/* -c 分支：左键查看器里 pred 列的「增强前 | 增强后」左右对比（增强前=解码器原始输出） */
+.pvx-vtx{display:flex;align-items:center;justify-content:center;will-change:transform;transform-origin:50% 50%}
+.pvx-frame[hidden],.pvx-cmp[hidden]{display:none}
+.pvx-cmp{display:flex;align-items:center;justify-content:center;gap:10px}
+.pvx-cmpp{position:relative;flex:none;border-radius:14px;overflow:hidden;background:#0d0d10;
+  box-shadow:0 18px 60px rgba(0,0,0,.65)}
+.pvx-cmpimg{position:absolute;inset:0;background-repeat:no-repeat}
+.pvx-cmptag{position:absolute;left:8px;top:8px;z-index:2;font-size:12px;font-weight:600;color:#f2f2f4;
+  background:rgba(8,8,10,.74);border:1px solid rgba(255,255,255,.10);border-radius:5px;
+  padding:1px 7px;letter-spacing:.02em;pointer-events:none}

@@ -2006,6 +2006,11 @@
     "compose_frame_gpu（torch CUDA）。seamless 也走 GPU（Poisson / DST）；实测 1080p 单脸下 detect 会被挤、整条线可能比 CPU 慢，起不来会自动回退并告警":
       "compose_frame_gpu (torch CUDA). seamless also runs on GPU (Poisson / DST); at 1080p single-face detect may get squeezed and the whole pipeline can be slower than CPU; falls back with a warning if it cannot start"
   });
+  /* 预览查看器：-c 分支增强前后对比标签 */
+  Object.assign(DICT, {
+    "增强前": "Before",
+    "增强后": "After"
+  });
   window.I18N = {
     apply: apply,
     refresh: function () { apply(lang); },

@@ -4221,12 +4221,40 @@ class SAEHDModel(ModelBase):
                 loader.feedback_losses(names[:n], vals[:n])
 
     # --- preview / merge ---
-    def AE_view(self, in_src, in_dst):
+    def _forward_no_detail(self, in_src, in_dst):
+        """和 AE_view 相同的前向，但临时把 DetailHead 摘掉（-c 分支「增强前」用）。
+
+        返回的 pred_* 是解码器原始输出（skip 融合发生在 decoder 内部，仍然生效），
+        不经过 detail 头加残差/裁剪。只供预览对比，不参与训练。
+        """
+        saved = {}
+        for nm in ('detail_src', 'detail_dst', 'detail_head'):
+            if hasattr(self, nm):
+                saved[nm] = getattr(self, nm)
+                setattr(self, nm, None)
+        try:
+            if self.options.get('eager_mode', False):
+                if 'df' in self.archi_type:
+                    return self._forward_df(in_src, in_dst, True, False)
+                return self._forward_liae(in_src, in_dst, True, False)
+            with torch.cuda.amp.autocast(dtype=self._prec.autocast_dtype,
+                        enabled=self._prec.autocast_dtype is not None):
+                if 'df' in self.archi_type:
+                    return self._forward_df(in_src, in_dst, True, False)
+                return self._forward_liae(in_src, in_dst, True, False)
+        finally:
+            for nm, m in saved.items():
+                setattr(self, nm, m)
+
+    def AE_view(self, in_src, in_dst, want_pre=False):
         """跑一遍前向，供预览使用。
 
         传入的是**训练输入**（generator 的 warped 输出，可能已含随机扭曲 / 随机遮挡 /
         随机噪点），而不是干净的目标图 —— 这样预览里的预测列才反映训练时真实看到的东西。
         （形参历史上叫 target_src/target_dst，容易误解，已更名。）
+
+        want_pre=True 且模型是 -c 分支（detail_enhance）时，额外返回解码器原始输出
+        （detail 头之前）：(src_pred, dst_pred, src_dst_pred) 或 None，用于增强前后对比。
         """
         in_src = self._np_to_torch(in_src)
         in_dst = self._np_to_torch(in_dst)
@@ -4254,7 +4282,23 @@ class SAEHDModel(ModelBase):
         pred_src_dst = fw['pred_src_dst'].detach().cpu().float().numpy()
         pred_src_dstm = fw['pred_src_dstm'].detach().cpu().float().numpy()
 
-        return pred_src_src, pred_src_srcm, pred_dst_dst, pred_dst_dstm, pred_src_dst, pred_src_dstm
+        _ret = (pred_src_src, pred_src_srcm, pred_dst_dst, pred_dst_dstm, pred_src_dst, pred_src_dstm)
+        if not want_pre:
+            return _ret
+        _pre = None
+        if getattr(self, 'detail_enhance', False):
+            try:
+                with torch.no_grad():
+                    fw_pre = self._forward_no_detail(in_src, in_dst)
+                _pre = (
+                    fw_pre['pred_src_src'].detach().cpu().float().numpy(),
+                    fw_pre['pred_dst_dst'].detach().cpu().float().numpy(),
+                    (fw_pre['pred_src_dst'].detach().cpu().float().numpy()
+                     if fw_pre.get('pred_src_dst') is not None else None),
+                )
+            except Exception:
+                _pre = None
+        return _ret + (_pre,)
 
     def onGetPreview(self, samples, for_history=False):
         # 冻结 decoder_dst（src-only）时 generate_next_samples 只返回一路上来的样本，
@@ -4279,7 +4323,9 @@ class SAEHDModel(ModelBase):
         disp_dst = _db[_clean_i] if (_clean_i is not None and len(_db) > _clean_i) else target_dst
 
         # 预测输入改用「训练输入」(warped：已含随机扭曲/遮挡/噪点)，对齐原版 DFL；预览会差一点但更真实。S/D 参照仍取干净目标图。
-        _ae_out = list(self.AE_view(warped_src, warped_dst))
+        _ae_ret = list(self.AE_view(warped_src, warped_dst, want_pre=True))
+        _pre_views = _ae_ret.pop() if len(_ae_ret) > 6 else None
+        _ae_out = _ae_ret
         S, D = [np.clip(nn.to_data_format(x, 'NHWC', self.model_data_format), 0.0, 1.0) for x in (disp_src, disp_dst)]
         SS, SSM, DD, DDM, SD, SDM = [np.clip(nn.to_data_format(x, 'NHWC', self.model_data_format), 0.0, 1.0) for x in _ae_out]
 
@@ -4545,6 +4591,24 @@ class SAEHDModel(ModelBase):
             ar = _expand_cols((S[i], ss_composite, D[i], dd_composite, sd_composite), i)
             st.append(np.concatenate(ar, axis=1))
         result.append(('合并预览', np.concatenate(st, axis=0)))
+
+        # 5. 增强前（仅 -c 分支）：解码器原始输出（DetailHead 加残差之前）。
+        #    前端左键点 pred 列时拿这一张做「增强前 | 增强后」左右对比；列布局与
+        #    「原图预览」完全一致（同样的 _expand_cols / n_samples），按格对齐取图。
+        if _pre_views is not None and getattr(self, 'detail_enhance', False):
+            try:
+                _PS = np.clip(nn.to_data_format(_pre_views[0], 'NHWC', self.model_data_format), 0.0, 1.0)
+                _PD = np.clip(nn.to_data_format(_pre_views[1], 'NHWC', self.model_data_format), 0.0, 1.0)
+                _PSD = (np.clip(nn.to_data_format(_pre_views[2], 'NHWC', self.model_data_format), 0.0, 1.0)
+                        if _pre_views[2] is not None else None)
+                st = []
+                for i in range(n_samples):
+                    _sd_pre = _PSD[i] if _PSD is not None else (SD[i] * 0.0)
+                    ar = _expand_cols((S[i], _PS[i], D[i], _PD[i], _sd_pre), i)
+                    st.append(np.concatenate(ar, axis=1))
+                result.append(('增强前', np.concatenate(st, axis=0)))
+            except Exception:
+                pass
 
         # Store per-column masks for GUI gradient compositing (遮罩下)
         col4_list = []

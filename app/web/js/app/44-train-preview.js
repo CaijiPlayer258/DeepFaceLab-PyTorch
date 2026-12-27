@@ -76,7 +76,7 @@
 
   /* ---------- 状态 ---------- */
   var S = {
-    idx: 0, key: "", sheet: "",
+    idx: 0, key: "", sheet: "", preSheet: "",
     meta: null, cols: [], rows: 0, colsSig: "",
     cells: [], cw: 0, ch: 0,
     excluded: { src: Object.create(null), dst: Object.create(null) },
@@ -119,7 +119,15 @@
     '  </button>',
     '</div>',
     '<div class="pvx-viewer" id="pvxViewer" hidden>',
-    '  <div class="pvx-vstage" id="pvxVStage"><div class="pvx-frame" id="pvxVFrame"><div class="pvx-vimg" id="pvxVImg"></div></div></div>',
+    '  <div class="pvx-vstage" id="pvxVStage">',
+    '    <div class="pvx-vtx" id="pvxVTx">',
+    '      <div class="pvx-frame" id="pvxVFrame"><div class="pvx-vimg" id="pvxVImg"></div></div>',
+    '      <div class="pvx-cmp" id="pvxCmp" hidden>',
+    '        <div class="pvx-cmpp" id="pvxCmpA"><span class="pvx-cmptag">增强前</span><div class="pvx-cmpimg" id="pvxCmpImgA"></div></div>',
+    '        <div class="pvx-cmpp" id="pvxCmpB"><span class="pvx-cmptag">增强后</span><div class="pvx-cmpimg" id="pvxCmpImgB"></div></div>',
+    '      </div>',
+    '    </div>',
+    '  </div>',
     '  <div class="pvx-vcap" id="pvxVCap"></div>',
     '  <button class="pvx-vx" id="pvxVClose" type="button" title="关闭 (Esc)">✕</button>',
     '</div>',
@@ -141,8 +149,14 @@
   var miCopyName = doc.getElementById("pvxMiCopyName");
   var viewer = doc.getElementById("pvxViewer");
   var vStage = doc.getElementById("pvxVStage");
+  var vTx = doc.getElementById("pvxVTx");
   var vFrame = doc.getElementById("pvxVFrame");
   var vImg = doc.getElementById("pvxVImg");
+  var vCmp = doc.getElementById("pvxCmp");
+  var cmpA = doc.getElementById("pvxCmpA");
+  var cmpB = doc.getElementById("pvxCmpB");
+  var cmpImgA = doc.getElementById("pvxCmpImgA");
+  var cmpImgB = doc.getElementById("pvxCmpImgB");
   var vCap = doc.getElementById("pvxVCap");
   var vClose = doc.getElementById("pvxVClose");
   var zoomInd = doc.getElementById("pvxZoom");
@@ -239,10 +253,17 @@
     var st = window.__pv || {};
     var imgs = st.imgs || [];
     var src = imgs[idx] || "";
+    var labels = st.labels || [];
+    var preIdx = -1;
+    for (var _li = 0; _li < labels.length; _li++) {
+      if (labels[_li] === "增强前") { preIdx = _li; break; }
+    }
+    var pre = (preIdx >= 0 && imgs[preIdx]) ? imgs[preIdx] : "";
     var meta = pvxNormMeta(st.meta);
-    var key = [idx, st.iter || 0, src.length, src.slice(0, 64), src.slice(-32), meta.sig].join("|");
+    var key = [idx, st.iter || 0, src.length, src.slice(0, 64), src.slice(-32),
+               pre.length, pre.slice(0, 32), meta.sig].join("|");
     if (!force && key === S.key) return false;
-    S.key = key; S.idx = idx;
+    S.key = key; S.idx = idx; S.preSheet = pre;
     var needBuild = !S.meta || S.colsSig !== meta.colsSig || S.rows !== meta.rows;
     if (needBuild) pvxBuild(meta);
     else S.meta = meta;
@@ -556,8 +577,14 @@
   /* ---------- 大图查看器（左键放大 · 滚轮缩放 · 100% = 原图一格像素） ---------- */
   var V_MIN = 0.5, V_MAX = 4;
   function pvxViewApply() {
-    vFrame.style.transform = "translate(" + S.view.tx.toFixed(2) + "px," + S.view.ty.toFixed(2) +
-                             "px) scale(" + S.view.s.toFixed(4) + ")";
+    vTx.style.transform = "translate(" + S.view.tx.toFixed(2) + "px," + S.view.ty.toFixed(2) +
+                          "px) scale(" + S.view.s.toFixed(4) + ")";
+  }
+  function pvxSetCellBg(elx, sheetUrl, nc, nr, c, r) {
+    elx.style.backgroundImage = 'url("' + sheetUrl + '")';
+    elx.style.backgroundSize = (nc * 100) + "% " + (nr * 100) + "%";
+    elx.style.backgroundPosition = (nc > 1 ? (c * 100 / (nc - 1)) : 0) + "% " +
+                                   (nr > 1 ? (r * 100 / (nr - 1)) : 0) + "%";
   }
   function pvxOpenViewer(cell) {
     var meta = S.meta, src = S.sheet;
@@ -567,12 +594,25 @@
     var r = +cell.dataset.r, c = +cell.dataset.c;
     var nc = meta.cols.length, nr = meta.rows;
     var bw = S.cw || 256, bh = S.ch || 256;
-    vFrame.style.width = bw + "px";
-    vFrame.style.height = bh + "px";
-    vImg.style.backgroundImage = 'url("' + src + '")';
-    vImg.style.backgroundSize = (nc * 100) + "% " + (nr * 100) + "%";
-    vImg.style.backgroundPosition = (nc > 1 ? (c * 100 / (nc - 1)) : 0) + "% " +
-                                    (nr > 1 ? (r * 100 / (nr - 1)) : 0) + "%";
+    /* -c 分支（detail_enhance）的 pred 列：左键显示「增强前(解码器输出) | 增强后」对比 */
+    var isPred = !def.orig && (!!def.loss || def.spec === "pred");
+    var cmp = isPred && !!S.preSheet && S.preSheet !== src;
+    if (cmp) {
+      vFrame.hidden = true;
+      vCmp.hidden = false;
+      cmpA.style.width = bw + "px";
+      cmpA.style.height = bh + "px";
+      cmpB.style.width = bw + "px";
+      cmpB.style.height = bh + "px";
+      pvxSetCellBg(cmpImgA, S.preSheet, nc, nr, c, r);
+      pvxSetCellBg(cmpImgB, src, nc, nr, c, r);
+    } else {
+      vCmp.hidden = true;
+      vFrame.hidden = false;
+      vFrame.style.width = bw + "px";
+      vFrame.style.height = bh + "px";
+      pvxSetCellBg(vImg, src, nc, nr, c, r);
+    }
     var side = def.side, file = cell.dataset.file || "";
     var cap = '<i class="pvx-tag ' + side + '">' + side + "</i>";
     if (def.orig) cap += "<span>" + esc(file) + "</span>";
