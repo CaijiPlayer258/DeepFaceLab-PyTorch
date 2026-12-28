@@ -739,10 +739,8 @@ class DeepFakeArchi(ArchiBase):
                     x = self.c2(x)
                     x = act(x, 0.1)
                     d = self.c3(x)
-                    # 高频残差：减去 9×9 局部均值。窗口越大允许通过的细节越粗（截止频率更低），
-                    # 仍去掉整体颜色/亮度（DC 响应为 0），但能带出更明显的局部对比与纹理。
-                    d = d - F.avg_pool2d(F.pad(d, (4, 4, 4, 4), mode='reflect'),
-                                         kernel_size=9, stride=1)
+                    # 全频残差：不再做高通滤除，detail 头可以同时修纹理、局部对比/颜色等
+                    # 所有信息（遮罩门控仍由外部 Model_pytorch._detail 负责）。
                     return torch.clamp(img + d, 0.0, 1.0)
 
         self.Encoder = Encoder

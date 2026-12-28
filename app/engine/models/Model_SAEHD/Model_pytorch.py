@@ -1299,7 +1299,8 @@ class SAEHDModel(ModelBase):
         except Exception:
             self.detail_hf_power = 0.0
         if self.detail_enhance and self.detail_hf_power > 0.0:
-            io.log_info('[SKIP] 细节高频监督：detail_hf_power=%.2f' % self.detail_hf_power)
+            io.log_info('[SKIP] 细节全频监督：detail_hf_power=%.2f（匹配全部信息，不做高通）'
+                        % self.detail_hf_power)
         # 增强前（decoder 原始输出）的高频监督：防止 decoder 偷懒把高频全交给 DetailHead
         try:
             self.detail_pre_power = max(0.0, float(self.options.get('detail_pre_power', 0.0)))
@@ -3092,41 +3093,35 @@ class SAEHDModel(ModelBase):
         if not skip_dst:
             dst_loss = dst_loss + mse(target_dstm, pred_dst_dstm, 10)
 
-        # ---- 高频细节 L1（-c 分支试验）：pred 与 target 的 9×9 高通残差之差 ----
-        # （9×9：窗口更大 → 截止频率更低，允许更粗一级的细节/局部对比参与增强；
-        #   DC 响应仍为 0，不能整体平移颜色）
-        # detail_pre_power：对「增强前」decoder 原始输出也加同样的高频 L1，
-        # 强迫 decoder 自己把高频做对，而不是靠 DetailHead 补（防止偷懒）。
+        # ---- 细节全频 L1（-c 分支）：pred 与 target 的全部信息之差（不再只匹配高通） ----
+        # 权重仍读 detail_hf_power（老键名兼容）。masked_training 开时只算遮罩内平均。
+        # detail_pre_power：对「增强前」decoder 原始输出也加同样的全频 L1。
         _hf_w = float(getattr(self, 'detail_hf_power', 0.0) or 0.0)
         _pre_w = (0.0 if getattr(self, 'freeze_non_detail', False)
                   else float(getattr(self, 'detail_pre_power', 0.0) or 0.0))
         if _hf_w > 0.0 or _pre_w > 0.0:
-            def _hp7(x):
-                xp = torch.nn.functional.pad(x, (4, 4, 4, 4), mode='reflect')
-                return x - torch.nn.functional.avg_pool2d(xp, kernel_size=9, stride=1)
-
-            def _hf_l1(pred_i, tgt_i, mask_i):
-                d_hf = (_hp7(pred_i) - _hp7(tgt_i)).abs().mean(dim=1)
+            def _full_l1(pred_i, tgt_i, mask_i):
+                d_all = (pred_i - tgt_i).abs().mean(dim=1)
                 if not bool(getattr(self, 'masked_training', False)):
-                    return d_hf.mean(dim=[1, 2])
+                    return d_all.mean(dim=[1, 2])
                 m_i = mask_i
                 if m_i.dim() == 4:
                     m_i = m_i[:, 0]
                 m_i = m_i.clamp(0.0, 1.0)
-                return (d_hf * m_i).sum(dim=[1, 2]) / m_i.sum(dim=[1, 2]).clamp_min(1.0)
+                return (d_all * m_i).sum(dim=[1, 2]) / m_i.sum(dim=[1, 2]).clamp_min(1.0)
 
             if _hf_w > 0.0:
-                src_loss = src_loss + _p('detail_hf', _hf_l1(pred_src_src, target_src, target_srcm) * _hf_w)
+                src_loss = src_loss + _p('detail_hf', _full_l1(pred_src_src, target_src, target_srcm) * _hf_w)
                 if not skip_dst:
-                    dst_loss = dst_loss + _p('detail_hf', _hf_l1(pred_dst_dst, target_dst, target_dstm) * _hf_w)
+                    dst_loss = dst_loss + _p('detail_hf', _full_l1(pred_dst_dst, target_dst, target_dstm) * _hf_w)
             if _pre_w > 0.0:
                 _pre_s = fw.get('pred_src_src_pre') if isinstance(fw, dict) else None
                 if _pre_s is not None:
-                    src_loss = src_loss + _p('detail_pre', _hf_l1(_pre_s, target_src, target_srcm) * _pre_w)
+                    src_loss = src_loss + _p('detail_pre', _full_l1(_pre_s, target_src, target_srcm) * _pre_w)
                 if not skip_dst:
                     _pre_d = fw.get('pred_dst_dst_pre') if isinstance(fw, dict) else None
                     if _pre_d is not None:
-                        dst_loss = dst_loss + _p('detail_pre', _hf_l1(_pre_d, target_dst, target_dstm) * _pre_w)
+                        dst_loss = dst_loss + _p('detail_pre', _full_l1(_pre_d, target_dst, target_dstm) * _pre_w)
 
         # ---- 边缘强化 ----
         # 用**模型自己的遮罩**把 pred 直接 overlay 合成回原图，再与原图比：
