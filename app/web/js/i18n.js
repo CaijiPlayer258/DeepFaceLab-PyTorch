@@ -2028,6 +2028,12 @@
   Object.assign(DICT, {
     "差异层": "Diff layer"
   });
+  /* 只训练后处理(-c) 冻结选项 */
+  Object.assign(DICT, {
+    "只训练后处理(-c)": "Detail head only (-c)",
+    "冻结 encoder / inter / decoder / skip，只训练 DetailHead 细节增强（仅 -c 分支有效，需重启生效）":
+      "Freeze encoder / inter / decoder / skip and train only the DetailHead detail enhancement (-c branch only; restart to apply)"
+  });
   window.I18N = {
     apply: apply,
     refresh: function () { apply(lang); },

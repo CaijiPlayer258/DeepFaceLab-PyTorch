@@ -122,6 +122,8 @@
       { k: "eyes_scale", l: "眼睛缩放", t: "num", v: "1.0", d: "0.25~2.0" }
     ]},
     { t: "冻结层参数", rows: [
+      { k: "freeze_non_detail", l: "只训练后处理(-c)", t: "sw", v: 0,
+        d: "冻结 encoder / inter / decoder / skip，只训练 DetailHead 细节增强（仅 -c 分支有效，需重启生效）" },
       { k: "freeze_encoder", l: "冻结编码器", t: "sw", v: 0 },
       { k: "freeze_decoder_mask", l: "冻结遮罩解码器", t: "sw", v: 0 },
       { k: "freeze_inter_AB", l: "冻结 inter_AB", t: "sw", v: 0 },

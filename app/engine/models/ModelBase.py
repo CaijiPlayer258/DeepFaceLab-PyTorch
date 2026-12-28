@@ -1140,7 +1140,11 @@ class ModelBase(object):
             #   转换出来的模型第一次启动 → opt 形状不符 → 记一条 shape → 之后每次
             #   save() 都被挡 → 正确的 opt 永远写不出去 → 下次启动还是同一份错的，
             #   无限循环。用户看到的就是「每次都有这个提示」。
-            _OPT_MODS = ("src_dst_opt", "GAN_opt", "D_code_opt", "opt", "src_opt", "dst_opt")
+            # 判别器（D_src/GAN）也排除：它坏了最多是 GAN 从头再来，不能因此
+            # 把生成器的存档闸门永久锁死（D_src 被误判 corrupt 时训练 9 小时
+            # 一次都没存上）。生成器/权重模块的 corrupt/shape 仍然会挡。
+            _OPT_MODS = ("src_dst_opt", "GAN_opt", "D_code_opt", "opt", "src_opt", "dst_opt",
+                         "D_src", "D_src_dst", "D_code", "GAN", "dis")
             _bad = [e for e in _lev_save.recent_events()
                     if str(e.get("reason") or "") in ("corrupt", "shape")
                     and str(e.get("module") or "") not in _OPT_MODS]

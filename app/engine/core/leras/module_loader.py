@@ -185,7 +185,7 @@ def _is_discriminator_module(module) -> bool:
     return nm in ('D_src', 'D_src_dst', 'D_code', 'dis', 'GAN')
 
 
-def check_weight_scale(module, ratio_floor: float = 2.0) -> dict:
+def check_weight_scale(module, ratio_floor: float = 1.35) -> dict:
     """检查判别器各层 3x3 kernel 的 std 分布是否还被洗成了同一个值。
 
     为什么需要：判别器权重曾被兜底洗成 `normal_(0, 0.02)`（docs/56 记过），
@@ -242,7 +242,10 @@ def check_weight_scale(module, ratio_floor: float = 2.0) -> dict:
 
     # 被洗成同一个常数时 ratio ≈ 1；健康权重随 fan_in 变化。
     # 实测：修正后的好档 ratio=4.13，被洗成 N(0,0.02) 的 _sp16 ratio=1.017。
-    # 阈值取 2.0，两边都有足够余量。
+    # ★ 阈值 2.0 会把健康的 D_src (patch16/dims16) 误判：它 6 层 3x3 的 std
+    #   范围实测 max/min = 1.95（正好 < 2.0）→ 被判损坏 reset，还留下 corrupt
+    #   加载事件，导致之后每次 save() 都被闸门挡住（训练白跑几万步）。
+    #   改 1.35：远离「常数 1.02」，又给健康权重留足余量。
     # 另外单独兜一个「全部塌到接近 0」的情况。
     if hi < 1e-3 or ratio < float(ratio_floor):
         info['bad'] = len(stds)

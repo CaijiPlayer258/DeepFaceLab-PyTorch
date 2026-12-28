@@ -1880,6 +1880,43 @@ class SAEHDModel(ModelBase):
                     for w in self.inter.get_weights():
                         if hasattr(w, 'requires_grad'):
                             w.requires_grad_(False)
+            # ---- 只训练 DetailHead（-c 分支）：冻结其余全部模块 ----
+            # 适用于解码器已经足够清晰、只想让后处理模块快速学细节的阶段。
+            _fnd_opt = bool(self.options.get('freeze_non_detail', False))
+            self.freeze_non_detail = bool(_fnd_opt and self.detail_enhance)
+            if _fnd_opt:
+                if not self.detail_enhance:
+                    io.log_info('[FREEZE] freeze_non_detail 仅对 -c 分支有效，已忽略')
+                else:
+                    _keep_mods = [m for m in (getattr(self, 'detail_src', None),
+                                              getattr(self, 'detail_dst', None),
+                                              getattr(self, 'detail_head', None)) if m is not None]
+                    _keep_ids = set(id(w) for m in _keep_mods for w in m.get_weights())
+                    _frozen_mods = ('encoder', 'inter', 'inter_AB', 'inter_B',
+                                    'decoder_src', 'decoder_dst', 'decoder',
+                                    'skip_src', 'skip_dst', 'skip_fuse')
+                    _nfr = 0
+                    for _nm in _frozen_mods:
+                        _m = getattr(self, _nm, None)
+                        if _m is None:
+                            continue
+                        for _w in _m.get_weights():
+                            if id(_w) in _keep_ids:
+                                continue
+                            if hasattr(_w, 'requires_grad'):
+                                _w.requires_grad_(False)
+                                _nfr += 1
+                    if hasattr(self, 'encoder'):
+                        self._enc_frozen = True      # encoder 前向走 no_grad，省显存/时间
+                    _ntr = 0
+                    for _m in _keep_mods:
+                        for _w in _m.get_weights():
+                            try:
+                                _ntr += int(_w.numel())
+                            except Exception:
+                                pass
+                    io.log_info('[FREEZE] 只训练 DetailHead：冻结 %d 个张量，可训练参数 ≈ %d（detail）'
+                                % (_nfr, _ntr))
             # Update module info for user-frozen layers
             for i, (nm, pc, st) in enumerate(self._module_info_list):
                 if st != '已冻结':  # don't overwrite GAN freeze status
@@ -1892,6 +1929,12 @@ class SAEHDModel(ModelBase):
                         or (freeze_ddst and nm in ('decoder_dst', 'encoder', 'inter'))
                     )
                     if user_frozen:
+                        self._module_info_list[i] = (nm, pc, '已冻结')
+            if getattr(self, 'freeze_non_detail', False):
+                for i, (nm, pc, st) in enumerate(self._module_info_list):
+                    if nm.startswith('detail'):
+                        self._module_info_list[i] = (nm, pc, '只训练')
+                    elif st != '已冻结':
                         self._module_info_list[i] = (nm, pc, '已冻结')
 
         # Generators
@@ -3055,7 +3098,8 @@ class SAEHDModel(ModelBase):
         # detail_pre_power：对「增强前」decoder 原始输出也加同样的高频 L1，
         # 强迫 decoder 自己把高频做对，而不是靠 DetailHead 补（防止偷懒）。
         _hf_w = float(getattr(self, 'detail_hf_power', 0.0) or 0.0)
-        _pre_w = float(getattr(self, 'detail_pre_power', 0.0) or 0.0)
+        _pre_w = (0.0 if getattr(self, 'freeze_non_detail', False)
+                  else float(getattr(self, 'detail_pre_power', 0.0) or 0.0))
         if _hf_w > 0.0 or _pre_w > 0.0:
             def _hp7(x):
                 xp = torch.nn.functional.pad(x, (4, 4, 4, 4), mode='reflect')
