@@ -22,6 +22,22 @@ from ..app import (MODEL_DIR, WORKSPACE, _CFG_STRUCTURAL, _DFL_PY, _DFL_TOOL, _H
 router = APIRouter()
 
 
+def _replace_retry(src, dst, tries=40, delay=0.05):
+    """Windows 上 os.replace 可能撞到另一线程/进程正在读目标文件（WinError 5/32），
+    短暂重试即可。以前一次并发读就会让参数保存直接报「写入失败: [WinError 5]」。"""
+    last = None
+    for i in range(int(tries)):
+        try:
+            os.replace(str(src), str(dst))
+            return
+        except OSError as e:
+            last = e
+            if getattr(e, "winerror", None) not in (5, 32) and not isinstance(e, PermissionError):
+                raise
+            time.sleep(delay if i < 15 else delay * 2)
+    raise last
+
+
 
 # ---- 训练精度名规范化 ----
 #
@@ -240,7 +256,9 @@ def model_config_set(name: str, body: dict):
         blob = pickle.dumps(data)
         tmp = dat.with_suffix(".dat.tmp")
         tmp.write_bytes(blob)
-        os.replace(str(tmp), str(dat))
+        _replace_retry(tmp, dat)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(500, "写入失败: " + str(e))
     # 训练中改的参数直接热推给 4.0：它每个迭代都会 poll 一次 update-model-options

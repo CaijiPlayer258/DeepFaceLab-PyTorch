@@ -594,10 +594,31 @@ def trainerThread (s2c, c2s, e,
                                 continue
                             model.options[k] = v
                             io.log_info(f'[control] Model option {k}: {old} -> {v}')
-                            try:
-                                model.src_dst_opt.lr = v
-                            except Exception:
-                                pass
+                            # ★ 只改 opt.lr 不够：优化器实际用的是 lr_cur（0 维 Parameter，
+                            #   平台期衰减 / 存档都走它），get_lr() 也读 lr_cur →
+                            #   不改 lr_cur 的话日志/更新都还是旧 lr（热改“成功”但没生效）。
+                            #   主优化器 + 辅助优化器都同步，并清掉平台期基准。
+                            for _on in ('src_dst_opt', 'D_code_opt', 'D_src_dst_opt'):
+                                _o = getattr(model, _on, None)
+                                if _o is None:
+                                    continue
+                                try:
+                                    _o.lr = v
+                                except Exception:
+                                    pass
+                                try:
+                                    _lc = getattr(_o, 'lr_cur', None)
+                                    if _lc is not None and hasattr(_lc, 'fill_'):
+                                        import torch as _torch
+                                        with _torch.no_grad():
+                                            _lc.fill_(v)
+                                except Exception:
+                                    pass
+                                try:
+                                    _o._lr_best_base = None
+                                    _o._loss_hist = []
+                                except Exception:
+                                    pass
                         else:
                             # 空值不要写进 options：写过之后 `.get(k, 默认)` 返回 None，
                             # 后面任何 int()/float() 都会炸。backup_interval 就吃过这个亏 ——
