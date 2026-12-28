@@ -873,6 +873,8 @@ class SAEHDModel(ModelBase):
         mask 内生效。
         """
         try:
+            if str(self.options.get('detail_cond', 'delta')).strip().lower() != 'delta':
+                return None
             if target is None or pre is None:
                 return None
             d = (target - pre).detach()
@@ -1344,6 +1346,13 @@ class SAEHDModel(ModelBase):
             self.detail_pre_power = 0.0
         if self.detail_enhance and self.detail_pre_power > 0.0:
             io.log_info('[SKIP] 增强前 decoder 监督：detail_pre_power=%.2f' % self.detail_pre_power)
+        if self.detail_enhance:
+            try:
+                _dcond = str(self.options.get('detail_cond', 'delta')).strip().lower()
+            except Exception:
+                _dcond = 'delta'
+            io.log_info('[DETAIL] 条件模式 detail_cond=%s（delta=Δ差异图 / none=仅 decoder 特征+材质 FiLM）'
+                        % _dcond)
 
         # build model
         input_ch = 3
