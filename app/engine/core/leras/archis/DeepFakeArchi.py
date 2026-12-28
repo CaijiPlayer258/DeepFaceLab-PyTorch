@@ -716,31 +716,55 @@ class DeepFakeArchi(ArchiBase):
                     return out
 
             class DetailHead(nn.ModelBase):
-                """解码器输出（sigmoid 后 0~1 的 3 通道图）之后的小残差 CNN，加细节/锐度。
+                """解码器输出（0~1 的 3 通道图）之后的残差增强头（B 方案，约 10.9 万参数）。
 
-                3×3(3→16) → act → 3×3(16→16) → act → 1×1(16→3) → out = clamp(img + d, 0, 1)
-                最后一层 0 初始化 → 起点恒等（旧模型 warm-start 无损）。
+                局部：48 通道 3×3 卷积栈（空洞 d=2/4 扩大感受野到约 21×21）
+                全局：可学习材质码（64）+ 当前图全局上下文 → FiLM (γ, β) 调制
+                最后一层 1×1 和 film2 零初始化 → 起点恒等（旧模型可无损接上）。
                 """
+                C = 48
+
                 def on_build(self):
-                    self.c1 = nn.Conv2D(3, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
-                    self.c2 = nn.Conv2D(16, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
-                    self.c3 = nn.Conv2D(16, 3, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    C = self.C
+                    self.c1 = nn.Conv2D(3, C, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.c2 = nn.Conv2D(C, C, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.c3 = nn.Conv2D(C, C, kernel_size=3, padding='SAME', dilations=2, dtype=conv_dtype)
+                    self.c4 = nn.Conv2D(C, C, kernel_size=3, padding='SAME', dilations=4, dtype=conv_dtype)
+                    self.c5 = nn.Conv2D(C, C, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    # 全局材质分支
+                    self.mat = nn.Conv2D(1, 64, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    self.gproj = nn.Conv2D(C, 64, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    self.film1 = nn.Conv2D(64, 64, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    self.film2 = nn.Conv2D(64, C * 2, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    self.c6 = nn.Conv2D(C, 24, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.c7 = nn.Conv2D(24, 3, kernel_size=1, padding='SAME', dtype=conv_dtype)
                     try:
                         with torch.no_grad():
-                            self.c3.weight.zero_()
-                            if getattr(self.c3, 'bias', None) is not None:
-                                self.c3.bias.zero_()
+                            for _m in (self.c7, self.film2):
+                                _m.weight.zero_()
+                                if getattr(_m, 'bias', None) is not None:
+                                    _m.bias.zero_()
                     except Exception:
                         pass
 
                 def forward(self, img):
-                    x = self.c1(img)
-                    x = act(x, 0.1)
-                    x = self.c2(x)
-                    x = act(x, 0.1)
-                    d = self.c3(x)
-                    # 全频残差：不再做高通滤除，detail 头可以同时修纹理、局部对比/颜色等
-                    # 所有信息（遮罩门控仍由外部 Model_pytorch._detail 负责）。
+                    C = self.C
+                    x = self.c1(img); x = act(x, 0.1)
+                    x = self.c2(x); x = act(x, 0.1)
+                    x = self.c3(x); x = act(x, 0.1)
+                    x = self.c4(x); x = act(x, 0.1)
+                    x = self.c5(x); x = act(x, 0.1)
+                    # 全局材质调制：全模型共享可学习材质码 + 当前图全局池化上下文
+                    B = x.shape[0]
+                    _ones = torch.ones((B, 1, 1, 1), dtype=x.dtype, device=x.device)
+                    _g = x.mean(dim=(2, 3), keepdim=True)
+                    _code = self.mat(_ones) + self.gproj(_g)
+                    _code = act(self.film1(_code), 0.1)
+                    _gamma, _beta = self.film2(_code).split(C, dim=1)
+                    x = x * (1.0 + _gamma) + _beta
+                    x = self.c6(x); x = act(x, 0.1)
+                    d = self.c7(x)
+                    # 全频残差；遮罩门控仍由外部 Model_pytorch._detail 负责
                     return torch.clamp(img + d, 0.0, 1.0)
 
         self.Encoder = Encoder
