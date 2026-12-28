@@ -1666,10 +1666,13 @@ class SAEHDModel(ModelBase):
             ])
             self.model_filename_list += [(self.src_dst_opt, 'src_dst_opt.pth')]
 
+            # 判别器优化器 lr 封顶 3e-4（与热改路径一致）：避免主 lr 很高（如 detail-only
+            # 的 7e-4）时判别器一启动就学得过快、GAN 项压过重建造成雪崩
+            _d_lr = min(float(lr), 3e-4)
             if float(self.options['true_face_power']) != 0.0 and 'df' in archi_type:
                 self.D_code_opt = OptimizerClass(
                     list(self.code_discriminator.get_weights()),
-                    lr=lr,
+                    lr=_d_lr,
                     lr_dropout=lr_dropout,
                     lr_cos=lr_cos,
                     lr_warmup_steps=lr_warmup_steps,
@@ -1688,7 +1691,7 @@ class SAEHDModel(ModelBase):
             if gan_power != 0.0:
                 self.D_src_dst_opt = OptimizerClass(
                     list(self.D_src.get_weights()),
-                    lr=lr,
+                    lr=_d_lr,
                     lr_dropout=lr_dropout,
                     lr_cos=lr_cos,
                     lr_warmup_steps=lr_warmup_steps,

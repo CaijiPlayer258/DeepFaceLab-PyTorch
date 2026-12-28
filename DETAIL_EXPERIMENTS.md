@@ -70,3 +70,17 @@
 - 配置接口：`GET/POST http://127.0.0.1:8760/api/models/Skip256Color/config`
 - 训练状态：`GET http://127.0.0.1:8760/api/train/status`；日志：`workspace/.cache/_train_last.log`
 - 关键提交：`6c97a4de`(B方案108k) · `aac0e073`(护栏) · `44db3fa9`(输入图分支+全模型) · `6eac6e9f`(dst不扭曲) · `2fd71c24`(分支A Δ_hp) · `cbf7adc8`(分支A 去高通)
+
+### 5. 分支 B 结果（失败）
+- 训练到 iter ≈ 327,353（用户观察很久）：**不太行/没啥效果**，已停。
+- 结论：仅靠 decoder 特征 + 单材质 FiLM、无空间来源、无 GAN 时，detail 头仍学不到可见细节（大概率仍收敛到安全平均解/幅度很小）。
+
+### 6. 分支 C（进行中）：分支 B + 正规 GAN（护栏版，判别器 dims32）
+- 动机：B 证明纯回归目标下细节起不来；GAN 是打破平均解的手段。之前 GAN 雪崩是 gan_power=1.0 + lr×3 + 无残差限幅导致，现在护栏都在：残差 tanh ±0.15、FiLM ±0.5、G_gan clamp 4、判别器 lr 封顶 3e-4（本次补到 init：D_code_opt / D_src_dst_opt 初建 lr = min(lr, 3e-4)）。
+- 配置：
+  - detail_cond='none'（同 B，不用 Δ/原图空间输入）
+  - freeze_non_detail=True（decoder 全冻结）、random_warp=False、lr=7e-4、detail_hf_power=1.3
+  - **gan_power=0.1**、gan_patch_size=16、**gan_dims=32**（D_src ~更大；GAN.pth/GAN_opt 删除，全新判别器）
+  - detail_src/detail_dst 与 optimizer 重新零初始化
+- 日志验证点：`[GAN] D_src 构建：patch=16 dims=32`、`[DETAIL] detail_cond=none`、`[FREEZE] 只训练 DetailHead`、loss 里出现 gan/d_gan/g_gan。
+- 若仍不行，后续候选：VQ 多材质码本/随机纹理 latent、Gram/感知损失、恢复 decoder 训练（全模型 lr 5e-5）。
