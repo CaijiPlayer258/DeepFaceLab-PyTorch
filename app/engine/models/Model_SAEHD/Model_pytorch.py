@@ -1223,7 +1223,13 @@ class SAEHDModel(ModelBase):
         # 冻结 dst 解码器时，dst 支路**完全不参与训练**（前向都被 _forward_df_src_only 跳过），
         # 所以没必要再给 dst 做数据增强：既省生成器算力，也让预览里的 dst 直接就是原图。
         _freeze_dst_branch = ('df' in archi_type) and bool(self.options.get('freeze_decoder_dst', False))
-        random_warp_dst = False if _freeze_dst_branch else random_warp
+        # freeze_non_detail（-c 只训练 DetailHead，冻结全部 decoder）时同样关闭 dst 侧随机扭曲：
+        # src 保持扭曲让后处理学补细节，dst 保持干净对齐，预览/合成才能直接看出效果
+        _fnd_dst_clean = (bool(self.options.get('freeze_non_detail', False))
+                          and str(archi_mod).strip().lower() == 'c')
+        random_warp_dst = False if (_freeze_dst_branch or _fnd_dst_clean) else random_warp
+        if _fnd_dst_clean:
+            io.log_info('[FREEZE] 只训练后处理：dst 侧随机扭曲已关闭（src 仍随机扭曲），便于观察效果')
         random_occlusion_dst = False if _freeze_dst_branch else random_occlusion
         random_noise_dst = False if _freeze_dst_branch else random_noise
         random_hsv_power_dst = 0.0 if _freeze_dst_branch else random_hsv_power
