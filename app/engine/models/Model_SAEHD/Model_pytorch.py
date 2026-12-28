@@ -3049,16 +3049,17 @@ class SAEHDModel(ModelBase):
         if not skip_dst:
             dst_loss = dst_loss + mse(target_dstm, pred_dst_dstm, 10)
 
-        # ---- 高频细节 L1（-c 分支试验）：pred 与 target 的 3×3 高通残差之差 ----
-        # （3×3：比 7×7 放宽一档，允许更粗一级的细节/边缘参与增强；仍不能平移整体颜色）
+        # ---- 高频细节 L1（-c 分支试验）：pred 与 target 的 9×9 高通残差之差 ----
+        # （9×9：窗口更大 → 截止频率更低，允许更粗一级的细节/局部对比参与增强；
+        #   DC 响应仍为 0，不能整体平移颜色）
         # detail_pre_power：对「增强前」decoder 原始输出也加同样的高频 L1，
         # 强迫 decoder 自己把高频做对，而不是靠 DetailHead 补（防止偷懒）。
         _hf_w = float(getattr(self, 'detail_hf_power', 0.0) or 0.0)
         _pre_w = float(getattr(self, 'detail_pre_power', 0.0) or 0.0)
         if _hf_w > 0.0 or _pre_w > 0.0:
             def _hp7(x):
-                xp = torch.nn.functional.pad(x, (1, 1, 1, 1), mode='reflect')
-                return x - torch.nn.functional.avg_pool2d(xp, kernel_size=3, stride=1)
+                xp = torch.nn.functional.pad(x, (4, 4, 4, 4), mode='reflect')
+                return x - torch.nn.functional.avg_pool2d(xp, kernel_size=9, stride=1)
 
             def _hf_l1(pred_i, tgt_i, mask_i):
                 d_hf = (_hp7(pred_i) - _hp7(tgt_i)).abs().mean(dim=1)
