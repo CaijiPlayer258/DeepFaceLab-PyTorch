@@ -866,19 +866,16 @@ class SAEHDModel(ModelBase):
         return fuser(skips)
 
     def _detail_delta(self, target, pre, mask=None):
-        """分支 A：Δ_hp = 高通(target - decoder 原始输出)。
+        """分支 A（无高通）：Δ = target - decoder 原始输出（全频差异）。
 
-        这是「AE 丢掉的那部分细节」：去掉 9×9 局部均值后只剩高频差异
-        （颜色/亮度等低频误差不进入增强输入）。训练时 target 用干净目标，
-        merge 时 target 用 dst 输入原图；供 DetailHead 学习如何把 Δ 应用到
-        同姿态的 decoder 输出（swap）上，而不是直接照抄原图。
+        颜色改不改不重要，保留完整差异：高频纹理 + 低频颜色/亮度都交给
+        DetailHead 学习如何应用到同姿态的 decoder 输出（swap）上；
+        mask 内生效。
         """
         try:
             if target is None or pre is None:
                 return None
             d = (target - pre).detach()
-            xp = torch.nn.functional.pad(d, (4, 4, 4, 4), mode='reflect')
-            d = d - torch.nn.functional.avg_pool2d(xp, kernel_size=9, stride=1)
             if mask is not None:
                 m = mask.detach()
                 if m.dim() == 3:
