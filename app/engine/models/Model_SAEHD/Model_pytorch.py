@@ -1282,6 +1282,13 @@ class SAEHDModel(ModelBase):
             self.detail_hf_power = 0.0
         if self.detail_enhance and self.detail_hf_power > 0.0:
             io.log_info('[SKIP] 细节高频监督：detail_hf_power=%.2f' % self.detail_hf_power)
+        # 增强前（decoder 原始输出）的高频监督：防止 decoder 偷懒把高频全交给 DetailHead
+        try:
+            self.detail_pre_power = max(0.0, float(self.options.get('detail_pre_power', 0.0)))
+        except Exception:
+            self.detail_pre_power = 0.0
+        if self.detail_enhance and self.detail_pre_power > 0.0:
+            io.log_info('[SKIP] 增强前 decoder 监督：detail_pre_power=%.2f' % self.detail_pre_power)
 
         # build model
         input_ch = 3
@@ -2515,17 +2522,21 @@ class SAEHDModel(ModelBase):
         _ds = getattr(self, 'detail_src', None)
         _dd = getattr(self, 'detail_dst', None)
         pred_src_src, pred_src_srcm = self.decoder_src(src_code, _fs_s)
+        pred_src_src_pre = pred_src_src          # 增强前（decoder 原始输出）
         pred_src_src = self._detail(_ds, pred_src_src)
         pred_dst_dst, pred_dst_dstm = self.decoder_dst(dst_code, _fd_d)
+        pred_dst_dst_pre = pred_dst_dst
         pred_dst_dst = self._detail(_dd, pred_dst_dst)
         # 换脸输出（pred_src_dst / _no_code_grad）只被 face_style / bg_style 使用。
         # 两个 style 都为 0 时（默认配置）任何 loss 都不会读它们 —— 属于纯死算，
         # 每步白跑两次 decoder 前向。按需计算可省掉约一半解码器前向。
         if need_swap:
             pred_src_dst, pred_src_dstm = self.decoder_src(dst_code, _fs_d)
+            pred_src_dst_pre = pred_src_dst
             pred_src_dst = self._detail(_ds, pred_src_dst)
         else:
             pred_src_dst, pred_src_dstm = None, None
+            pred_src_dst_pre = None
         if need_swap_ng:
             _fs_det = self._skip_delta(getattr(self, 'skip_src', None), _sk_dst, detach=True)
             pred_src_dst_no_code_grad, _ = self.decoder_src(dst_code.detach(), _fs_det)
@@ -2543,6 +2554,10 @@ class SAEHDModel(ModelBase):
             'pred_src_dst': pred_src_dst,
             'pred_src_dstm': pred_src_dstm,
             'pred_src_dst_no_code_grad': pred_src_dst_no_code_grad,
+            # 增强前（DetailHead 之前）的 decoder 原始输出，供 detail_pre 监督用
+            'pred_src_src_pre': pred_src_src_pre,
+            'pred_dst_dst_pre': pred_dst_dst_pre,
+            'pred_src_dst_pre': pred_src_dst_pre,
         }
 
     def _forward_df_src_only(self, warped_src):
@@ -2552,11 +2567,13 @@ class SAEHDModel(ModelBase):
         src_code = self.inter(_e)
         _sa = self._skip_delta(getattr(self, 'skip_src', None), _sk)
         pred_src_src, pred_src_srcm = self.decoder_src(src_code, _sa)
+        pred_src_src_pre = pred_src_src
         pred_src_src = self._detail(getattr(self, 'detail_src', None), pred_src_src)
         return {
             'src_code': src_code,
             'pred_src_src': pred_src_src,
             'pred_src_srcm': pred_src_srcm,
+            'pred_src_src_pre': pred_src_src_pre,
         }
 
     def _forward_dst_only(self, warped_dst):
@@ -2574,6 +2591,7 @@ class SAEHDModel(ModelBase):
             dst_code = self.inter(_e)
             _sd = self._skip_delta(getattr(self, 'skip_dst', None), _sk)
             pred_dst_dst, pred_dst_dstm = self.decoder_dst(dst_code, _sd)
+            pred_dst_dst_pre = pred_dst_dst
             pred_dst_dst = self._detail(getattr(self, 'detail_dst', None), pred_dst_dst)
         else:
             # LIAE：decoder 输入是 [inter_B(code), inter_AB(code)] 拼起来，
@@ -2583,11 +2601,13 @@ class SAEHDModel(ModelBase):
             _b = self.inter_B(dst_code)
             _sf = self._skip_delta(getattr(self, 'skip_fuse', None), _sk)
             pred_dst_dst, pred_dst_dstm = self.decoder(torch.cat([_b, _ab], 1), _sf)
+            pred_dst_dst_pre = pred_dst_dst
             pred_dst_dst = self._detail(getattr(self, 'detail_head', None), pred_dst_dst)
         return {
             'dst_code': dst_code,
             'pred_dst_dst': pred_dst_dst,
             'pred_dst_dstm': pred_dst_dstm,
+            'pred_dst_dst_pre': pred_dst_dst_pre,
         }
 
     def _forward_liae(self, warped_src, warped_dst, need_swap=True, need_swap_ng=True):
@@ -2622,15 +2642,19 @@ class SAEHDModel(ModelBase):
         _fs_s = self._skip_delta(getattr(self, 'skip_fuse', None), _sk_src)
         _fs_d = self._skip_delta(getattr(self, 'skip_fuse', None), _sk_dst)
         pred_src_src, pred_src_srcm = self.decoder(src_code_cat, _fs_s)
+        pred_src_src_pre = pred_src_src
         pred_src_src = self._detail(_fh, pred_src_src)
         pred_dst_dst, pred_dst_dstm = self.decoder(dst_code_cat, _fs_d)
+        pred_dst_dst_pre = pred_dst_dst
         pred_dst_dst = self._detail(_fh, pred_dst_dst)
         # 同 _forward_df：只在 face_style / bg_style 需要时才计算换脸输出
         if need_swap:
             pred_src_dst, pred_src_dstm = self.decoder(src_dst_code_cat, _fs_d)
+            pred_src_dst_pre = pred_src_dst
             pred_src_dst = self._detail(_fh, pred_src_dst)
         else:
             pred_src_dst, pred_src_dstm = None, None
+            pred_src_dst_pre = None
         if need_swap_ng:
             _fs_det = self._skip_delta(getattr(self, 'skip_fuse', None), _sk_dst, detach=True)
             pred_src_dst_no_code_grad, _ = self.decoder(src_dst_code_cat.detach(), _fs_det)
@@ -2648,6 +2672,9 @@ class SAEHDModel(ModelBase):
             'pred_src_dst': pred_src_dst,
             'pred_src_dstm': pred_src_dstm,
             'pred_src_dst_no_code_grad': pred_src_dst_no_code_grad,
+            'pred_src_src_pre': pred_src_src_pre,
+            'pred_dst_dst_pre': pred_dst_dst_pre,
+            'pred_src_dst_pre': pred_src_dst_pre,
         }
 
     # --- losses ---
@@ -3006,8 +3033,11 @@ class SAEHDModel(ModelBase):
 
         # ---- 高频细节 L1（-c 分支试验）：pred 与 target 的 3×3 高通残差之差 ----
         # （3×3：比 7×7 放宽一档，允许更粗一级的细节/边缘参与增强；仍不能平移整体颜色）
+        # detail_pre_power：对「增强前」decoder 原始输出也加同样的高频 L1，
+        # 强迫 decoder 自己把高频做对，而不是靠 DetailHead 补（防止偷懒）。
         _hf_w = float(getattr(self, 'detail_hf_power', 0.0) or 0.0)
-        if _hf_w > 0.0:
+        _pre_w = float(getattr(self, 'detail_pre_power', 0.0) or 0.0)
+        if _hf_w > 0.0 or _pre_w > 0.0:
             def _hp7(x):
                 xp = torch.nn.functional.pad(x, (1, 1, 1, 1), mode='reflect')
                 return x - torch.nn.functional.avg_pool2d(xp, kernel_size=3, stride=1)
@@ -3020,9 +3050,18 @@ class SAEHDModel(ModelBase):
                 m_i = m_i.clamp(0.0, 1.0)
                 return (d_hf * m_i).sum(dim=[1, 2]) / m_i.sum(dim=[1, 2]).clamp_min(1.0)
 
-            src_loss = src_loss + _p('detail_hf', _hf_l1(pred_src_src, target_src, target_srcm) * _hf_w)
-            if not skip_dst:
-                dst_loss = dst_loss + _p('detail_hf', _hf_l1(pred_dst_dst, target_dst, target_dstm) * _hf_w)
+            if _hf_w > 0.0:
+                src_loss = src_loss + _p('detail_hf', _hf_l1(pred_src_src, target_src, target_srcm) * _hf_w)
+                if not skip_dst:
+                    dst_loss = dst_loss + _p('detail_hf', _hf_l1(pred_dst_dst, target_dst, target_dstm) * _hf_w)
+            if _pre_w > 0.0:
+                _pre_s = fw.get('pred_src_src_pre') if isinstance(fw, dict) else None
+                if _pre_s is not None:
+                    src_loss = src_loss + _p('detail_pre', _hf_l1(_pre_s, target_src, target_srcm) * _pre_w)
+                if not skip_dst:
+                    _pre_d = fw.get('pred_dst_dst_pre') if isinstance(fw, dict) else None
+                    if _pre_d is not None:
+                        dst_loss = dst_loss + _p('detail_pre', _hf_l1(_pre_d, target_dst, target_dstm) * _pre_w)
 
         # ---- 边缘强化 ----
         # 用**模型自己的遮罩**把 pred 直接 overlay 合成回原图，再与原图比：
