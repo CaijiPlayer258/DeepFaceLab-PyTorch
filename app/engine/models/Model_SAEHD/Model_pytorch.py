@@ -865,10 +865,38 @@ class SAEHDModel(ModelBase):
             return fuser({k: v.detach() for k, v in skips.items()})
         return fuser(skips)
 
+    def _detail_delta(self, target, pre, mask=None):
+        """分支 A：Δ_hp = 高通(target - decoder 原始输出)。
+
+        这是「AE 丢掉的那部分细节」：去掉 9×9 局部均值后只剩高频差异
+        （颜色/亮度等低频误差不进入增强输入）。训练时 target 用干净目标，
+        merge 时 target 用 dst 输入原图；供 DetailHead 学习如何把 Δ 应用到
+        同姿态的 decoder 输出（swap）上，而不是直接照抄原图。
+        """
+        try:
+            if target is None or pre is None:
+                return None
+            d = (target - pre).detach()
+            xp = torch.nn.functional.pad(d, (4, 4, 4, 4), mode='reflect')
+            d = d - torch.nn.functional.avg_pool2d(xp, kernel_size=9, stride=1)
+            if mask is not None:
+                m = mask.detach()
+                if m.dim() == 3:
+                    m = m.unsqueeze(1)
+                if m.shape[-2:] != d.shape[-2:]:
+                    m = torch.nn.functional.interpolate(
+                        m, size=d.shape[-2:], mode='bilinear', align_corners=False)
+                if m.shape[1] != d.shape[1]:
+                    m = m.expand(-1, d.shape[1], -1, -1)
+                d = d * m.clamp(0.0, 1.0)
+            return d
+        except Exception:
+            return None
+
     def _detail(self, head, img, mask=None, feat=None, in_img=None):
         if head is None:
             return img
-        # 条件输入：输入图像 in_img + 预测遮罩（detach）+ CoordConv + decoder 特征（feat）
+        # 条件输入（分支 A）：Δ_hp 差异图 in_img + 预测遮罩（detach）+ CoordConv + decoder 特征
         _cm = mask.detach() if mask is not None else None
         try:
             out = head(img, cond_mask=_cm, feat=feat, cond_img=in_img)
@@ -2545,7 +2573,8 @@ class SAEHDModel(ModelBase):
         pass
 
     # --- core forward helpers ---
-    def _forward_df(self, warped_src, warped_dst, need_swap=True, need_swap_ng=True):
+    def _forward_df(self, warped_src, warped_dst, need_swap=True, need_swap_ng=True,
+                    target_src=None, target_dst=None):
         _dbg = os.environ.get("DFL_DEBUG_NAN")
         def _chk(tag, t):
             if not _dbg or not torch.is_tensor(t) or not t.is_floating_point():
@@ -2596,24 +2625,30 @@ class SAEHDModel(ModelBase):
         _dd = getattr(self, 'detail_dst', None)
         pred_src_src, pred_src_srcm, _fs_s_feat = self.decoder_src(src_code, _fs_s, return_feat=True)
         pred_src_src_pre = pred_src_src          # 增强前（decoder 原始输出）
-        pred_src_src = self._detail(_ds, pred_src_src, pred_src_srcm, _fs_s_feat, warped_src)
+        _delta_s = (self._detail_delta(target_src if target_src is not None else warped_src,
+                                       pred_src_src_pre, pred_src_srcm)
+                    if _ds is not None else None)
+        pred_src_src = self._detail(_ds, pred_src_src, pred_src_srcm, _fs_s_feat, _delta_s)
         pred_dst_dst, pred_dst_dstm, _fd_d_feat = self.decoder_dst(dst_code, _fd_d, return_feat=True)
         pred_dst_dst_pre = pred_dst_dst
-        pred_dst_dst = self._detail(_dd, pred_dst_dst, pred_dst_dstm, _fd_d_feat, warped_dst)
+        _delta_d = (self._detail_delta(target_dst if target_dst is not None else warped_dst,
+                                       pred_dst_dst_pre, pred_dst_dstm)
+                    if _dd is not None else None)
+        pred_dst_dst = self._detail(_dd, pred_dst_dst, pred_dst_dstm, _fd_d_feat, _delta_d)
         # 换脸输出（pred_src_dst / _no_code_grad）只被 face_style / bg_style 使用。
         # 两个 style 都为 0 时（默认配置）任何 loss 都不会读它们 —— 属于纯死算，
         # 每步白跑两次 decoder 前向。按需计算可省掉约一半解码器前向。
         if need_swap:
             pred_src_dst, pred_src_dstm, _swp_feat = self.decoder_src(dst_code, _fs_d, return_feat=True)
             pred_src_dst_pre = pred_src_dst
-            pred_src_dst = self._detail(_ds, pred_src_dst, pred_src_dstm, _swp_feat, warped_dst)
+            pred_src_dst = self._detail(_ds, pred_src_dst, pred_src_dstm, _swp_feat, _delta_d)
         else:
             pred_src_dst, pred_src_dstm = None, None
             pred_src_dst_pre = None
         if need_swap_ng:
             _fs_det = self._skip_delta(getattr(self, 'skip_src', None), _sk_dst, detach=True)
             pred_src_dst_no_code_grad, _sdng_m, _ng_feat = self.decoder_src(dst_code.detach(), _fs_det, return_feat=True)
-            pred_src_dst_no_code_grad = self._detail(_ds, pred_src_dst_no_code_grad, _sdng_m, _ng_feat, warped_dst)
+            pred_src_dst_no_code_grad = self._detail(_ds, pred_src_dst_no_code_grad, _sdng_m, _ng_feat, _delta_d)
         else:
             pred_src_dst_no_code_grad = None
 
@@ -2633,7 +2668,7 @@ class SAEHDModel(ModelBase):
             'pred_src_dst_pre': pred_src_dst_pre,
         }
 
-    def _forward_df_src_only(self, warped_src):
+    def _forward_df_src_only(self, warped_src, target_src=None):
         """冻结 decoder_dst 时的训练前向：只跑 src 分支（encoder+inter+decoder_src），
         完全跳过 dst 前向，反向也只经过 src 分支（真正提速）。预览走 AE_view 不受影响。"""
         _e, _sk = self._encode_with_skips(warped_src)
@@ -2641,7 +2676,11 @@ class SAEHDModel(ModelBase):
         _sa = self._skip_delta(getattr(self, 'skip_src', None), _sk)
         pred_src_src, pred_src_srcm, _sa_feat = self.decoder_src(src_code, _sa, return_feat=True)
         pred_src_src_pre = pred_src_src
-        pred_src_src = self._detail(getattr(self, 'detail_src', None), pred_src_src, pred_src_srcm, _sa_feat, warped_src)
+        _dh_s = getattr(self, 'detail_src', None)
+        _delta_s = (self._detail_delta(target_src if target_src is not None else warped_src,
+                                       pred_src_src_pre, pred_src_srcm)
+                    if _dh_s is not None else None)
+        pred_src_src = self._detail(_dh_s, pred_src_src, pred_src_srcm, _sa_feat, _delta_s)
         return {
             'src_code': src_code,
             'pred_src_src': pred_src_src,
@@ -2649,7 +2688,7 @@ class SAEHDModel(ModelBase):
             'pred_src_src_pre': pred_src_src_pre,
         }
 
-    def _forward_dst_only(self, warped_dst):
+    def _forward_dst_only(self, warped_dst, target_dst=None):
         """只跑 dst 分支（DFL_SPLIT_BRANCH 用）。
 
         拆两支路的目的是**错开激活峰值**：原来一次前向把 src 和 dst 都算完再
@@ -2665,7 +2704,11 @@ class SAEHDModel(ModelBase):
             _sd = self._skip_delta(getattr(self, 'skip_dst', None), _sk)
             pred_dst_dst, pred_dst_dstm, _sd_feat = self.decoder_dst(dst_code, _sd, return_feat=True)
             pred_dst_dst_pre = pred_dst_dst
-            pred_dst_dst = self._detail(getattr(self, 'detail_dst', None), pred_dst_dst, pred_dst_dstm, _sd_feat, warped_dst)
+            _dh_d = getattr(self, 'detail_dst', None)
+            _delta_d = (self._detail_delta(target_dst if target_dst is not None else warped_dst,
+                                           pred_dst_dst_pre, pred_dst_dstm)
+                        if _dh_d is not None else None)
+            pred_dst_dst = self._detail(_dh_d, pred_dst_dst, pred_dst_dstm, _sd_feat, _delta_d)
         else:
             # LIAE：decoder 输入是 [inter_B(code), inter_AB(code)] 拼起来，
             # 但单独跑 dst 时我们只需要 dst→dst 那一路，用 inter_AB 的输出拼自己。
@@ -2675,7 +2718,11 @@ class SAEHDModel(ModelBase):
             _sf = self._skip_delta(getattr(self, 'skip_fuse', None), _sk)
             pred_dst_dst, pred_dst_dstm, _l_feat = self.decoder(torch.cat([_b, _ab], 1), _sf, return_feat=True)
             pred_dst_dst_pre = pred_dst_dst
-            pred_dst_dst = self._detail(getattr(self, 'detail_head', None), pred_dst_dst, pred_dst_dstm, _l_feat, warped_dst)
+            _dh_d = getattr(self, 'detail_head', None)
+            _delta_d = (self._detail_delta(target_dst if target_dst is not None else warped_dst,
+                                           pred_dst_dst_pre, pred_dst_dstm)
+                        if _dh_d is not None else None)
+            pred_dst_dst = self._detail(_dh_d, pred_dst_dst, pred_dst_dstm, _l_feat, _delta_d)
         return {
             'dst_code': dst_code,
             'pred_dst_dst': pred_dst_dst,
@@ -2683,7 +2730,8 @@ class SAEHDModel(ModelBase):
             'pred_dst_dst_pre': pred_dst_dst_pre,
         }
 
-    def _forward_liae(self, warped_src, warped_dst, need_swap=True, need_swap_ng=True):
+    def _forward_liae(self, warped_src, warped_dst, need_swap=True, need_swap_ng=True,
+                      target_src=None, target_dst=None):
         _dbg = os.environ.get("DFL_DEBUG_NAN")
         if _dbg:
             for _n, _t in (("warped_src", warped_src), ("warped_dst", warped_dst)):
@@ -2716,22 +2764,28 @@ class SAEHDModel(ModelBase):
         _fs_d = self._skip_delta(getattr(self, 'skip_fuse', None), _sk_dst)
         pred_src_src, pred_src_srcm, _f_s_feat = self.decoder(src_code_cat, _fs_s, return_feat=True)
         pred_src_src_pre = pred_src_src
-        pred_src_src = self._detail(_fh, pred_src_src, pred_src_srcm, _f_s_feat, warped_src)
+        _delta_s = (self._detail_delta(target_src if target_src is not None else warped_src,
+                                       pred_src_src_pre, pred_src_srcm)
+                    if _fh is not None else None)
+        pred_src_src = self._detail(_fh, pred_src_src, pred_src_srcm, _f_s_feat, _delta_s)
         pred_dst_dst, pred_dst_dstm, _f_d_feat = self.decoder(dst_code_cat, _fs_d, return_feat=True)
         pred_dst_dst_pre = pred_dst_dst
-        pred_dst_dst = self._detail(_fh, pred_dst_dst, pred_dst_dstm, _f_d_feat, warped_dst)
+        _delta_d = (self._detail_delta(target_dst if target_dst is not None else warped_dst,
+                                       pred_dst_dst_pre, pred_dst_dstm)
+                    if _fh is not None else None)
+        pred_dst_dst = self._detail(_fh, pred_dst_dst, pred_dst_dstm, _f_d_feat, _delta_d)
         # 同 _forward_df：只在 face_style / bg_style 需要时才计算换脸输出
         if need_swap:
             pred_src_dst, pred_src_dstm, _f_swp_feat = self.decoder(src_dst_code_cat, _fs_d, return_feat=True)
             pred_src_dst_pre = pred_src_dst
-            pred_src_dst = self._detail(_fh, pred_src_dst, pred_src_dstm, _f_swp_feat, warped_dst)
+            pred_src_dst = self._detail(_fh, pred_src_dst, pred_src_dstm, _f_swp_feat, _delta_d)
         else:
             pred_src_dst, pred_src_dstm = None, None
             pred_src_dst_pre = None
         if need_swap_ng:
             _fs_det = self._skip_delta(getattr(self, 'skip_fuse', None), _sk_dst, detach=True)
             pred_src_dst_no_code_grad, _ng_m, _f_ng_feat = self.decoder(src_dst_code_cat.detach(), _fs_det, return_feat=True)
-            pred_src_dst_no_code_grad = self._detail(_fh, pred_src_dst_no_code_grad, _ng_m, _f_ng_feat, warped_dst)
+            pred_src_dst_no_code_grad = self._detail(_fh, pred_src_dst_no_code_grad, _ng_m, _f_ng_feat, _delta_d)
         else:
             pred_src_dst_no_code_grad = None
 
@@ -3423,7 +3477,7 @@ class SAEHDModel(ModelBase):
 
         # ---- 趟 1：src ----
         with _ac:
-            _fw_s = self._forward_df_src_only(warped_src)
+            _fw_s = self._forward_df_src_only(warped_src, target_src)
         _fw_s = {k: (v.float() if isinstance(v, torch.Tensor) and v.is_floating_point()
                      and v.dtype != torch.float32 else v) for k, v in _fw_s.items()}
         # 返回顺序是 (src_loss, dst_loss, extra_style, extra_masked_gan, parts)。
@@ -3444,7 +3498,7 @@ class SAEHDModel(ModelBase):
 
         # ---- 趟 2：dst ----（src 的激活到这里已经释放）
         with _ac:
-            _fw_d = self._forward_dst_only(warped_dst)
+            _fw_d = self._forward_dst_only(warped_dst, target_dst)
         _fw_d = {k: (v.float() if isinstance(v, torch.Tensor) and v.is_floating_point()
                      and v.dtype != torch.float32 else v) for k, v in _fw_d.items()}
         _dv, _z4, _z5, _pd = self._dst_only_losses(target_dst, target_dstm, _fw_d)
@@ -3609,7 +3663,7 @@ class SAEHDModel(ModelBase):
         with torch.cuda.amp.autocast(dtype=self._prec.autocast_dtype,
                             enabled=self._prec.autocast_dtype is not None):
             if _src_only:
-                fw = self._forward_df_src_only(warped_src)
+                fw = self._forward_df_src_only(warped_src, target_src)
             else:
                 if 'df' in self.archi_type:
                     fw_fn = self._forward_df
@@ -3620,9 +3674,11 @@ class SAEHDModel(ModelBase):
                     fw = torch.utils.checkpoint.checkpoint(
                         fw_fn, warped_src, warped_dst,
                         need_swap=_need_swap, need_swap_ng=_need_swap_ng,
+                        target_src=target_src, target_dst=target_dst,
                         use_reentrant=False)
                 else:
-                    fw = fw_fn(warped_src, warped_dst, _need_swap, _need_swap_ng)
+                    fw = fw_fn(warped_src, warped_dst, _need_swap, _need_swap_ng,
+                               target_src, target_dst)
 
         # ★ 损失计算一律在 fp32 下做。
         #
@@ -4111,11 +4167,11 @@ class SAEHDModel(ModelBase):
         _need_swap = (not _src_only) and (_face_style_on or _bg_style_on or (self._id_power() > 0.0 and _ID_LOSS_SWAP))
         _need_swap_ng = (not _src_only) and _face_style_on
         if _src_only:
-            fw = self._forward_df_src_only(warped_src)
+            fw = self._forward_df_src_only(warped_src, target_src)
         elif 'df' in self.archi_type:
-            fw = self._forward_df(warped_src, warped_dst, _need_swap, _need_swap_ng)
+            fw = self._forward_df(warped_src, warped_dst, _need_swap, _need_swap_ng, target_src, target_dst)
         else:
-            fw = self._forward_liae(warped_src, warped_dst, _need_swap, _need_swap_ng)
+            fw = self._forward_liae(warped_src, warped_dst, _need_swap, _need_swap_ng, target_src, target_dst)
 
         # losses
         src_loss_vec, dst_loss_vec, extra_style_loss, extra_masked_gan_loss, _loss_parts = self._recon_losses(
@@ -4385,7 +4441,7 @@ class SAEHDModel(ModelBase):
             for nm, m in saved.items():
                 setattr(self, nm, m)
 
-    def AE_view(self, in_src, in_dst, want_pre=False):
+    def AE_view(self, in_src, in_dst, want_pre=False, target_src=None, target_dst=None):
         """跑一遍前向，供预览使用。
 
         传入的是**训练输入**（generator 的 warped 输出，可能已含随机扭曲 / 随机遮挡 /
@@ -4403,16 +4459,16 @@ class SAEHDModel(ModelBase):
             # 预览要用 pred_src_dst（SD 列），但不用 pred_src_dst_no_code_grad
             if self.options.get('eager_mode', False):
                 if 'df' in self.archi_type:
-                    fw = self._forward_df(in_src, in_dst, True, False)
+                    fw = self._forward_df(in_src, in_dst, True, False, target_src, target_dst)
                 else:
-                    fw = self._forward_liae(in_src, in_dst, True, False)
+                    fw = self._forward_liae(in_src, in_dst, True, False, target_src, target_dst)
             else:
                 with torch.cuda.amp.autocast(dtype=self._prec.autocast_dtype,
                             enabled=self._prec.autocast_dtype is not None):
                     if 'df' in self.archi_type:
-                        fw = self._forward_df(in_src, in_dst, True, False)
+                        fw = self._forward_df(in_src, in_dst, True, False, target_src, target_dst)
                     else:
-                        fw = self._forward_liae(in_src, in_dst, True, False)
+                        fw = self._forward_liae(in_src, in_dst, True, False, target_src, target_dst)
 
         pred_src_src = fw['pred_src_src'].detach().cpu().float().numpy()
         pred_src_srcm = fw['pred_src_srcm'].detach().cpu().float().numpy()
@@ -4462,7 +4518,8 @@ class SAEHDModel(ModelBase):
         disp_dst = _db[_clean_i] if (_clean_i is not None and len(_db) > _clean_i) else target_dst
 
         # 预测输入改用「训练输入」(warped：已含随机扭曲/遮挡/噪点)，对齐原版 DFL；预览会差一点但更真实。S/D 参照仍取干净目标图。
-        _ae_ret = list(self.AE_view(warped_src, warped_dst, want_pre=True))
+        _ae_ret = list(self.AE_view(warped_src, warped_dst, want_pre=True,
+                                     target_src=target_src, target_dst=target_dst))
         _pre_views = _ae_ret.pop() if len(_ae_ret) > 6 else None
         _ae_out = _ae_ret
         S, D = [np.clip(nn.to_data_format(x, 'NHWC', self.model_data_format), 0.0, 1.0) for x in (disp_src, disp_dst)]
@@ -4774,8 +4831,9 @@ class SAEHDModel(ModelBase):
                 _fs = self._skip_delta(getattr(self, 'skip_src', None), _sk)
                 _fd = self._skip_delta(getattr(self, 'skip_dst', None), _sk)
                 pred_src_dst, pred_src_dstm, _mf_feat = self.decoder_src(dst_code, _fs, return_feat=True)
-                _, pred_dst_dstm = self.decoder_dst(dst_code, _fd)
-                pred_src_dst = self._detail(getattr(self, 'detail_src', None), pred_src_dst, pred_src_dstm, _mf_feat, warped_dst)
+                pred_dst_dst_pre, pred_dst_dstm = self.decoder_dst(dst_code, _fd)
+                _delta_d = self._detail_delta(warped_dst, pred_dst_dst_pre, pred_src_dstm)
+                pred_src_dst = self._detail(getattr(self, 'detail_src', None), pred_src_dst, pred_src_dstm, _mf_feat, _delta_d)
             else:
                 dst_code = _e
                 dst_inter_b = self.inter_B(dst_code)
@@ -4784,8 +4842,9 @@ class SAEHDModel(ModelBase):
                 src_dst_code_cat = torch.cat([dst_inter_ab, dst_inter_ab], dim=1)
                 _sf = self._skip_delta(getattr(self, 'skip_fuse', None), _sk)
                 pred_src_dst, pred_src_dstm, _mf_feat = self.decoder(src_dst_code_cat, _sf, return_feat=True)
-                _, pred_dst_dstm = self.decoder(dst_code_cat, _sf)
-                pred_src_dst = self._detail(getattr(self, 'detail_head', None), pred_src_dst, pred_src_dstm, _mf_feat, warped_dst)
+                pred_dst_dst_pre, pred_dst_dstm = self.decoder(dst_code_cat, _sf)
+                _delta_d = self._detail_delta(warped_dst, pred_dst_dst_pre, pred_src_dstm)
+                pred_src_dst = self._detail(getattr(self, 'detail_head', None), pred_src_dst, pred_src_dstm, _mf_feat, _delta_d)
 
         return (
             pred_src_dst.detach().cpu().numpy(),

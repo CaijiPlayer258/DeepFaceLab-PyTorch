@@ -721,7 +721,8 @@ class DeepFakeArchi(ArchiBase):
             class DetailHead(nn.ModelBase):
                 """解码器输出之后的残差增强头（B 方案 + 条件输入，约 12 万参数）。
 
-                输入：RGB 图(3) + 输入图像(3) + 预测遮罩(1) + CoordConv x/y(2) + decoder 特征(cond_ch)
+                输入：RGB 图(3) + 差分图 Δ_hp(3)（分支 A：高通(target - decoder输出)）
+                     + 预测遮罩(1) + CoordConv x/y(2) + decoder 特征(cond_ch)
                 局部：48 通道 3×3 卷积栈（空洞 d=2/4 扩大感受野到约 21×21）
                 全局：可学习材质码（64）+ 当前图全局上下文 → FiLM (γ, β) 调制
                 最后一层 1×1 和 film2 零初始化 → 起点恒等。
