@@ -1256,7 +1256,7 @@ class SAEHDModel(ModelBase):
         _fnd_dst_clean = (bool(self.options.get('freeze_non_detail', False))
                           and str(archi_mod).strip().lower() == 'c')
         random_warp_dst = False if (_freeze_dst_branch or _fnd_dst_clean) else random_warp
-        if _fnd_dst_clean:
+        if _fnd_dst_clean and random_warp:
             io.log_info('[FREEZE] 只训练后处理：dst 侧随机扭曲已关闭（src 仍随机扭曲），便于观察效果')
         random_occlusion_dst = False if _freeze_dst_branch else random_occlusion
         random_noise_dst = False if _freeze_dst_branch else random_noise
