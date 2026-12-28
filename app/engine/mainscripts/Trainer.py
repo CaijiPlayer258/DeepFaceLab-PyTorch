@@ -602,8 +602,11 @@ def trainerThread (s2c, c2s, e,
                                 _o = getattr(model, _on, None)
                                 if _o is None:
                                     continue
+                                # 判别器不跟主模型一起放大 lr（封顶 3e-4）：否则 D 迅速变强
+                                # → GAN 项压过重建 → 残差爆掉
+                                _v = v if _on == 'src_dst_opt' else min(float(v), 3e-4)
                                 try:
-                                    _o.lr = v
+                                    _o.lr = _v
                                 except Exception:
                                     pass
                                 try:
@@ -611,7 +614,7 @@ def trainerThread (s2c, c2s, e,
                                     if _lc is not None and hasattr(_lc, 'fill_'):
                                         import torch as _torch
                                         with _torch.no_grad():
-                                            _lc.fill_(v)
+                                            _lc.fill_(_v)
                                 except Exception:
                                     pass
                                 try:

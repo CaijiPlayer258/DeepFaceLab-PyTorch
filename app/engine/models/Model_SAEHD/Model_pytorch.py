@@ -3857,7 +3857,9 @@ class SAEHDModel(ModelBase):
                 F.binary_cross_entropy_with_logits(pred_d1_raw, torch.ones_like(pred_d1_raw))
                 + F.binary_cross_entropy_with_logits(pred_d2_raw, torch.ones_like(pred_d2_raw))
             )
-            G_loss = G_loss + self.gan_power * torch.clamp(G_gan_loss, max=20.0)
+            # clamp 上限 20→4：D 变强时 GAN 项最多 0.1×4=0.4，别压过重建项（0.25）
+            # 把 detail 残差推爆（lr 提 3 倍那次就是这么雪崩的）
+            G_loss = G_loss + self.gan_power * torch.clamp(G_gan_loss, max=4.0)
             gan_loss_val = float(D_gan_measured.detach().cpu())
             # 注意：这里是 _loss_parts（_recon_losses 返回的），不是 _recon_losses
             # 内部的 _parts —— 那个是局部变量，这里取不到。

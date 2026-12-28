@@ -760,10 +760,17 @@ class DeepFakeArchi(ArchiBase):
                     _g = x.mean(dim=(2, 3), keepdim=True)
                     _code = self.mat(_ones) + self.gproj(_g)
                     _code = act(self.film1(_code), 0.1)
-                    _gamma, _beta = self.film2(_code).split(C, dim=1)
+                    _gamma_raw, _beta_raw = self.film2(_code).split(C, dim=1)
+                    # FiLM 限幅：γ∈[-0.5,0.5]（x 最多 ×1.5 / ×0.5），β∈[-0.5,0.5]
+                    # → 防止高 lr 下乘性调制把特征幅度放大到发散
+                    _gamma = 0.5 * torch.tanh(_gamma_raw)
+                    _beta = 0.5 * torch.tanh(_beta_raw)
                     x = x * (1.0 + _gamma) + _beta
                     x = self.c6(x); x = act(x, 0.1)
                     d = self.c7(x)
+                    # 残差软限幅 ±0.15：即使梯度异常也不会把像素推到饱和区炸图
+                    _DMAX = 0.15
+                    d = _DMAX * torch.tanh(d / _DMAX)
                     # 全频残差；遮罩门控仍由外部 Model_pytorch._detail 负责
                     return torch.clamp(img + d, 0.0, 1.0)
 
