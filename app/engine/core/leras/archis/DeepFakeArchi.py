@@ -563,7 +563,7 @@ class DeepFakeArchi(ArchiBase):
 
 
 
-                def forward(self, z, skip_add=None):
+                def forward(self, z, skip_add=None, return_feat=False):
                     # skip_add: {阶段名: delta}（由外部的 SkipFusion 模块算出，残差加法注入）
                     #   no-t: r0=52 级 / r1=104 级 / r2=208 级
                     #   t   : r1=52 级 / r2=104 级 / r3=208 级
@@ -610,6 +610,7 @@ class DeepFakeArchi(ArchiBase):
                         # 只在 fp16 档生效（bf16/fp32 下 _fp16_clamp 是恒等）。
                         x = _fp16_clamp(x)
 
+                    _feat = x      # 归一化/输出前的高分辨率特征（供 DetailHead 条件输入）
                     _t32 = _in_fp16_autocast()
                     with (_no_autocast() if _t32 else nullcontext()):
                         if _t32:
@@ -657,6 +658,8 @@ class DeepFakeArchi(ArchiBase):
                         x = x.to(torch.float32)
                         m = m.to(torch.float32)
 
+                    if return_feat:
+                        return x, m, _feat
                     return x, m
 
             class SkipFusion(nn.ModelBase):
@@ -716,17 +719,25 @@ class DeepFakeArchi(ArchiBase):
                     return out
 
             class DetailHead(nn.ModelBase):
-                """解码器输出（0~1 的 3 通道图）之后的残差增强头（B 方案，约 10.9 万参数）。
+                """解码器输出之后的残差增强头（B 方案 + 条件输入，约 12 万参数）。
 
+                输入：RGB 图(3) + 预测遮罩(1) + CoordConv x/y(2) + decoder 特征(cond_ch)
                 局部：48 通道 3×3 卷积栈（空洞 d=2/4 扩大感受野到约 21×21）
                 全局：可学习材质码（64）+ 当前图全局上下文 → FiLM (γ, β) 调制
-                最后一层 1×1 和 film2 零初始化 → 起点恒等（旧模型可无损接上）。
+                最后一层 1×1 和 film2 零初始化 → 起点恒等。
                 """
                 C = 48
 
+                def __init__(self, feat_ch=256, cond_ch=16, **kwargs):
+                    self.feat_ch = int(feat_ch)
+                    self.cond_ch = int(cond_ch)
+                    super().__init__(**kwargs)
+
                 def on_build(self):
                     C = self.C
-                    self.c1 = nn.Conv2D(3, C, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    cc = self.cond_ch
+                    self.cf = nn.Conv2D(self.feat_ch, cc, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    self.c1 = nn.Conv2D(3 + 1 + 2 + cc, C, kernel_size=3, padding='SAME', dtype=conv_dtype)
                     self.c2 = nn.Conv2D(C, C, kernel_size=3, padding='SAME', dtype=conv_dtype)
                     self.c3 = nn.Conv2D(C, C, kernel_size=3, padding='SAME', dilations=2, dtype=conv_dtype)
                     self.c4 = nn.Conv2D(C, C, kernel_size=3, padding='SAME', dilations=4, dtype=conv_dtype)
@@ -747,9 +758,30 @@ class DeepFakeArchi(ArchiBase):
                     except Exception:
                         pass
 
-                def forward(self, img):
+                def forward(self, img, cond_mask=None, feat=None):
                     C = self.C
-                    x = self.c1(img); x = act(x, 0.1)
+                    B, _, H, W = img.shape
+                    xs = torch.linspace(-1.0, 1.0, W, device=img.device, dtype=img.dtype).view(1, 1, 1, W).expand(B, 1, H, W)
+                    ys = torch.linspace(-1.0, 1.0, H, device=img.device, dtype=img.dtype).view(1, 1, H, 1).expand(B, 1, H, W)
+                    if cond_mask is not None:
+                        cm = cond_mask
+                        if cm.dim() == 3:
+                            cm = cm.unsqueeze(1)
+                        if cm.shape[1] != 1:
+                            cm = cm[:, :1]
+                        if cm.shape[-2:] != (H, W):
+                            cm = F.interpolate(cm, size=(H, W), mode='bilinear', align_corners=False)
+                        cm = cm.to(dtype=img.dtype)
+                    else:
+                        cm = torch.zeros((B, 1, H, W), dtype=img.dtype, device=img.device)
+                    if feat is not None:
+                        ff = feat
+                        if ff.shape[-2:] != (H, W):
+                            ff = F.interpolate(ff, size=(H, W), mode='bilinear', align_corners=False)
+                        ff = act(self.cf(ff.to(dtype=img.dtype)), 0.1)
+                    else:
+                        ff = torch.zeros((B, self.cond_ch, H, W), dtype=img.dtype, device=img.device)
+                    x = self.c1(torch.cat([img, cm, xs, ys, ff], dim=1)); x = act(x, 0.1)
                     x = self.c2(x); x = act(x, 0.1)
                     x = self.c3(x); x = act(x, 0.1)
                     x = self.c4(x); x = act(x, 0.1)
