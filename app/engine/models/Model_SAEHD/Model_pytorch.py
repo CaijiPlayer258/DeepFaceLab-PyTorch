@@ -865,10 +865,28 @@ class SAEHDModel(ModelBase):
             return fuser({k: v.detach() for k, v in skips.items()})
         return fuser(skips)
 
-    def _detail(self, head, img):
+    def _detail(self, head, img, mask=None):
         if head is None:
             return img
-        return head(img)
+        out = head(img)
+        # masked_training 开：DetailHead 的残差只在模型预测遮罩内生效，遮罩外保持
+        # decoder 原样。卷积核是全局共享的，不 gate 的话遮罩内学到的锐化会顺带
+        # 作用到遮罩外（预览/合成里能看到背景、头发也被增强）。mask 用 detach，
+        # 不走这条路径回传梯度去干扰遮罩分支（遮罩分支自己有 mask loss）。
+        if mask is not None and bool(getattr(self, 'masked_training', False)):
+            try:
+                m = mask.detach()
+                if m.dim() == 3:
+                    m = m.unsqueeze(1)
+                if m.shape[-2:] != img.shape[-2:]:
+                    m = torch.nn.functional.interpolate(
+                        m, size=img.shape[-2:], mode='bilinear', align_corners=False)
+                if m.shape[1] == 1 and img.shape[1] != 1:
+                    m = m.expand(-1, img.shape[1], -1, -1)
+                out = img + (out - img) * m.clamp(0.0, 1.0)
+            except Exception:
+                pass
+        return out
 
     def _move_leras_model_to_device(self, model):
         # leras ModelBase不是torch.nn.Module，但内部LayerBase是；逐层to即可
@@ -2523,24 +2541,24 @@ class SAEHDModel(ModelBase):
         _dd = getattr(self, 'detail_dst', None)
         pred_src_src, pred_src_srcm = self.decoder_src(src_code, _fs_s)
         pred_src_src_pre = pred_src_src          # 增强前（decoder 原始输出）
-        pred_src_src = self._detail(_ds, pred_src_src)
+        pred_src_src = self._detail(_ds, pred_src_src, pred_src_srcm)
         pred_dst_dst, pred_dst_dstm = self.decoder_dst(dst_code, _fd_d)
         pred_dst_dst_pre = pred_dst_dst
-        pred_dst_dst = self._detail(_dd, pred_dst_dst)
+        pred_dst_dst = self._detail(_dd, pred_dst_dst, pred_dst_dstm)
         # 换脸输出（pred_src_dst / _no_code_grad）只被 face_style / bg_style 使用。
         # 两个 style 都为 0 时（默认配置）任何 loss 都不会读它们 —— 属于纯死算，
         # 每步白跑两次 decoder 前向。按需计算可省掉约一半解码器前向。
         if need_swap:
             pred_src_dst, pred_src_dstm = self.decoder_src(dst_code, _fs_d)
             pred_src_dst_pre = pred_src_dst
-            pred_src_dst = self._detail(_ds, pred_src_dst)
+            pred_src_dst = self._detail(_ds, pred_src_dst, pred_src_dstm)
         else:
             pred_src_dst, pred_src_dstm = None, None
             pred_src_dst_pre = None
         if need_swap_ng:
             _fs_det = self._skip_delta(getattr(self, 'skip_src', None), _sk_dst, detach=True)
-            pred_src_dst_no_code_grad, _ = self.decoder_src(dst_code.detach(), _fs_det)
-            pred_src_dst_no_code_grad = self._detail(_ds, pred_src_dst_no_code_grad)
+            pred_src_dst_no_code_grad, _sdng_m = self.decoder_src(dst_code.detach(), _fs_det)
+            pred_src_dst_no_code_grad = self._detail(_ds, pred_src_dst_no_code_grad, _sdng_m)
         else:
             pred_src_dst_no_code_grad = None
 
@@ -2568,7 +2586,7 @@ class SAEHDModel(ModelBase):
         _sa = self._skip_delta(getattr(self, 'skip_src', None), _sk)
         pred_src_src, pred_src_srcm = self.decoder_src(src_code, _sa)
         pred_src_src_pre = pred_src_src
-        pred_src_src = self._detail(getattr(self, 'detail_src', None), pred_src_src)
+        pred_src_src = self._detail(getattr(self, 'detail_src', None), pred_src_src, pred_src_srcm)
         return {
             'src_code': src_code,
             'pred_src_src': pred_src_src,
@@ -2592,7 +2610,7 @@ class SAEHDModel(ModelBase):
             _sd = self._skip_delta(getattr(self, 'skip_dst', None), _sk)
             pred_dst_dst, pred_dst_dstm = self.decoder_dst(dst_code, _sd)
             pred_dst_dst_pre = pred_dst_dst
-            pred_dst_dst = self._detail(getattr(self, 'detail_dst', None), pred_dst_dst)
+            pred_dst_dst = self._detail(getattr(self, 'detail_dst', None), pred_dst_dst, pred_dst_dstm)
         else:
             # LIAE：decoder 输入是 [inter_B(code), inter_AB(code)] 拼起来，
             # 但单独跑 dst 时我们只需要 dst→dst 那一路，用 inter_AB 的输出拼自己。
@@ -2602,7 +2620,7 @@ class SAEHDModel(ModelBase):
             _sf = self._skip_delta(getattr(self, 'skip_fuse', None), _sk)
             pred_dst_dst, pred_dst_dstm = self.decoder(torch.cat([_b, _ab], 1), _sf)
             pred_dst_dst_pre = pred_dst_dst
-            pred_dst_dst = self._detail(getattr(self, 'detail_head', None), pred_dst_dst)
+            pred_dst_dst = self._detail(getattr(self, 'detail_head', None), pred_dst_dst, pred_dst_dstm)
         return {
             'dst_code': dst_code,
             'pred_dst_dst': pred_dst_dst,
@@ -2643,22 +2661,22 @@ class SAEHDModel(ModelBase):
         _fs_d = self._skip_delta(getattr(self, 'skip_fuse', None), _sk_dst)
         pred_src_src, pred_src_srcm = self.decoder(src_code_cat, _fs_s)
         pred_src_src_pre = pred_src_src
-        pred_src_src = self._detail(_fh, pred_src_src)
+        pred_src_src = self._detail(_fh, pred_src_src, pred_src_srcm)
         pred_dst_dst, pred_dst_dstm = self.decoder(dst_code_cat, _fs_d)
         pred_dst_dst_pre = pred_dst_dst
-        pred_dst_dst = self._detail(_fh, pred_dst_dst)
+        pred_dst_dst = self._detail(_fh, pred_dst_dst, pred_dst_dstm)
         # 同 _forward_df：只在 face_style / bg_style 需要时才计算换脸输出
         if need_swap:
             pred_src_dst, pred_src_dstm = self.decoder(src_dst_code_cat, _fs_d)
             pred_src_dst_pre = pred_src_dst
-            pred_src_dst = self._detail(_fh, pred_src_dst)
+            pred_src_dst = self._detail(_fh, pred_src_dst, pred_src_dstm)
         else:
             pred_src_dst, pred_src_dstm = None, None
             pred_src_dst_pre = None
         if need_swap_ng:
             _fs_det = self._skip_delta(getattr(self, 'skip_fuse', None), _sk_dst, detach=True)
-            pred_src_dst_no_code_grad, _ = self.decoder(src_dst_code_cat.detach(), _fs_det)
-            pred_src_dst_no_code_grad = self._detail(_fh, pred_src_dst_no_code_grad)
+            pred_src_dst_no_code_grad, _ng_m = self.decoder(src_dst_code_cat.detach(), _fs_det)
+            pred_src_dst_no_code_grad = self._detail(_fh, pred_src_dst_no_code_grad, _ng_m)
         else:
             pred_src_dst_no_code_grad = None
 
@@ -3044,6 +3062,8 @@ class SAEHDModel(ModelBase):
 
             def _hf_l1(pred_i, tgt_i, mask_i):
                 d_hf = (_hp7(pred_i) - _hp7(tgt_i)).abs().mean(dim=1)
+                if not bool(getattr(self, 'masked_training', False)):
+                    return d_hf.mean(dim=[1, 2])
                 m_i = mask_i
                 if m_i.dim() == 4:
                     m_i = m_i[:, 0]
@@ -4702,7 +4722,7 @@ class SAEHDModel(ModelBase):
                 _fd = self._skip_delta(getattr(self, 'skip_dst', None), _sk)
                 pred_src_dst, pred_src_dstm = self.decoder_src(dst_code, _fs)
                 _, pred_dst_dstm = self.decoder_dst(dst_code, _fd)
-                pred_src_dst = self._detail(getattr(self, 'detail_src', None), pred_src_dst)
+                pred_src_dst = self._detail(getattr(self, 'detail_src', None), pred_src_dst, pred_src_dstm)
             else:
                 dst_code = _e
                 dst_inter_b = self.inter_B(dst_code)
@@ -4712,7 +4732,7 @@ class SAEHDModel(ModelBase):
                 _sf = self._skip_delta(getattr(self, 'skip_fuse', None), _sk)
                 pred_src_dst, pred_src_dstm = self.decoder(src_dst_code_cat, _sf)
                 _, pred_dst_dstm = self.decoder(dst_code_cat, _sf)
-                pred_src_dst = self._detail(getattr(self, 'detail_head', None), pred_src_dst)
+                pred_src_dst = self._detail(getattr(self, 'detail_head', None), pred_src_dst, pred_src_dstm)
 
         return (
             pred_src_dst.detach().cpu().numpy(),
