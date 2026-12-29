@@ -833,10 +833,80 @@ class DeepFakeArchi(ArchiBase):
                     # 全频残差；遮罩门控仍由外部 Model_pytorch._detail 负责
                     return torch.clamp(img + d, 0.0, 1.0)
 
+            class FusionHead(nn.ModelBase):
+                """遮罩融合模块（实验 F）：把 decoder 输出人脸与输入图像融合成完整图。
+
+                重点修正遮罩边界：band = dilate(m) - erode(m)，只在 band 内预测
+                alpha 细修（±0.25）与边界 rgb 修正（±0.15）；最后返回 (pred_out, m_ref)。
+                输入：pred(3) + input_img(3) + mask(1) + band(1) + coords(2) + decoder feat(cond_ch)。
+                最后一层零初始化 -> 起点等价原 mask 融合。
+                """
+                def __init__(self, feat_ch=256, cond_ch=16, **kwargs):
+                    self.feat_ch = int(feat_ch)
+                    self.cond_ch = int(cond_ch)
+                    super().__init__(**kwargs)
+
+                def on_build(self):
+                    cc = self.cond_ch
+                    self.cf = nn.Conv2D(self.feat_ch, cc, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    self.f1 = nn.Conv2D(3 + 3 + 1 + 1 + 2 + cc, 32, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.f2 = nn.Conv2D(32, 32, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.f3 = nn.Conv2D(32, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.f4 = nn.Conv2D(16, 4, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    try:
+                        with torch.no_grad():
+                            self.f4.weight.zero_()
+                            if getattr(self.f4, 'bias', None) is not None:
+                                self.f4.bias.zero_()
+                    except Exception:
+                        pass
+
+                def forward(self, pred, input_img, mask, feat=None):
+                    B, _, H, W = pred.shape
+                    if mask is None:
+                        m = torch.zeros((B, 1, H, W), dtype=pred.dtype, device=pred.device)
+                    else:
+                        m = mask
+                        if m.dim() == 3:
+                            m = m.unsqueeze(1)
+                        if m.shape[1] != 1:
+                            m = m[:, :1]
+                        if m.shape[-2:] != (H, W):
+                            m = F.interpolate(m, size=(H, W), mode='bilinear', align_corners=False)
+                        m = m.clamp(0.0, 1.0).to(dtype=pred.dtype)
+                    if input_img is None:
+                        ci = torch.zeros_like(pred)
+                    else:
+                        ci = input_img
+                        if ci.shape[-2:] != (H, W):
+                            ci = F.interpolate(ci, size=(H, W), mode='bilinear', align_corners=False)
+                        ci = ci.to(dtype=pred.dtype)
+                    dil = F.max_pool2d(m, kernel_size=9, stride=1, padding=4)
+                    ero = -F.max_pool2d(-m, kernel_size=9, stride=1, padding=4)
+                    band = (dil - ero).clamp(0.0, 1.0)
+                    xs = torch.linspace(-1.0, 1.0, W, device=pred.device, dtype=pred.dtype).view(1, 1, 1, W).expand(B, 1, H, W)
+                    ys = torch.linspace(-1.0, 1.0, H, device=pred.device, dtype=pred.dtype).view(1, 1, H, 1).expand(B, 1, H, W)
+                    if feat is not None:
+                        ff = feat
+                        if ff.shape[-2:] != (H, W):
+                            ff = F.interpolate(ff, size=(H, W), mode='bilinear', align_corners=False)
+                        ff = act(self.cf(ff.to(dtype=pred.dtype)), 0.1)
+                    else:
+                        ff = torch.zeros((B, self.cond_ch, H, W), dtype=pred.dtype, device=pred.device)
+                    x = self.f1(torch.cat([pred, ci, m, band, xs, ys, ff], dim=1)); x = act(x, 0.1)
+                    x = self.f2(x); x = act(x, 0.1)
+                    x = self.f3(x); x = act(x, 0.1)
+                    o = self.f4(x)
+                    m_ref = (m + 0.25 * band * torch.tanh(o[:, 0:1])).clamp(0.0, 1.0)
+                    rgb_delta = 0.15 * band * torch.tanh(o[:, 1:4])
+                    pred_out = torch.clamp(pred + rgb_delta, 0.0, 1.0)
+                    return pred_out, m_ref
+
         self.Encoder = Encoder
         self.Inter = Inter
         self.Decoder = Decoder
         self.SkipFusion = SkipFusion
         self.DetailHead = DetailHead
+        self.FusionHead = FusionHead
 
 nn.DeepFakeArchi = DeepFakeArchi

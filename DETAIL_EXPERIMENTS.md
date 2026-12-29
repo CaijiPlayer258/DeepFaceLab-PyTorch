@@ -12,12 +12,13 @@
 3. [信息论分析框架](#sec-3)
 4. [实验平台、基础设施与关键修复](#sec-4)
 5. [前置实验与能力验证（实验 0a–0f）](#sec-5)
-6. [正式分支实验（实验 A / B / C / D / E）](#sec-6)
+6. [正式分支实验（实验 A / B / C / D / E / F）](#sec-6)
    - [实验 A：显式残差 Δ（高通 → 去高通）](#exp-a)
    - [实验 B：仅 decoder 特征 + 材质 FiLM（无空间 Δ/原图）](#exp-b)
    - [实验 C：实验 B + 护栏版 GAN（dims 32）](#exp-c)
    - [实验 D：实验 C + 高频坐标纹理种子（当前最好）](#exp-d)
-   - [实验 E：实验 D + K=8 材质码本（进行中）](#exp-e)
+   - [实验 E：实验 D + K=8 材质码本（已暂停）](#exp-e)
+   - [实验 F：遮罩融合模块 FusionHead（进行中）](#exp-f)
 7. [实验横向对比总表](#sec-7)
 8. [信息论统一解释](#sec-8)
 9. [论文与文献对照](#sec-9)
@@ -271,7 +272,7 @@ swap 推理时模型只收到 dst 输入图；对 src 身份的真实细节：
 
 <a id="sec-6"></a>
 
-## 6. 正式分支实验（实验 A / B / C / D / E）
+## 6. 正式分支实验（实验 A / B / C / D / E / F）
 
 <a id="exp-a"></a>
 
@@ -489,25 +490,84 @@ GAN 判别器作为数据集纹理流形的先验，用对抗损失把输出从�
 - 停止时 loss：src≈0.243 / dst≈0.598，3.4 it/s；D 保持共同训练。
 - 下一步（用户提出）：暂停细节增强，优先做「融合模块」——把 dst 输入图与 decoder 输出人脸融合成完整图像（重点解决遮罩外区域与脸型边缘过渡）。
 
+<a id="exp-f"></a>
+
+### 实验 F：遮罩融合模块 FusionHead（进行中）
+
+#### F.1 假设与目标
+
+现有合成是固定公式 out = mask*pred + (1-mask)*dst，脸型边缘的 halo/接缝/色差来自这里。新增可学习的融合模块：
+
+- 训练时：模块负责把遮罩外区域（输入图）与 decoder 输出人脸融合，得到完整人脸图；
+- 重点解决脸型边缘/遮罩边界的融合（精修 alpha + 边界颜色修正）；
+- 训练开启随机扭曲：输入图（warped）≠ 干净 target，防止融合模块直接照抄输入（复制捷径）；同时与细节增强隔离：冻结 decoder 与 DetailHead，只训练 FusionHead。
+
+#### F.2 结构
+
+新增 FusionHead（每个分支独立：fusion_src / fusion_dst；LIAE 为 fusion_head）：
+
+- 输入（26 通道）：pred(3) + input_img(3) + mask(1) + band(1) + CoordConv x/y(2) + decoder feat(16，经 cf 1×1 256→16)
+- 边界带：band = dilate(mask) - erode(mask)（max_pool2d k=9 近似）
+- 网络：f1 26→32 3×3 → act → f2 32→32 3×3 → act → f3 32→16 3×3 → act → f4 16→4 1×1（零初始化）
+- 输出：
+  - m_ref = clamp(mask + 0.25 × band × tanh(alpha_raw), 0, 1)
+  - rgb_delta = 0.15 × band × tanh(rgb_raw)
+  - pred_out = clamp(pred + rgb_delta, 0, 1)
+  - 返回 (pred_out, m_ref)
+- 零初始化 f4 → 起点 pred_out = pred、m_ref = mask（等价原 mask 融合，warm start 无损）
+- 参数：每头 25,572（cf 4,112 + f1 7,520 + f2 9,248 + f3 4,624 + f4 68）；fusion_src + fusion_dst 共 51,144
+
+#### F.3 接线与损失
+
+- _forward_df / _forward_df_src_only / _forward_dst_only / _forward_liae：
+  - 对 src_src、dst_dst、swap、no_code_grad 分别调用 _fusion_apply(head, pred, input_img, mask, feat)；
+  - fw 中保存 input_src / input_dst；返回的 pred_* 与 pred_*m 已是融合修正后的结果（供重建/遮罩损失/预览/merge 使用）
+- AE_merge：swap 输出经 fusion_src / fusion_head 处理，返回修正后的 pred 与 mask（外部 merger 用 m_ref 与 dst 原图融合，等价得到完整融合图）
+- _forward_no_detail：临时摘掉 fusion 模块（「增强前」预览保持 decoder 原始输出）
+- 新增 _fusion_composite_loss：
+  - fused = pred × m_ref + input × (1 − m_ref)
+  - tgt_full = target × target_mask + input × (1 − target_mask)
+  - 权重 w = 1 + 3 × band(target_mask)（边界带 ×4 权重）
+  - L1 逐样本返回，乘以 fusion_power 加入 src_loss / dst_loss（_recon_losses 与 _dst_only_losses 都接入，兼容 split path）
+
+#### F.4 配置
+
+- freeze_non_detail = False，freeze_fusion_only = True（冻结 encoder/inter/decoder/skip/DetailHead 共 150 个张量，只训练 fusion_src + fusion_dst = 51,144 参数）
+- random_warp = True（src/dst 都扭曲，防止照抄输入；不触发 freeze_non_detail 的 dst 不扭曲规则）
+- detail_cond = none（DetailHead 冻结，仅沿用其当前权重）
+- lr = 5e-4、detail_hf_power = 1.3、fusion_power = 1.0、gan_power = 0（细节/GAN 暂停）
+- 保留 decoder/detail 权重；删除旧 src_dst_opt.pth（参数表新增 fusion 权重，优化器重置）；fusion pth 缺失正常初始化
+
+#### F.5 启动与状态
+
+- 启动日志确认：
+  - fusion_src / fusion_dst：还没有存档，从随机初始化开始
+  - [FREEZE] 只训练 FusionHead：冻结 150 个张量，可训练参数 ≈ 51144（fusion）
+  - fusion_src / fusion_dst 参数量 25,572，状态 只训练
+  - random_warp=True
+- 首轮日志（iter ≈ 531,184）：src≈0.47–0.56 / dst≈0.89–0.92（随机扭曲下正常），4.58 it/s
+- 预览接口已验证正常（增强前/合并预览等 5 张 sheet）
+- 结果：进行中，待观察
+
 ---
 
 <a id="sec-7"></a>
 
 ## 7. 实验横向对比总表
 
-| 项目 | 实验 A（Δ） | 实验 B（无空间无 GAN） | 实验 C（B + GAN） | 实验 D（C + 纹理种子） | 实验 E（D + 材质码本） |
-|---|---|---|---|---|---|
-| DetailHead 输入 | pred + Δ + mask + coord + feat | pred + mask + coord + feat | 同 B | 同 B + 16ch sin/cos 纹理基 | 同 D + K=8 材质码本选择 |
-| 空间来源 | Δ（target−pre；swap 用 Δ_dst） | 无 | 无 | 无（纹理基为结构先验） | 无（多材质原型） |
-| GAN | 关闭 | 关闭 | 开：gan_power=0.1，D dims32，lr≤3e-4 | 开：gan_power=0.05，D dims32，lr≤3e-4 | 开：gan_power=0.05，D dims32，lr≤3e-4 |
-| Decoder | 冻结 | 冻结 | 冻结 | 冻结 | 冻结 |
-| random_warp | 先开后关（Δ 对齐） | 关 | 关 | 关 | 关 |
-| lr | 7e-4 | 7e-4 | 7e-4 | 7e-4 | 7e-4 |
-| detail_hf_power | 1.3 | 1.3 | 1.3 | 1.3 | 1.3 |
-| 迭代区间 | 212k→217,667 | 217,741→327,353 | 327,400→412,405 | 412,646→526,313 | 526,350→进行中 |
-| 速度 | ~4.7 it/s | ~4.9 it/s | ~4.0 it/s | ~3.9 it/s | ~4.4 it/s |
-| 关键结果 | 无明显效果（失败） | 无效果（失败） | 有效果但不明显（残差 RMS ~0.007、饱和 0%、梯度幅值几乎不变） | 目前最好（用户确认） | 进行中（待观察） |
-| 代码提交 | 2fd71c24 / cbf7adc8 | c2d83a04 | 7b0f5bdb | c9e2ff98 | 待提交 |
+| 项目 | 实验 A（Δ） | 实验 B（无空间无 GAN） | 实验 C（B + GAN） | 实验 D（C + 纹理种子） | 实验 E（D + 材质码本） | 实验 F（FusionHead） |
+|---|---|---|---|---|---|---|
+| DetailHead 输入 | pred + Δ + mask + coord + feat | pred + mask + coord + feat | 同 B | 同 B + 16ch sin/cos 纹理基 | 同 D + K=8 材质码本选择 | 冻结（沿用 E） |
+| 空间来源 | Δ（target−pre；swap 用 Δ_dst） | 无 | 无 | 无（纹理基为结构先验） | 无（多材质原型） | 新增 FusionHead（pred+输入图+mask+band+coord+feat） |
+| GAN | 关闭 | 关闭 | 开：gan_power=0.1，D dims32，lr≤3e-4 | 开：gan_power=0.05，D dims32，lr≤3e-4 | 开：gan_power=0.05，D dims32，lr≤3e-4 | 关闭 |
+| Decoder | 冻结 | 冻结 | 冻结 | 冻结 | 冻结 | 冻结 |
+| random_warp | 先开后关（Δ 对齐） | 关 | 关 | 关 | 关 | 开（src/dst 都扭曲） |
+| lr | 7e-4 | 7e-4 | 7e-4 | 7e-4 | 7e-4 | 5e-4 |
+| detail_hf_power | 1.3 | 1.3 | 1.3 | 1.3 | 1.3 | 1.3（DetailHead 冻结） |
+| 迭代区间 | 212k→217,667 | 217,741→327,353 | 327,400→412,405 | 412,646→526,313 | 526,350→531,095（暂停） | 531,184→进行中 |
+| 速度 | ~4.7 it/s | ~4.9 it/s | ~4.0 it/s | ~3.9 it/s | ~3.4–4.4 it/s | ~4.6 it/s |
+| 关键结果 | 无明显效果（失败） | 无效果（失败） | 有效果但不明显（残差 RMS ~0.007、饱和 0%、梯度幅值几乎不变） | 目前最好（用户确认） | 有点细节，需要迭代（已暂停） | 进行中（待观察） |
+| 代码提交 | 2fd71c24 / cbf7adc8 | c2d83a04 | 7b0f5bdb | c9e2ff98 | 6a217955 | 待提交 |
 
 ---
 
