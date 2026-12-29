@@ -12,7 +12,7 @@
 3. [信息论分析框架](#sec-3)
 4. [实验平台、基础设施与关键修复](#sec-4)
 5. [前置实验与能力验证（实验 0a–0f）](#sec-5)
-6. [正式分支实验（实验 A / B / C / D / E / F / G）](#sec-6)
+6. [正式分支实验（实验 A / B / C / D / E / F / G / H）](#sec-6)
    - [实验 A：显式残差 Δ（高通 → 去高通）](#exp-a)
    - [实验 B：仅 decoder 特征 + 材质 FiLM（无空间 Δ/原图）](#exp-b)
    - [实验 C：实验 B + 护栏版 GAN（dims 32）](#exp-c)
@@ -20,6 +20,7 @@
    - [实验 E：实验 D + K=8 材质码本（已暂停）](#exp-e)
    - [实验 F：遮罩融合模块 FusionHead（已移除回退）](#exp-f)
    - [实验 G：FlowFusion 几何对齐（已移除回退）](#exp-g)
+   - [实验 H：FlowFusion 干净版（固定 mask + 仅 flow）（进行中）](#exp-h)
 7. [实验横向对比总表](#sec-7)
 8. [信息论统一解释](#sec-8)
 9. [论文与文献对照](#sec-9)
@@ -273,7 +274,7 @@ swap 推理时模型只收到 dst 输入图；对 src 身份的真实细节：
 
 <a id="sec-6"></a>
 
-## 6. 正式分支实验（实验 A / B / C / D / E / F / G）
+## 6. 正式分支实验（实验 A / B / C / D / E / F / G / H）
 
 <a id="exp-a"></a>
 
@@ -637,6 +638,52 @@ FusionHead v3 只能学 alpha/mix/rgb 像素级融合，无法修正输入图像
   - 模型恢复：从备份 workspace/model_backups/Skip256Color_branchE_paused_20261229-215228/ 恢复至 workspace/model/（iter=531,099，lr=7e-4，freeze_non_detail=True，random_warp=False，detail_cond=none，gan_power=0.05，gan_dims=32，detail_hf_power=1.3）
   - 删除主目录的 fusion_src/fusion_dst pth；data.dat 无 freeze_fusion_only/fusion_power
   - 当前训练停止，模型状态 = 干净的实验 E（DetailHead K=8 材质码本，decoder 冻结）
+
+<a id="exp-h"></a>
+
+### 实验 H：FlowFusion 干净版 — 固定 mask + 低分辨率 flow 扭曲 input 外区（进行中）
+
+#### H.1 目标
+
+按用户要求重新做「用 pred mask 边界把 input 遮罩外区域扭曲回去匹配」的算法，同时避免 G 的边缘 halo：
+
+- **mask 固定为原始 decoder 预测 mask m**：不预测 alpha、不扩张/收缩 mask（没有 m_ref）
+- **遮罩内 pred 原样保留**（不拷贝输入、不做 mix/rgb 修正）
+- FlowHead 只学低分辨率 flow，扭曲 input 遮罩外区域，贴合 pred 边界/干净原图
+- 目标仍然是干净原图（全图），训练时 src/dst 都随机扭曲，预览 dst 传未扭曲 dst
+- 「遮罩下」预览使用融合前 inner DetailHead 输出 × 原始 mask，保证边缘干净不显示融合 halo；融合后的完整图显示在「原图预览 / 原始输入 / 合并预览」
+
+#### H.2 结构（FusionHead 干净版 v5）
+
+- 无 f4/alpha/mix/rgb；网络只保留：
+  - cf 256→16 1×1 + f1 26→32 3×3 + f2 32→32 3×3 + f3 32→16 3×3
+  - flow1 16→16 3×3 + flow2 16→2 3×3（零初始化）
+  - 1/8 平均池化（256→32×32）→ flow1 → act → flow2 → bilinear 上采样 → flow_px = 24 × tanh(...)
+  - grid_sample：base_grid(-1..1, align_corners=True) + 归一化 flow；padding_mode=border，bilinear
+  - **fused_full = clamp(m × pred + (1 − m) × input_aligned, 0, 1)**
+    - 遮罩内 m≈1 → pred（不拷贝）
+    - 遮罩外 → 扭曲对齐后的 input
+- 返回 (fused_full, m, flow_px)；m 原样返回（不产生 mask 环）
+- 参数：每头 28,114（cf 4,112 + f1 7,520 + f2 9,248 + f3 4,624 + flow1 2,320 + flow2 290）；fusion_src + fusion_dst 共 **56,228**
+
+#### H.3 损失 / 训练
+
+- fusion composite loss：fused_full 对完整干净原图 target 全图 L1，边界带权重 w = 1 + 3 × band(target_mask)
+- flow 正则：相邻 flow 差 L1（x/y 平滑）+ 0.001 × flow²，乘 fusion_flow_power=0.1 加入 src/dst loss
+- fw 保存 inner（融合前 DetailHead 输出）、input_src/input_dst、flow_src/flow_dst；兼容 split path
+- 配置：freeze_fusion_only=True（冻结 150 个张量，只训 fusion 56,228）、random_warp=True（src/dst 都扭曲）、detail_cond=none、lr=5e-4、detail_hf_power=1.3、fusion_power=1.0、fusion_flow_power=0.1、gan_power=0
+- 预览：dst 用未扭曲 disp_dst；src 仍训练输入；「遮罩下」用 inner × 原始 mask；WD 列用未扭曲 dst
+- 先停止实验 E（iter≈532,118 保存退出，E 权重/备份保留）；删除旧 optimizer，fusion 头全新初始化
+
+#### H.4 启动与状态
+
+- 启动日志：
+  - [FREEZE] 只训练 FusionHead：冻结 150 个张量，可训练参数 ≈ 56228（fusion）
+  - fusion_src / fusion_dst 参数量 28,114，状态 只训练；fusion_flow_power=0.1
+  - random_warp=True
+- 首轮（iter≈532,222）：src≈0.45–0.71 / dst≈0.82–1.13（随机扭曲下正常），4.45 it/s
+- 预览接口正常（原图预览/遮罩下/原始输入/合并预览/增强前）
+- 结果：进行中，待观察
 
 ---
 

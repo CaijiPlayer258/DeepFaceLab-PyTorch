@@ -833,10 +833,93 @@ class DeepFakeArchi(ArchiBase):
                     # 全频残差；遮罩门控仍由外部 Model_pytorch._detail 负责
                     return torch.clamp(img + d, 0.0, 1.0)
 
+            class FusionHead(nn.ModelBase):
+                """遮罩外 FlowFusion 干净版（实验 H）：固定 mask，不扩张、不改遮罩边界。
+
+                只学低分辨率 flow，把 input 的遮罩外区域空间扭曲对齐 pred 边界/原图：
+                  flow_px = 24 * tanh(FlowNet(1/8 特征))（零初始化）
+                  input_aligned = grid_sample(input, base_grid + flow_px, padding=border)
+                  fused_full = clamp(m * pred + (1 - m) * input_aligned, 0, 1)
+                遮罩内 m≈1 -> fused == pred（不拷贝）；遮罩外 -> 扭曲后的 input。
+                不预测 alpha/m_ref；mask 原样返回，不产生边缘 halo。
+                返回 (fused_full, m, flow_px)。
+                """
+                def __init__(self, feat_ch=256, cond_ch=16, **kwargs):
+                    self.feat_ch = int(feat_ch)
+                    self.cond_ch = int(cond_ch)
+                    super().__init__(**kwargs)
+
+                def on_build(self):
+                    cc = self.cond_ch
+                    self.cf = nn.Conv2D(self.feat_ch, cc, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    self.f1 = nn.Conv2D(3 + 3 + 1 + 1 + 2 + cc, 32, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.f2 = nn.Conv2D(32, 32, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.f3 = nn.Conv2D(32, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.flow1 = nn.Conv2D(16, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.flow2 = nn.Conv2D(16, 2, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    try:
+                        with torch.no_grad():
+                            self.flow2.weight.zero_()
+                            if getattr(self.flow2, 'bias', None) is not None:
+                                self.flow2.bias.zero_()
+                    except Exception:
+                        pass
+
+                def forward(self, pred, input_img, mask, feat=None):
+                    B, _, H, W = pred.shape
+                    if mask is None:
+                        m = torch.zeros((B, 1, H, W), dtype=pred.dtype, device=pred.device)
+                    else:
+                        m = mask
+                        if m.dim() == 3:
+                            m = m.unsqueeze(1)
+                        if m.shape[1] != 1:
+                            m = m[:, :1]
+                        if m.shape[-2:] != (H, W):
+                            m = F.interpolate(m, size=(H, W), mode='bilinear', align_corners=False)
+                        m = m.clamp(0.0, 1.0).to(dtype=pred.dtype)
+                    if input_img is None:
+                        ci = torch.zeros_like(pred)
+                    else:
+                        ci = input_img
+                        if ci.shape[-2:] != (H, W):
+                            ci = F.interpolate(ci, size=(H, W), mode='bilinear', align_corners=False)
+                        ci = ci.to(dtype=pred.dtype)
+                    dil = F.max_pool2d(m, kernel_size=9, stride=1, padding=4)
+                    ero = -F.max_pool2d(-m, kernel_size=9, stride=1, padding=4)
+                    band = (dil - ero).clamp(0.0, 1.0)
+                    xs = torch.linspace(-1.0, 1.0, W, device=pred.device, dtype=pred.dtype).view(1, 1, 1, W).expand(B, 1, H, W)
+                    ys = torch.linspace(-1.0, 1.0, H, device=pred.device, dtype=pred.dtype).view(1, 1, H, 1).expand(B, 1, H, W)
+                    if feat is not None:
+                        ff = feat
+                        if ff.shape[-2:] != (H, W):
+                            ff = F.interpolate(ff, size=(H, W), mode='bilinear', align_corners=False)
+                        ff = act(self.cf(ff.to(dtype=pred.dtype)), 0.1)
+                    else:
+                        ff = torch.zeros((B, self.cond_ch, H, W), dtype=pred.dtype, device=pred.device)
+                    x = self.f1(torch.cat([pred, ci, m, band, xs, ys, ff], dim=1)); x = act(x, 0.1)
+                    x = self.f2(x); x = act(x, 0.1)
+                    x = self.f3(x); x = act(x, 0.1)
+                    _hf, _wf = max(1, H // 8), max(1, W // 8)
+                    _fl = F.adaptive_avg_pool2d(x, (_hf, _wf))
+                    _fl = self.flow1(_fl); _fl = act(_fl, 0.1)
+                    _fl = self.flow2(_fl)
+                    _fl = F.interpolate(_fl, size=(H, W), mode='bilinear', align_corners=False)
+                    _flow_px = 24.0 * torch.tanh(_fl)
+                    _dx = _flow_px[:, 0] * (2.0 / max(W - 1, 1))
+                    _dy = _flow_px[:, 1] * (2.0 / max(H - 1, 1))
+                    _bx = xs.squeeze(1); _by = ys.squeeze(1)
+                    _grid = torch.stack([_bx + _dx, _by + _dy], dim=-1)
+                    _input_aligned = F.grid_sample(ci, _grid, mode='bilinear',
+                                                   padding_mode='border', align_corners=True)
+                    fused = torch.clamp(m * pred + (1.0 - m) * _input_aligned, 0.0, 1.0)
+                    return fused, m, _flow_px
+
         self.Encoder = Encoder
         self.Inter = Inter
         self.Decoder = Decoder
         self.SkipFusion = SkipFusion
         self.DetailHead = DetailHead
+        self.FusionHead = FusionHead
 
 nn.DeepFakeArchi = DeepFakeArchi
