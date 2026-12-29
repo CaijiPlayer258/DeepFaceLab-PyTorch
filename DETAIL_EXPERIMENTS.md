@@ -12,13 +12,14 @@
 3. [信息论分析框架](#sec-3)
 4. [实验平台、基础设施与关键修复](#sec-4)
 5. [前置实验与能力验证（实验 0a–0f）](#sec-5)
-6. [正式分支实验（实验 A / B / C / D / E / F）](#sec-6)
+6. [正式分支实验（实验 A / B / C / D / E / F / G）](#sec-6)
    - [实验 A：显式残差 Δ（高通 → 去高通）](#exp-a)
    - [实验 B：仅 decoder 特征 + 材质 FiLM（无空间 Δ/原图）](#exp-b)
    - [实验 C：实验 B + 护栏版 GAN（dims 32）](#exp-c)
    - [实验 D：实验 C + 高频坐标纹理种子（当前最好）](#exp-d)
    - [实验 E：实验 D + K=8 材质码本（已暂停）](#exp-e)
-   - [实验 F：遮罩融合模块 FusionHead（进行中）](#exp-f)
+   - [实验 F：遮罩融合模块 FusionHead（已由 G 接替）](#exp-f)
+   - [实验 G：FlowFusion 几何对齐（进行中）](#exp-g)
 7. [实验横向对比总表](#sec-7)
 8. [信息论统一解释](#sec-8)
 9. [论文与文献对照](#sec-9)
@@ -272,7 +273,7 @@ swap 推理时模型只收到 dst 输入图；对 src 身份的真实细节：
 
 <a id="sec-6"></a>
 
-## 6. 正式分支实验（实验 A / B / C / D / E / F）
+## 6. 正式分支实验（实验 A / B / C / D / E / F / G）
 
 <a id="exp-a"></a>
 
@@ -563,6 +564,68 @@ GAN 判别器作为数据集纹理流形的先验，用对抗损失把输出从�
   - 预览接口已验证正常
 - 结果：进行中，待观察
 
+<a id="exp-g"></a>
+
+### 实验 G：FlowFusion — 用预测 mask 边界 + 空间扭曲对齐 input 外区（进行中）
+
+#### G.1 假设与目标
+
+FusionHead v3 只能学 alpha/mix/rgb 像素级融合，无法修正输入图像与 pred 人脸之间的几何错位/脸型轮廓差异。用户提出：
+
+- 用模型自己预测的遮罩边界（pred 的 mask）作锚点
+- 对 input 的遮罩外区域做图像扭曲（flow / spatial warp），强制贴合 pred 遮罩边界
+- 目标仍然是干净原图（不再把 input 当 outside 目标），仍开启随机扭曲
+- 遮罩内不拷贝（pred_out == pred），遮罩外允许 warp + mix + rgb 融合尝试
+
+#### G.2 结构改动（FusionHead v4）
+
+在 FusionHead v3 基础上新增 FlowHead：
+
+- flow 分支：对 f3 的 16ch 特征做 1/8 平均池化（256→32×32）→ flow1 16→16 3×3 → act → flow2 16→2 3×3（零初始化）→ bilinear 上采样回 H×W → flow_px = 24 × tanh(...)（最大 ±24px）
+- grid_sample：base_grid（-1..1, align_corners=True）+ 归一化 flow 位移；padding_mode=border，bilinear
+- input_aligned = grid_sample(input_img, grid)
+- pred_out 公式（v3 基础上换 input_aligned）：
+  - m_ref = clamp(m + tanh(alpha_raw), 0, 1)
+  - outside = 1 − m
+  - mix = clamp(tanh(mix_raw), 0, 1) × outside（遮罩内 mix=0，禁止拷贝）
+  - rgb_delta = 0.15 × tanh(rgb_raw) × outside
+  - pred_out = clamp(pred×(1−mix) + input_aligned×mix + rgb_delta, 0, 1)
+  - 返回 (pred_out, m_ref, flow_px)
+- 零初始化 f4 与 flow2 → 起点 pred_out=pred、m_ref=m、flow=0（恒等）
+- 参数：在 v3 25,589/头基础上 + flow1 2,320 + flow2 290 = 28,199/头；fusion_src + fusion_dst 共 56,398
+
+#### G.3 损失与正则
+
+- fusion composite loss 目标改为完整干净原图 target（之前 F 是 target*target_mask + input*(1-target_mask)）：
+  - fused = pred_out × m_ref + input_img × (1 − m_ref)（外部 merger 同样公式）
+  - tgt_full = target（全图，含背景/头发）
+  - 边界带权重 w = 1 + 3 × band(target_mask)
+  - L1 逐样本
+- flow 正则 _fusion_flow_reg_loss：
+  - 相邻像素 flow 差 L1（x/y 两个方向，平滑项）+ 0.001 × flow² 幅度项
+  - 乘 fusion_flow_power = 0.1 加入 src_loss / dst_loss（_recon_losses 与 _dst_only_losses 都接入）
+- 由于 target 为干净原图、训练 input 随机扭曲：flow/mix/alpha 必须把跑偏的输入遮罩外区域扭到贴合 pred mask 边界并复原原图；遮罩内 pred 不动
+- fw 保存 flow_src / flow_dst（_fusion_apply 通过 _fusion_flow_cache 取回），兼容 split path
+
+#### G.4 配置
+
+- freeze_fusion_only=True（冻结 decoder/DetailHead 等 150 个张量，只训 fusion 56,398 参数）
+- random_warp=True（src/dst 都扭曲）
+- detail_cond=none（DetailHead 冻结沿用 E）
+- lr=5e-4、detail_hf_power=1.3、fusion_power=1.0、fusion_flow_power=0.1、gan_power=0
+- 训练输入 warped；预览输入 dst 用未扭曲 disp_dst（已验证 WD==D）
+- 重置 fusion 头（新结构）与 optimizer；decoder/detail 权重保留
+
+#### G.5 启动与状态
+
+- 启动日志：
+  - [FREEZE] 只训练 FusionHead：冻结 150 个张量，可训练参数 ≈ 56398（fusion）
+  - fusion_src / fusion_dst 参数量 28,199，状态 只训练；fusion_flow_power=0.1
+  - random_warp=True
+- 首轮（iter≈536,813）：src≈0.38–0.97 / dst≈0.58–0.83（随机扭曲下正常），4.39 it/s
+- 预览接口已验证正常（5 张 sheet）
+- 结果：进行中，待观察
+
 ---
 
 <a id="sec-7"></a>
@@ -581,7 +644,9 @@ GAN 判别器作为数据集纹理流形的先验，用对抗损失把输出从�
 | 迭代区间 | 212k→217,667 | 217,741→327,353 | 327,400→412,405 | 412,646→526,313 | 526,350→531,095（暂停） | 531,184→进行中 |
 | 速度 | ~4.7 it/s | ~4.9 it/s | ~4.0 it/s | ~3.9 it/s | ~3.4–4.4 it/s | ~4.6 it/s |
 | 关键结果 | 无明显效果（失败） | 无效果（失败） | 有效果但不明显（残差 RMS ~0.007、饱和 0%、梯度幅值几乎不变） | 目前最好（用户确认） | 有点细节，需要迭代（已暂停） | 进行中（待观察） |
-| 代码提交 | 2fd71c24 / cbf7adc8 | c2d83a04 | 7b0f5bdb | c9e2ff98 | 6a217955 | 待提交 |
+| 代码提交 | 2fd71c24 / cbf7adc8 | c2d83a04 | 7b0f5bdb | c9e2ff98 | 6a217955 | cdfacd0a（F v3） |
+
+> 实验 G（FlowFusion，进行中）：在 F 基础上加 FlowHead（低分辨率 2ch flow，±24px）与 flow 正则（fusion_flow_power=0.1），目标改为完整干净原图；配置同 F（freeze_fusion_only=True、random_warp=True、lr=5e-4、fusion_power=1.0、gan=0、detail 冻结），详见 6.G。
 
 ---
 

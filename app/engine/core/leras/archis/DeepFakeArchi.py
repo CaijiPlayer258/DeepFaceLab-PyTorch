@@ -834,20 +834,20 @@ class DeepFakeArchi(ArchiBase):
                     return torch.clamp(img + d, 0.0, 1.0)
 
             class FusionHead(nn.ModelBase):
-                """遮罩融合模块 v2（实验 F）：把 decoder 输出人脸与输入图像融合成完整图。
+                """遮罩融合模块 v4（实验 G）：在 v3 基础上加低分辨率 FlowHead 做几何对齐。
 
-                遮罩外也要有特定学习（不是纯硬拷贝）；遮罩内禁止拷贝输入图：
-                  m_ref   = clamp(m + tanh(alpha_raw), 0, 1)        # 全局 mask 精修，可向外扩张/收缩
+                v3（像素融合）：
+                  m_ref = clamp(m + tanh(alpha_raw), 0, 1)       # 全局 mask 精修，可向外扩张/收缩
                   outside = 1 - m
-                  mix     = clamp(tanh(mix_raw), 0, 1) * outside   # 只在遮罩外允许混入原图（遮罩内 mix=0）
-                  rgb     = 0.15 * tanh(rgb_raw) * outside         # 融合残差只在遮罩外/边缘生效
-                  pred_out = clamp(pred*(1-mix) + input*mix + rgb, 0, 1)
-                  # 遮罩内 (m≈1)：pred_out == pred，绝不从输入图拷贝
-                外部 merger 用 (pred_out, m_ref) 合成：m_ref * pred_out + (1-m_ref) * dst。
-                  - 遮罩外 m_ref=0 处 = 原图（硬拷贝）
-                  - m_ref>0 的外区 = 原图 + 融合尝试（mix 可把原图搬进 pred_out，rgb 尝试修边）
-                最后一层零初始化 -> 起点 pred_out=pred、m_ref=m（等价原 mask 融合）。
-                输入：pred(3) + input_img(3) + mask(1) + band(1) + coords(2) + decoder feat(cond_ch)。
+                  mix = clamp(tanh(mix_raw), 0, 1) * outside     # 只在遮罩外混入输入图（遮罩内禁止拷贝）
+                  rgb = 0.15 * tanh(rgb_raw) * outside
+                v4（几何 flow）：
+                  flow_px = 24 * tanh(FlowNet(x 的 1/8 特征))     # 低分辨率 -> 上采样，零初始化
+                  input_aligned = grid_sample(input, base_grid + flow_px)（padding=border）
+                  pred_out = clamp(pred*(1-mix) + input_aligned*mix + rgb, 0, 1)
+                遮罩内 (m≈1)：mix=0，pred_out = pred；flow 只影响遮罩外/边缘的 input 对齐。
+                零初始化 f4 / flow2 -> 起点 pred_out=pred、m_ref=m、flow=0（恒等）。
+                返回 (pred_out, m_ref, flow_px)。
                 """
                 def __init__(self, feat_ch=256, cond_ch=16, **kwargs):
                     self.feat_ch = int(feat_ch)
@@ -861,11 +861,14 @@ class DeepFakeArchi(ArchiBase):
                     self.f2 = nn.Conv2D(32, 32, kernel_size=3, padding='SAME', dtype=conv_dtype)
                     self.f3 = nn.Conv2D(32, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
                     self.f4 = nn.Conv2D(16, 5, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    self.flow1 = nn.Conv2D(16, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.flow2 = nn.Conv2D(16, 2, kernel_size=3, padding='SAME', dtype=conv_dtype)
                     try:
                         with torch.no_grad():
-                            self.f4.weight.zero_()
-                            if getattr(self.f4, 'bias', None) is not None:
-                                self.f4.bias.zero_()
+                            for _m in (self.f4, self.flow2):
+                                _m.weight.zero_()
+                                if getattr(_m, 'bias', None) is not None:
+                                    _m.bias.zero_()
                     except Exception:
                         pass
 
@@ -905,14 +908,25 @@ class DeepFakeArchi(ArchiBase):
                     x = self.f2(x); x = act(x, 0.1)
                     x = self.f3(x); x = act(x, 0.1)
                     o = self.f4(x)
-                    # 全局（不再乘 band）：alpha 精修 mask（可向外扩张）、mix 控制 pred_out 内原图比例、rgb 全局融合残差
                     m_ref = (m + torch.tanh(o[:, 0:1])).clamp(0.0, 1.0)
                     outside = 1.0 - m
-                    # 遮罩内（m≈1）mix/rgb 都归零：pred_out == pred，禁止从输入图拷贝
                     mix = torch.clamp(torch.tanh(o[:, 1:2]), 0.0, 1.0) * outside
                     rgb_delta = 0.15 * torch.tanh(o[:, 2:5]) * outside
-                    pred_out = torch.clamp(pred * (1.0 - mix) + ci * mix + rgb_delta, 0.0, 1.0)
-                    return pred_out, m_ref
+                    # 低分辨率 flow：1/8 特征预测 2ch 像素位移（±24px），上采样到全分辨率
+                    _hf, _wf = max(1, H // 8), max(1, W // 8)
+                    _fl = F.adaptive_avg_pool2d(x, (_hf, _wf))
+                    _fl = self.flow1(_fl); _fl = act(_fl, 0.1)
+                    _fl = self.flow2(_fl)
+                    _fl = F.interpolate(_fl, size=(H, W), mode='bilinear', align_corners=False)
+                    _flow_px = 24.0 * torch.tanh(_fl)
+                    _dx = _flow_px[:, 0] * (2.0 / max(W - 1, 1))
+                    _dy = _flow_px[:, 1] * (2.0 / max(H - 1, 1))
+                    _bx = xs.squeeze(1); _by = ys.squeeze(1)
+                    _grid = torch.stack([_bx + _dx, _by + _dy], dim=-1)
+                    _input_aligned = F.grid_sample(ci, _grid, mode='bilinear',
+                                                   padding_mode='border', align_corners=True)
+                    pred_out = torch.clamp(pred * (1.0 - mix) + _input_aligned * mix + rgb_delta, 0.0, 1.0)
+                    return pred_out, m_ref, _flow_px
 
         self.Encoder = Encoder
         self.Inter = Inter

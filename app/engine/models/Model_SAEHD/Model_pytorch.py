@@ -893,14 +893,48 @@ class SAEHDModel(ModelBase):
             return None
 
     def _fusion_apply(self, head, pred, input_img, mask, feat=None):
-        """实验 F：调用 FusionHead(pred, input_img, mask, feat) -> (pred_out, m_ref)；
-        没有模块/异常时原样返回（保持旧模型行为）。"""
+        """实验 F/G：调用 FusionHead(pred, input_img, mask, feat) -> (pred_out, m_ref[, flow])；
+        没有模块/异常时原样返回（保持旧模型行为）。flow 暂存到 _fusion_flow_cache[id(head)]。"""
         if head is None:
             return pred, mask
         try:
-            return head(pred, input_img, mask, feat)
+            out = head(pred, input_img, mask, feat)
+            if isinstance(out, tuple) and len(out) >= 3:
+                try:
+                    _cache = getattr(self, '_fusion_flow_cache', None)
+                    if _cache is None:
+                        _cache = {}
+                        self._fusion_flow_cache = _cache
+                    _cache[id(head)] = out[2]
+                except Exception:
+                    pass
+                return out[0], out[1]
+            return out
         except Exception:
             return pred, mask
+
+    def _fusion_flow(self, head):
+        try:
+            if head is None:
+                return None
+            _cache = getattr(self, '_fusion_flow_cache', None)
+            if not _cache:
+                return None
+            return _cache.pop(id(head), None)
+        except Exception:
+            return None
+
+    def _fusion_flow_reg_loss(self, flow):
+        """Flow 平滑/幅度正则：相邻像素 flow 差 L1 + 0.001*幅度平方（flow 单位像素）。"""
+        try:
+            if flow is None:
+                return None
+            sx = (flow[:, :, :, 1:] - flow[:, :, :, :-1]).abs().mean(dim=[1, 2, 3])
+            sy = (flow[:, :, 1:, :] - flow[:, :, :-1, :]).abs().mean(dim=[1, 2, 3])
+            mag = (flow * flow).mean(dim=[1, 2, 3])
+            return sx + sy + 0.001 * mag
+        except Exception:
+            return None
 
     def _fusion_band(self, mask):
         m = mask
@@ -934,7 +968,8 @@ class SAEHDModel(ModelBase):
                 tm = tm[:, :1]
             tm = tm.clamp(0.0, 1.0)
             fused = pred * mask + inp * (1.0 - mask)
-            tgt_full = target * tm + inp * (1.0 - tm)
+            # 实验 G：目标仍然是干净原图（全图），随机扭曲下迫使 flow/alpha 把跑偏的输入对齐回来
+            tgt_full = target
             band = self._fusion_band(tm)
             w = 1.0 + 3.0 * band
             diff = torch.abs(fused - tgt_full).mean(dim=1)
@@ -1407,6 +1442,10 @@ class SAEHDModel(ModelBase):
             self.fusion_power = max(0.0, float(self.options.get('fusion_power', 0.0)))
         except Exception:
             self.fusion_power = 0.0
+        try:
+            self.fusion_flow_power = max(0.0, float(self.options.get('fusion_flow_power', 0.0)))
+        except Exception:
+            self.fusion_flow_power = 0.0
 
         # build model
         input_ch = 3
@@ -2752,6 +2791,7 @@ class SAEHDModel(ModelBase):
         _f_dst = getattr(self, 'fusion_dst', None)
         pred_src_src, pred_src_srcm = self._fusion_apply(
             _f_src, pred_src_src, warped_src, pred_src_srcm, _fs_s_feat)
+        _flow_src = self._fusion_flow(_f_src)
         pred_dst_dst, pred_dst_dstm, _fd_d_feat = self.decoder_dst(dst_code, _fd_d, return_feat=True)
         pred_dst_dst_pre = pred_dst_dst
         _delta_d = (self._detail_delta(target_dst if target_dst is not None else warped_dst,
@@ -2760,6 +2800,7 @@ class SAEHDModel(ModelBase):
         pred_dst_dst = self._detail(_dd, pred_dst_dst, pred_dst_dstm, _fd_d_feat, _delta_d)
         pred_dst_dst, pred_dst_dstm = self._fusion_apply(
             _f_dst, pred_dst_dst, warped_dst, pred_dst_dstm, _fd_d_feat)
+        _flow_dst = self._fusion_flow(_f_dst)
         # 换脸输出（pred_src_dst / _no_code_grad）只被 face_style / bg_style 使用。
         # 两个 style 都为 0 时（默认配置）任何 loss 都不会读它们 —— 属于纯死算，
         # 每步白跑两次 decoder 前向。按需计算可省掉约一半解码器前向。
@@ -2797,6 +2838,8 @@ class SAEHDModel(ModelBase):
             'pred_src_dst_pre': pred_src_dst_pre,
             'input_src': warped_src,
             'input_dst': warped_dst,
+            'flow_src': _flow_src,
+            'flow_dst': _flow_dst,
         }
 
     def _forward_df_src_only(self, warped_src, target_src=None):
@@ -2812,14 +2855,17 @@ class SAEHDModel(ModelBase):
                                        pred_src_src_pre, pred_src_srcm)
                     if _dh_s is not None else None)
         pred_src_src = self._detail(_dh_s, pred_src_src, pred_src_srcm, _sa_feat, _delta_s)
+        _f_src_only = getattr(self, 'fusion_src', None)
         pred_src_src, pred_src_srcm = self._fusion_apply(
-            getattr(self, 'fusion_src', None), pred_src_src, warped_src, pred_src_srcm, _sa_feat)
+            _f_src_only, pred_src_src, warped_src, pred_src_srcm, _sa_feat)
+        _flow_src = self._fusion_flow(_f_src_only)
         return {
             'src_code': src_code,
             'pred_src_src': pred_src_src,
             'pred_src_srcm': pred_src_srcm,
             'pred_src_src_pre': pred_src_src_pre,
             'input_src': warped_src,
+            'flow_src': _flow_src,
         }
 
     def _forward_dst_only(self, warped_dst, target_dst=None):
@@ -2843,8 +2889,10 @@ class SAEHDModel(ModelBase):
                                            pred_dst_dst_pre, pred_dst_dstm)
                         if _dh_d is not None else None)
             pred_dst_dst = self._detail(_dh_d, pred_dst_dst, pred_dst_dstm, _sd_feat, _delta_d)
+            _f_dst_only = getattr(self, 'fusion_dst', None)
             pred_dst_dst, pred_dst_dstm = self._fusion_apply(
-                getattr(self, 'fusion_dst', None), pred_dst_dst, warped_dst, pred_dst_dstm, _sd_feat)
+                _f_dst_only, pred_dst_dst, warped_dst, pred_dst_dstm, _sd_feat)
+            _flow_dst = self._fusion_flow(_f_dst_only)
         else:
             # LIAE：decoder 输入是 [inter_B(code), inter_AB(code)] 拼起来，
             # 但单独跑 dst 时我们只需要 dst→dst 那一路，用 inter_AB 的输出拼自己。
@@ -2859,14 +2907,17 @@ class SAEHDModel(ModelBase):
                                            pred_dst_dst_pre, pred_dst_dstm)
                         if _dh_d is not None else None)
             pred_dst_dst = self._detail(_dh_d, pred_dst_dst, pred_dst_dstm, _l_feat, _delta_d)
+            _f_dst_only = getattr(self, 'fusion_head', None)
             pred_dst_dst, pred_dst_dstm = self._fusion_apply(
-                getattr(self, 'fusion_head', None), pred_dst_dst, warped_dst, pred_dst_dstm, _l_feat)
+                _f_dst_only, pred_dst_dst, warped_dst, pred_dst_dstm, _l_feat)
+            _flow_dst = self._fusion_flow(_f_dst_only)
         return {
             'dst_code': dst_code,
             'pred_dst_dst': pred_dst_dst,
             'pred_dst_dstm': pred_dst_dstm,
             'pred_dst_dst_pre': pred_dst_dst_pre,
             'input_dst': warped_dst,
+            'flow_dst': _flow_dst,
         }
 
     def _forward_liae(self, warped_src, warped_dst, need_swap=True, need_swap_ng=True,
@@ -2909,6 +2960,7 @@ class SAEHDModel(ModelBase):
         pred_src_src = self._detail(_fh, pred_src_src, pred_src_srcm, _f_s_feat, _delta_s)
         _f_fu = getattr(self, 'fusion_head', None)
         pred_src_src, pred_src_srcm = self._fusion_apply(_f_fu, pred_src_src, warped_src, pred_src_srcm, _f_s_feat)
+        _flow_src_l = self._fusion_flow(_f_fu)
         pred_dst_dst, pred_dst_dstm, _f_d_feat = self.decoder(dst_code_cat, _fs_d, return_feat=True)
         pred_dst_dst_pre = pred_dst_dst
         _delta_d = (self._detail_delta(target_dst if target_dst is not None else warped_dst,
@@ -2916,6 +2968,7 @@ class SAEHDModel(ModelBase):
                     if _fh is not None else None)
         pred_dst_dst = self._detail(_fh, pred_dst_dst, pred_dst_dstm, _f_d_feat, _delta_d)
         pred_dst_dst, pred_dst_dstm = self._fusion_apply(_f_fu, pred_dst_dst, warped_dst, pred_dst_dstm, _f_d_feat)
+        _flow_dst_l = self._fusion_flow(_f_fu)
         # 同 _forward_df：只在 face_style / bg_style 需要时才计算换脸输出
         if need_swap:
             pred_src_dst, pred_src_dstm, _f_swp_feat = self.decoder(src_dst_code_cat, _fs_d, return_feat=True)
@@ -2948,6 +3001,8 @@ class SAEHDModel(ModelBase):
             'pred_src_dst_pre': pred_src_dst_pre,
             'input_src': warped_src,
             'input_dst': warped_dst,
+            'flow_src': _flow_src_l,
+            'flow_dst': _flow_dst_l,
         }
 
     # --- losses ---
@@ -3133,6 +3188,12 @@ class SAEHDModel(ModelBase):
             if _fld is not None:
                 dst_loss = dst_loss + _fld * float(self.fusion_power)
                 _parts['fusion'] = _fld
+        _ffp = float(getattr(self, 'fusion_flow_power', 0.0) or 0.0)
+        if _ffp > 0.0:
+            _frd = self._fusion_flow_reg_loss(fw.get('flow_dst'))
+            if _frd is not None:
+                dst_loss = dst_loss + _frd * _ffp
+                _parts['flow'] = _frd * _ffp
 
         _zero = torch.tensor(0.0, device=self.device)
         return dst_loss, _zero, _zero, _parts
@@ -3322,6 +3383,15 @@ class SAEHDModel(ModelBase):
                                                    target_dst, target_dstm, 'input_dst')
                 if _fld is not None:
                     dst_loss = dst_loss + _p('fusion', _fld * float(self.fusion_power))
+            _ffp = float(getattr(self, 'fusion_flow_power', 0.0) or 0.0)
+            if _ffp > 0.0:
+                _frs = self._fusion_flow_reg_loss(fw.get('flow_src'))
+                if _frs is not None:
+                    src_loss = src_loss + _p('flow', _frs * _ffp)
+                if not skip_dst:
+                    _frd = self._fusion_flow_reg_loss(fw.get('flow_dst'))
+                    if _frd is not None:
+                        dst_loss = dst_loss + _p('flow', _frd * _ffp)
 
         # ---- 细节全频 L1（-c 分支）：pred 与 target 的全部信息之差（不再只匹配高通） ----
         # 权重仍读 detail_hf_power（老键名兼容）。masked_training 开时只算遮罩内平均。
