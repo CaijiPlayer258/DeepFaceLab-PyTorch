@@ -836,11 +836,13 @@ class DeepFakeArchi(ArchiBase):
             class FusionHead(nn.ModelBase):
                 """遮罩融合模块 v2（实验 F）：把 decoder 输出人脸与输入图像融合成完整图。
 
-                遮罩外也要有特定学习（不是纯硬拷贝）：
+                遮罩外也要有特定学习（不是纯硬拷贝）；遮罩内禁止拷贝输入图：
                   m_ref   = clamp(m + tanh(alpha_raw), 0, 1)        # 全局 mask 精修，可向外扩张/收缩
-                  mix     = clamp(tanh(mix_raw), 0, 1)             # pred_out 内混入原图的比例
-                  rgb     = 0.15 * tanh(rgb_raw)                   # 全局融合尝试残差（不再限制在 band）
+                  outside = 1 - m
+                  mix     = clamp(tanh(mix_raw), 0, 1) * outside   # 只在遮罩外允许混入原图（遮罩内 mix=0）
+                  rgb     = 0.15 * tanh(rgb_raw) * outside         # 融合残差只在遮罩外/边缘生效
                   pred_out = clamp(pred*(1-mix) + input*mix + rgb, 0, 1)
+                  # 遮罩内 (m≈1)：pred_out == pred，绝不从输入图拷贝
                 外部 merger 用 (pred_out, m_ref) 合成：m_ref * pred_out + (1-m_ref) * dst。
                   - 遮罩外 m_ref=0 处 = 原图（硬拷贝）
                   - m_ref>0 的外区 = 原图 + 融合尝试（mix 可把原图搬进 pred_out，rgb 尝试修边）
@@ -905,8 +907,10 @@ class DeepFakeArchi(ArchiBase):
                     o = self.f4(x)
                     # 全局（不再乘 band）：alpha 精修 mask（可向外扩张）、mix 控制 pred_out 内原图比例、rgb 全局融合残差
                     m_ref = (m + torch.tanh(o[:, 0:1])).clamp(0.0, 1.0)
-                    mix = torch.clamp(torch.tanh(o[:, 1:2]), 0.0, 1.0)
-                    rgb_delta = 0.15 * torch.tanh(o[:, 2:5])
+                    outside = 1.0 - m
+                    # 遮罩内（m≈1）mix/rgb 都归零：pred_out == pred，禁止从输入图拷贝
+                    mix = torch.clamp(torch.tanh(o[:, 1:2]), 0.0, 1.0) * outside
+                    rgb_delta = 0.15 * torch.tanh(o[:, 2:5]) * outside
                     pred_out = torch.clamp(pred * (1.0 - mix) + ci * mix + rgb_delta, 0.0, 1.0)
                     return pred_out, m_ref
 
