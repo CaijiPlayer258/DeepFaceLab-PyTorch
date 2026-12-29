@@ -18,8 +18,8 @@
    - [实验 C：实验 B + 护栏版 GAN（dims 32）](#exp-c)
    - [实验 D：实验 C + 高频坐标纹理种子（当前最好）](#exp-d)
    - [实验 E：实验 D + K=8 材质码本（已暂停）](#exp-e)
-   - [实验 F：遮罩融合模块 FusionHead（已由 G 接替）](#exp-f)
-   - [实验 G：FlowFusion 几何对齐（进行中）](#exp-g)
+   - [实验 F：遮罩融合模块 FusionHead（已移除回退）](#exp-f)
+   - [实验 G：FlowFusion 几何对齐（已移除回退）](#exp-g)
 7. [实验横向对比总表](#sec-7)
 8. [信息论统一解释](#sec-8)
 9. [论文与文献对照](#sec-9)
@@ -566,7 +566,7 @@ GAN 判别器作为数据集纹理流形的先验，用对抗损失把输出从�
 
 <a id="exp-g"></a>
 
-### 实验 G：FlowFusion — 用预测 mask 边界 + 空间扭曲对齐 input 外区（进行中）
+### 实验 G：FlowFusion — 用预测 mask 边界 + 空间扭曲对齐 input 外区（已移除回退）
 
 #### G.1 假设与目标
 
@@ -624,7 +624,19 @@ FusionHead v3 只能学 alpha/mix/rgb 像素级融合，无法修正输入图像
   - random_warp=True
 - 首轮（iter≈536,813）：src≈0.38–0.97 / dst≈0.58–0.83（随机扭曲下正常），4.39 it/s
 - 预览接口已验证正常（5 张 sheet）
-- 结果：进行中，待观察
+- 结果：已停止并回退（见下方回退记录）
+
+#### G.6 回退记录（当前状态）
+
+- 观察：预览「遮罩下」src 重建的人脸边缘出现一圈 halo/边缘环
+- 原因：FusionHead v3/v4 的 m_ref 全局 alpha 精修（向外扩张 mask）+ 遮罩外 mix/flow/rgb 融合结果，被预览/外部 merger 使用 m_ref × pred_out 显示；属于融合实验引入的边缘影响，不是 DetailHead 改动
+- 用户决定：去掉这圈边缘影响 → 停止实验 G，移除 F/G 代码与融合权重，恢复干净的 E 版本
+- 已执行：
+  - 停止 G 训练（iter≈538,742 保存退出）
+  - 代码回退：DeepFakeArchi.py / Model_pytorch.py 恢复到 6a217955（F 之前），移除 FusionHead/flow/freeze_fusion_only/fusion loss 等全部 F/G 代码；预览 dst 规则也恢复为原始逻辑
+  - 模型恢复：从备份 workspace/model_backups/Skip256Color_branchE_paused_20261229-215228/ 恢复至 workspace/model/（iter=531,099，lr=7e-4，freeze_non_detail=True，random_warp=False，detail_cond=none，gan_power=0.05，gan_dims=32，detail_hf_power=1.3）
+  - 删除主目录的 fusion_src/fusion_dst pth；data.dat 无 freeze_fusion_only/fusion_power
+  - 当前训练停止，模型状态 = 干净的实验 E（DetailHead K=8 材质码本，decoder 冻结）
 
 ---
 

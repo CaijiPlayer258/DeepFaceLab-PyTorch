@@ -833,106 +833,10 @@ class DeepFakeArchi(ArchiBase):
                     # 全频残差；遮罩门控仍由外部 Model_pytorch._detail 负责
                     return torch.clamp(img + d, 0.0, 1.0)
 
-            class FusionHead(nn.ModelBase):
-                """遮罩融合模块 v4（实验 G）：在 v3 基础上加低分辨率 FlowHead 做几何对齐。
-
-                v3（像素融合）：
-                  m_ref = clamp(m + tanh(alpha_raw), 0, 1)       # 全局 mask 精修，可向外扩张/收缩
-                  outside = 1 - m
-                  mix = clamp(tanh(mix_raw), 0, 1) * outside     # 只在遮罩外混入输入图（遮罩内禁止拷贝）
-                  rgb = 0.15 * tanh(rgb_raw) * outside
-                v4（几何 flow）：
-                  flow_px = 24 * tanh(FlowNet(x 的 1/8 特征))     # 低分辨率 -> 上采样，零初始化
-                  input_aligned = grid_sample(input, base_grid + flow_px)（padding=border）
-                  pred_out = clamp(pred*(1-mix) + input_aligned*mix + rgb, 0, 1)
-                遮罩内 (m≈1)：mix=0，pred_out = pred；flow 只影响遮罩外/边缘的 input 对齐。
-                零初始化 f4 / flow2 -> 起点 pred_out=pred、m_ref=m、flow=0（恒等）。
-                返回 (pred_out, m_ref, flow_px)。
-                """
-                def __init__(self, feat_ch=256, cond_ch=16, **kwargs):
-                    self.feat_ch = int(feat_ch)
-                    self.cond_ch = int(cond_ch)
-                    super().__init__(**kwargs)
-
-                def on_build(self):
-                    cc = self.cond_ch
-                    self.cf = nn.Conv2D(self.feat_ch, cc, kernel_size=1, padding='SAME', dtype=conv_dtype)
-                    self.f1 = nn.Conv2D(3 + 3 + 1 + 1 + 2 + cc, 32, kernel_size=3, padding='SAME', dtype=conv_dtype)
-                    self.f2 = nn.Conv2D(32, 32, kernel_size=3, padding='SAME', dtype=conv_dtype)
-                    self.f3 = nn.Conv2D(32, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
-                    self.f4 = nn.Conv2D(16, 5, kernel_size=1, padding='SAME', dtype=conv_dtype)
-                    self.flow1 = nn.Conv2D(16, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
-                    self.flow2 = nn.Conv2D(16, 2, kernel_size=3, padding='SAME', dtype=conv_dtype)
-                    try:
-                        with torch.no_grad():
-                            for _m in (self.f4, self.flow2):
-                                _m.weight.zero_()
-                                if getattr(_m, 'bias', None) is not None:
-                                    _m.bias.zero_()
-                    except Exception:
-                        pass
-
-                def forward(self, pred, input_img, mask, feat=None):
-                    B, _, H, W = pred.shape
-                    if mask is None:
-                        m = torch.zeros((B, 1, H, W), dtype=pred.dtype, device=pred.device)
-                    else:
-                        m = mask
-                        if m.dim() == 3:
-                            m = m.unsqueeze(1)
-                        if m.shape[1] != 1:
-                            m = m[:, :1]
-                        if m.shape[-2:] != (H, W):
-                            m = F.interpolate(m, size=(H, W), mode='bilinear', align_corners=False)
-                        m = m.clamp(0.0, 1.0).to(dtype=pred.dtype)
-                    if input_img is None:
-                        ci = torch.zeros_like(pred)
-                    else:
-                        ci = input_img
-                        if ci.shape[-2:] != (H, W):
-                            ci = F.interpolate(ci, size=(H, W), mode='bilinear', align_corners=False)
-                        ci = ci.to(dtype=pred.dtype)
-                    dil = F.max_pool2d(m, kernel_size=9, stride=1, padding=4)
-                    ero = -F.max_pool2d(-m, kernel_size=9, stride=1, padding=4)
-                    band = (dil - ero).clamp(0.0, 1.0)
-                    xs = torch.linspace(-1.0, 1.0, W, device=pred.device, dtype=pred.dtype).view(1, 1, 1, W).expand(B, 1, H, W)
-                    ys = torch.linspace(-1.0, 1.0, H, device=pred.device, dtype=pred.dtype).view(1, 1, H, 1).expand(B, 1, H, W)
-                    if feat is not None:
-                        ff = feat
-                        if ff.shape[-2:] != (H, W):
-                            ff = F.interpolate(ff, size=(H, W), mode='bilinear', align_corners=False)
-                        ff = act(self.cf(ff.to(dtype=pred.dtype)), 0.1)
-                    else:
-                        ff = torch.zeros((B, self.cond_ch, H, W), dtype=pred.dtype, device=pred.device)
-                    x = self.f1(torch.cat([pred, ci, m, band, xs, ys, ff], dim=1)); x = act(x, 0.1)
-                    x = self.f2(x); x = act(x, 0.1)
-                    x = self.f3(x); x = act(x, 0.1)
-                    o = self.f4(x)
-                    m_ref = (m + torch.tanh(o[:, 0:1])).clamp(0.0, 1.0)
-                    outside = 1.0 - m
-                    mix = torch.clamp(torch.tanh(o[:, 1:2]), 0.0, 1.0) * outside
-                    rgb_delta = 0.15 * torch.tanh(o[:, 2:5]) * outside
-                    # 低分辨率 flow：1/8 特征预测 2ch 像素位移（±24px），上采样到全分辨率
-                    _hf, _wf = max(1, H // 8), max(1, W // 8)
-                    _fl = F.adaptive_avg_pool2d(x, (_hf, _wf))
-                    _fl = self.flow1(_fl); _fl = act(_fl, 0.1)
-                    _fl = self.flow2(_fl)
-                    _fl = F.interpolate(_fl, size=(H, W), mode='bilinear', align_corners=False)
-                    _flow_px = 24.0 * torch.tanh(_fl)
-                    _dx = _flow_px[:, 0] * (2.0 / max(W - 1, 1))
-                    _dy = _flow_px[:, 1] * (2.0 / max(H - 1, 1))
-                    _bx = xs.squeeze(1); _by = ys.squeeze(1)
-                    _grid = torch.stack([_bx + _dx, _by + _dy], dim=-1)
-                    _input_aligned = F.grid_sample(ci, _grid, mode='bilinear',
-                                                   padding_mode='border', align_corners=True)
-                    pred_out = torch.clamp(pred * (1.0 - mix) + _input_aligned * mix + rgb_delta, 0.0, 1.0)
-                    return pred_out, m_ref, _flow_px
-
         self.Encoder = Encoder
         self.Inter = Inter
         self.Decoder = Decoder
         self.SkipFusion = SkipFusion
         self.DetailHead = DetailHead
-        self.FusionHead = FusionHead
 
 nn.DeepFakeArchi = DeepFakeArchi
