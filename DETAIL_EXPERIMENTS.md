@@ -84,3 +84,21 @@
   - detail_src/detail_dst 与 optimizer 重新零初始化
 - 日志验证点：`[GAN] D_src 构建：patch=16 dims=32`、`[DETAIL] detail_cond=none`、`[FREEZE] 只训练 DetailHead`、loss 里出现 gan/d_gan/g_gan。
 - 若仍不行，后续候选：VQ 多材质码本/随机纹理 latent、Gram/感知损失、恢复 decoder 训练（全模型 lr 5e-5）。
+
+### 7. 分支 C 结果（有效果但不明显）
+- 跑到 iter ≈ 412,405（约 85k 步，用户观察）：**有效果但仍旧不明显**。
+- 数据（iter 412,281）：
+  - 残差 RMS：SS 0.0067 / DD 0.0096 / SD 0.0070
+  - 遮罩内 L1：SS 0.0247→0.0248（基本没降）、DD 0.0448→0.0428、SD 0.0700→0.0685
+  - 梯度幅值：SS pre 0.1168→post 0.1184（target 0.1375）；DD 0.1208→0.1180（target 0.1766）；SD 0.1022→0.1025（target 0.1766）
+  - 残差饱和 |d|>0.135：0.00% → tanh ±0.15 不是瓶颈
+  - GAN 已学到判别力：gap≈+0.24~0.28，gain≈0.5~0.8（D |w|=137），但 DetailHead 生成幅度仍小、G 有效但没原料。
+- 结论：GAN 方向有效；瓶颈是 DetailHead 缺少生成高频纹理的「原料/基底」，纯 decoder 低维特征做不出足够高频。
+
+### 8. 分支 D（进行中）：分支 C + 高频坐标纹理种子
+- 改动：DetailHead 加 tex_proj: Conv1×1(16→48)，输入固定坐标 sin/cos 基（8 对频率：3, 7/5, 13/9, 23/17 等 → 16ch）；注入 FiLM 后的特征再进 c6/c7。
+  - **tex_proj 零初始化 + 0.1 缩放**：起点恒等，避免随机纹理一步打满 tanh；让纹理种子慢慢长出来。
+  - 第一次尝试保留强 D（|w|=137）配新 G 头 → G_gan 冲到 22–26、mse 0.05、画面崩，已强杀并回滚；随后重置 D 全新 co-train。
+- 配置：detail_cond=none、freeze_non_detail=True、random_warp=False、lr=7e-4、detail_hf_power=1.3、**gan_power=0.05**、gan_patch=16、gan_dims=32、全新 D_src/GAN_opt、detail 头/optimizer 全新零初始化。
+- 启动 + 75s 稳定性：src≈0.29–0.32 / mse≈0.0037–0.0041（正常），D co-train gap 0→0.003，3.5 it/s。
+- 待观察：纹理种子能否给 GAN 提供高频原料、让细节明显起来。

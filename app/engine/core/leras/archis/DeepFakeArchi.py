@@ -748,11 +748,14 @@ class DeepFakeArchi(ArchiBase):
                     self.gproj = nn.Conv2D(C, 64, kernel_size=1, padding='SAME', dtype=conv_dtype)
                     self.film1 = nn.Conv2D(64, 64, kernel_size=1, padding='SAME', dtype=conv_dtype)
                     self.film2 = nn.Conv2D(64, C * 2, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    # 显式高频纹理种子：固定坐标 sin/cos 基（8 对频率 → 16ch）→ 1×1 投影到 C；
+                    # 给 GAN 提供高频纹理原料（皮肤毛孔/细节），由后续卷积与 FiLM 调制
+                    self.tex_proj = nn.Conv2D(16, C, kernel_size=1, padding='SAME', dtype=conv_dtype)
                     self.c6 = nn.Conv2D(C, 24, kernel_size=3, padding='SAME', dtype=conv_dtype)
                     self.c7 = nn.Conv2D(24, 3, kernel_size=1, padding='SAME', dtype=conv_dtype)
                     try:
                         with torch.no_grad():
-                            for _m in (self.c7, self.film2):
+                            for _m in (self.c7, self.film2, self.tex_proj):
                                 _m.weight.zero_()
                                 if getattr(_m, 'bias', None) is not None:
                                     _m.bias.zero_()
@@ -806,6 +809,16 @@ class DeepFakeArchi(ArchiBase):
                     _gamma = 0.5 * torch.tanh(_gamma_raw)
                     _beta = 0.5 * torch.tanh(_beta_raw)
                     x = x * (1.0 + _gamma) + _beta
+                    # 高频坐标基 → 纹理种子，直接注入特征（给 GAN 细纹理原料）
+                    _basis = []
+                    for _fx, _fy in ((3.0, 0.0), (0.0, 3.0), (7.0, 5.0), (5.0, 7.0),
+                                     (13.0, 9.0), (9.0, 13.0), (23.0, 17.0), (17.0, 23.0)):
+                        _ph = 3.141592653589793 * (_fx * xs + _fy * ys)
+                        _basis.append(torch.sin(_ph))
+                        _basis.append(torch.cos(_ph))
+                    _tex_seed = torch.cat(_basis, dim=1).to(dtype=x.dtype)
+                    # tex_proj 零初始化 + 0.1 缩放：起点恒等，纹理种子慢慢长出来，避免一步打满 tanh 限幅
+                    x = x + 0.1 * self.tex_proj(_tex_seed)
                     x = self.c6(x); x = act(x, 0.1)
                     d = self.c7(x)
                     # 残差软限幅 ±0.15：即使梯度异常也不会把像素推到饱和区炸图
