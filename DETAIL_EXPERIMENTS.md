@@ -102,3 +102,19 @@
 - 配置：detail_cond=none、freeze_non_detail=True、random_warp=False、lr=7e-4、detail_hf_power=1.3、**gan_power=0.05**、gan_patch=16、gan_dims=32、全新 D_src/GAN_opt、detail 头/optimizer 全新零初始化。
 - 启动 + 75s 稳定性：src≈0.29–0.32 / mse≈0.0037–0.0041（正常），D co-train gap 0→0.003，3.5 it/s。
 - 待观察：纹理种子能否给 GAN 提供高频原料、让细节明显起来。
+
+### 9. 分支 D 结果（目前最好，已停止并备份）
+- 用户观察：**目前效果较好的一个**。
+- 停在 iter ≈ 526,313；loss src≈0.263 / dst≈0.589，3.9 it/s。
+- 备份：`workspace/model_backups/Skip256Color_branchD_best_20261229-210251/`（15 文件 ~1.5GB，含 README）。
+- 最终结构：DetailHead 48ch 空洞卷积（RF≈21×21）+ 全局 FiLM 材质分支 + **16ch 固定 sin/cos 坐标高频纹理种子**（tex_proj 1×1 16→48，零初始化 + 0.1 缩放）；decoder 全冻结；detail_cond=none；random_warp=False；lr=7e-4；detail_hf=1.3；GAN gan_power=0.05 / patch16 / dims32，D 与 G 从头共同训练。
+
+## 信息论视角小结
+
+- 原图 x 的熵分为「低频结构/身份/姿态」与「高频纹理」；encoder/inter/decoder 是有损压缩，decoder 输出 z 基本丢掉了高频细节 → 条件熵 H(x_high | z) 大。
+- MSE/L1/DSSIM 的最优解是条件期望 E[x_high | z]（安全平均），即使网络容量大也只会输出均值 → 模糊、没纹理；GAN 改变了目标（分布匹配/JS 散度），把输出拉向真实纹理流形，减少 mode-averaging。
+- 分支 B 只有 z（低维语义）+ 材质 FiLM：没有高频自由度，条件分布近似无信息，GAN 也推不动（残差 RMS ~0.007）。
+- 分支 A 的 Δ=target−pre 信息量足够（MI 高），但 swap 时用的是 dst 的 Δ → 含的是 dst 身份细节（错误侧信息），位置/身份错配成噪声。
+- 分支 C = B + GAN：判别器提供了真实纹理先验（数据集流形信息），所以有效果；但生成器没有高频原料，输出熵上不去。
+- 分支 D = C + 高频坐标基纹理种子：坐标基是确定性的高频函数空间基底（结构先验），tex_proj 学系数，GAN 用判别器里的数据集统计去筛选/塑形 → 解码器给低频身份/姿态，纹理种子给高频自由度，GAN 提供真实感先验；三者组合效果最好。
+- 进一步提升方向（若继续）：随机 latent/噪声注入（提高纹理多样性/熵）、多材质 VQ codebook、更多频段/多尺度纹理基、更大判别器/多尺度 D；注意保持像素损失锚定与护栏防止分布跑偏。
