@@ -12,11 +12,12 @@
 3. [信息论分析框架](#sec-3)
 4. [实验平台、基础设施与关键修复](#sec-4)
 5. [前置实验与能力验证（实验 0a–0f）](#sec-5)
-6. [正式分支实验（实验 A / B / C / D）](#sec-6)
+6. [正式分支实验（实验 A / B / C / D / E）](#sec-6)
    - [实验 A：显式残差 Δ（高通 → 去高通）](#exp-a)
    - [实验 B：仅 decoder 特征 + 材质 FiLM（无空间 Δ/原图）](#exp-b)
    - [实验 C：实验 B + 护栏版 GAN（dims 32）](#exp-c)
    - [实验 D：实验 C + 高频坐标纹理种子（当前最好）](#exp-d)
+   - [实验 E：实验 D + K=8 材质码本（进行中）](#exp-e)
 7. [实验横向对比总表](#sec-7)
 8. [信息论统一解释](#sec-8)
 9. [论文与文献对照](#sec-9)
@@ -270,7 +271,7 @@ swap 推理时模型只收到 dst 输入图；对 src 身份的真实细节：
 
 <a id="sec-6"></a>
 
-## 6. 正式分支实验（实验 A / B / C / D）
+## 6. 正式分支实验（实验 A / B / C / D / E）
 
 <a id="exp-a"></a>
 
@@ -445,25 +446,65 @@ GAN 判别器作为数据集纹理流形的先验，用对抗损失把输出从�
   - GAN 判别器提供真实纹理先验，推动细节纹理真实感
 - 仍有提升空间：基是固定且全图共享、无随机 latent（纹理多样性有限）；下一步可加随机噪声/材质码本（见第 11 章）
 
+<a id="exp-e"></a>
+
+### 实验 E：实验 D + K=8 材质码本（进行中）
+
+#### E.1 假设
+
+分支 D 的全局材质码只有一个（mat 1→64），纹理形态仍然单一；用 K 个可学习材质原型 + 选择器（软混合/VQ 思路）给 DetailHead 提供多材质选择，增加输出表达与纹理多样性；GAN 继续负责真实感塑形。
+
+#### E.2 结构改动
+
+- DetailHead 全局材质分支：
+  - mat: Conv1×1(1 → 64×K)，K=8 → 8 个 64 维材质原型
+  - sel: Conv1×1(48 → K) 作用于全局池化特征 _g → softmax 权重 w [B,K,1,1]
+  - code = Σ_k w_k · mat_k + gproj(_g)，再进 film1/film2（FiLM 限幅 ±0.5 不变）
+- 与 D 相同的 48ch 空洞卷积、FiLM、16ch sin/cos 坐标纹理种子（tex_proj 零初始化 + 0.1 缩放）、残差 tanh ±0.15
+- 参数：单头 123,043 → 124,331（+1,288：mat +896、sel +392）；detail_src + detail_dst 可训练 248,662
+- 说明：目前是 soft mixture 材质选择（非硬 VQ + commitment loss）；若选择器塌缩可后续加 entropy/load-balance 或硬 VQ
+
+#### E.3 配置（与 D 完全一致，仅换材质分支 + 全新初始化）
+
+- detail_cond='none'（无 Δ/原图空间输入）
+- freeze_non_detail=True（decoder 全冻结）、random_warp=False
+- lr=7e-4、detail_hf_power=1.3
+- GAN：gan_power=0.05、gan_patch_size=16、gan_dims=32、全新 D_src/GAN_opt
+- detail 头/optimizer 全新零初始化（mat/sel 随机初始化，film2/c7/tex_proj 零初始化）
+
+#### E.4 启动与稳定性
+
+- 启动日志确认：
+  - [DETAIL] detail_cond=none
+  - [FREEZE] 只训练 DetailHead：冻结 94 个张量，可训练参数 ≈ 248662
+  - detail_src / detail_dst 参数量 124,331，状态 只训练
+  - [GAN] D_src 构建 patch=16 dims=32（全新 D，|w|=29.9 → 30.4）
+- 启动 75s：src≈0.24–0.26 / dst≈0.53–0.61，mse≈0.0033–0.0040（正常），D gap≈0.001–0.004（从头 co-train），4.39 it/s
+- 当前状态：iter ≈ 526,529，训练中（待观察）
+
+#### E.5 结果
+
+- 待观察（用户评估中）
+
 ---
 
 <a id="sec-7"></a>
 
 ## 7. 实验横向对比总表
 
-| 项目 | 实验 A（Δ） | 实验 B（无空间无 GAN） | 实验 C（B + GAN） | 实验 D（C + 纹理种子） |
-|---|---|---|---|---|
-| DetailHead 输入 | pred + Δ + mask + coord + feat | pred + mask + coord + feat | 同 B | 同 B + 16ch sin/cos 纹理基 |
-| 空间来源 | Δ（target−pre；swap 用 Δ_dst） | 无 | 无 | 无（纹理基为结构先验） |
-| GAN | 关闭 | 关闭 | 开：gan_power=0.1，D dims32，lr≤3e-4 | 开：gan_power=0.05，D dims32，lr≤3e-4 |
-| Decoder | 冻结 | 冻结 | 冻结 | 冻结 |
-| random_warp | 先开后关（Δ 对齐） | 关 | 关 | 关 |
-| lr | 7e-4 | 7e-4 | 7e-4 | 7e-4 |
-| detail_hf_power | 1.3 | 1.3 | 1.3 | 1.3 |
-| 迭代区间 | 212k→217,667 | 217,741→327,353 | 327,400→412,405 | 412,646→526,313 |
-| 速度 | ~4.7 it/s | ~4.9 it/s | ~4.0 it/s | ~3.9 it/s |
-| 关键结果 | 无明显效果（失败） | 无效果（失败） | 有效果但不明显（残差 RMS ~0.007、饱和 0%、梯度幅值几乎不变） | 目前最好（用户确认） |
-| 代码提交 | 2fd71c24 / cbf7adc8 | c2d83a04 | 7b0f5bdb | c9e2ff98 |
+| 项目 | 实验 A（Δ） | 实验 B（无空间无 GAN） | 实验 C（B + GAN） | 实验 D（C + 纹理种子） | 实验 E（D + 材质码本） |
+|---|---|---|---|---|---|
+| DetailHead 输入 | pred + Δ + mask + coord + feat | pred + mask + coord + feat | 同 B | 同 B + 16ch sin/cos 纹理基 | 同 D + K=8 材质码本选择 |
+| 空间来源 | Δ（target−pre；swap 用 Δ_dst） | 无 | 无 | 无（纹理基为结构先验） | 无（多材质原型） |
+| GAN | 关闭 | 关闭 | 开：gan_power=0.1，D dims32，lr≤3e-4 | 开：gan_power=0.05，D dims32，lr≤3e-4 | 开：gan_power=0.05，D dims32，lr≤3e-4 |
+| Decoder | 冻结 | 冻结 | 冻结 | 冻结 | 冻结 |
+| random_warp | 先开后关（Δ 对齐） | 关 | 关 | 关 | 关 |
+| lr | 7e-4 | 7e-4 | 7e-4 | 7e-4 | 7e-4 |
+| detail_hf_power | 1.3 | 1.3 | 1.3 | 1.3 | 1.3 |
+| 迭代区间 | 212k→217,667 | 217,741→327,353 | 327,400→412,405 | 412,646→526,313 | 526,350→进行中 |
+| 速度 | ~4.7 it/s | ~4.9 it/s | ~4.0 it/s | ~3.9 it/s | ~4.4 it/s |
+| 关键结果 | 无明显效果（失败） | 无效果（失败） | 有效果但不明显（残差 RMS ~0.007、饱和 0%、梯度幅值几乎不变） | 目前最好（用户确认） | 进行中（待观察） |
+| 代码提交 | 2fd71c24 / cbf7adc8 | c2d83a04 | 7b0f5bdb | c9e2ff98 | 待提交 |
 
 ---
 

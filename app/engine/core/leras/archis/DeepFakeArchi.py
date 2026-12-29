@@ -728,6 +728,7 @@ class DeepFakeArchi(ArchiBase):
                 最后一层 1×1 和 film2 零初始化 → 起点恒等。
                 """
                 C = 48
+                K_MAT = 8          # 材质码本原型数量（VQ/可选中材质，实验 E）
 
                 def __init__(self, feat_ch=256, cond_ch=16, **kwargs):
                     self.feat_ch = int(feat_ch)
@@ -743,8 +744,9 @@ class DeepFakeArchi(ArchiBase):
                     self.c3 = nn.Conv2D(C, C, kernel_size=3, padding='SAME', dilations=2, dtype=conv_dtype)
                     self.c4 = nn.Conv2D(C, C, kernel_size=3, padding='SAME', dilations=4, dtype=conv_dtype)
                     self.c5 = nn.Conv2D(C, C, kernel_size=3, padding='SAME', dtype=conv_dtype)
-                    # 全局材质分支
-                    self.mat = nn.Conv2D(1, 64, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    # 全局材质分支（实验 E：K=8 个可学习材质原型 + 选择器）
+                    self.mat = nn.Conv2D(1, 64 * self.K_MAT, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    self.sel = nn.Conv2D(C, self.K_MAT, kernel_size=1, padding='SAME', dtype=conv_dtype)
                     self.gproj = nn.Conv2D(C, 64, kernel_size=1, padding='SAME', dtype=conv_dtype)
                     self.film1 = nn.Conv2D(64, 64, kernel_size=1, padding='SAME', dtype=conv_dtype)
                     self.film2 = nn.Conv2D(64, C * 2, kernel_size=1, padding='SAME', dtype=conv_dtype)
@@ -801,7 +803,11 @@ class DeepFakeArchi(ArchiBase):
                     B = x.shape[0]
                     _ones = torch.ones((B, 1, 1, 1), dtype=x.dtype, device=x.device)
                     _g = x.mean(dim=(2, 3), keepdim=True)
-                    _code = self.mat(_ones) + self.gproj(_g)
+                    # 材质码本：K 个原型按特征 softmax 权重混合，替代单一全局材质码
+                    _w = torch.softmax(self.sel(_g), dim=1)              # [B,K,1,1]
+                    _mats = self.mat(_ones).view(B, self.K_MAT, 64, 1, 1)
+                    _mw = (_w.unsqueeze(-1) * _mats).sum(dim=1)          # [B,64,1,1]
+                    _code = _mw + self.gproj(_g)
                     _code = act(self.film1(_code), 0.1)
                     _gamma_raw, _beta_raw = self.film2(_code).split(C, dim=1)
                     # FiLM 限幅：γ∈[-0.5,0.5]（x 最多 ×1.5 / ×0.5），β∈[-0.5,0.5]
