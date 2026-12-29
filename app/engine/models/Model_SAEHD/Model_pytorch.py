@@ -4683,8 +4683,10 @@ class SAEHDModel(ModelBase):
         _clean_i = getattr(self, '_dst_clean_idx', None)
         disp_dst = _db[_clean_i] if (_clean_i is not None and len(_db) > _clean_i) else target_dst
 
-        # 预测输入改用「训练输入」(warped：已含随机扭曲/遮挡/噪点)，对齐原版 DFL；预览会差一点但更真实。S/D 参照仍取干净目标图。
-        _ae_ret = list(self.AE_view(warped_src, warped_dst, want_pre=True,
+        # 预测输入：src 仍用训练输入 warped_src；**dst 预览用未扭曲的干净 dst**（disp_dst，
+        # 与 merge 实际输入一致），这样能直接看到 pred 的真实融合效果；训练时仍用 warped_dst。
+        _pv_dst = disp_dst if self.detail_enhance else warped_dst
+        _ae_ret = list(self.AE_view(warped_src, _pv_dst, want_pre=True,
                                      target_src=target_src, target_dst=target_dst))
         _pre_views = _ae_ret.pop() if len(_ae_ret) > 6 else None
         _ae_out = _ae_ret
@@ -4709,7 +4711,9 @@ class SAEHDModel(ModelBase):
         n_samples = min(4, self.get_batch_size())
 
         WS = np.clip(nn.to_data_format(warped_src, 'NHWC', self.model_data_format), 0.0, 1.0)
-        WD = np.clip(nn.to_data_format(warped_dst, 'NHWC', self.model_data_format), 0.0, 1.0)
+        # 实验 F：预览的 dst 输入列也用未扭曲 dst（_pv_dst），与模型预览前向一致
+        _pv_dst_np = disp_dst if self.detail_enhance else warped_dst
+        WD = np.clip(nn.to_data_format(_pv_dst_np, 'NHWC', self.model_data_format), 0.0, 1.0)
 
         # 独立的预览调色算法（same = 跟随颜色模式）
         _pv_grade = str(self.options.get('preview_grade_alg', 'same') or 'same').strip().lower()

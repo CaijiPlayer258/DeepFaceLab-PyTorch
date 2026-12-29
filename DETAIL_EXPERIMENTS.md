@@ -518,6 +518,10 @@ GAN 判别器作为数据集纹理流形的先验，用对抗损失把输出从�
   - 遮罩内（m≈1）：pred_out == pred（解码器输出原样，绝不拷贝输入）
   - 返回 (pred_out, m_ref)；外部 merger：m_ref*pred_out + (1−m_ref)*dst
   - 遮罩外 m_ref=0 = 原图（搬过来）；m_ref>0 的外区 = 原图 + 融合尝试（mix 搬原图进 pred_out，rgb 修边/隐藏 dst 脸）
+- 训练/预览输入规则（用户补充）：
+  - **训练时 src 和 dst 都随机扭曲**（random_warp=True，random_warp_dst 也 True）；fusion_src 学 src 分支、fusion_dst 学 dst 分支，两边都有 decoder 输出可练融合
+  - **预览时 dst 传未扭曲的干净 dst**（disp_dst；与 merge/实际输入一致），便于看到 pred 真实融合效果；展示行「原始输入」的 WD 列也用同一未扭曲 dst
+  - 代码：onGetPreview 中 _pv_dst = disp_dst（-c 分支）传给 AE_view；WS 仍是 warped_src、S/D 仍是干净目标
 - 零初始化 f4（5 输出）→ 起点 pred_out = pred、m_ref = mask（等价原 mask 融合）
 - 参数（v2）：每头 25,589（cf 4,112 + f1 7,520 + f2 9,248 + f3 4,624 + f4 85）；fusion_src + fusion_dst 共 51,178
 
