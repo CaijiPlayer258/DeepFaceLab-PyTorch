@@ -509,13 +509,15 @@ GAN 判别器作为数据集纹理流形的先验，用对抗损失把输出从�
 - 输入（26 通道）：pred(3) + input_img(3) + mask(1) + band(1) + CoordConv x/y(2) + decoder feat(16，经 cf 1×1 256→16)
 - 边界带：band = dilate(mask) - erode(mask)（max_pool2d k=9 近似）
 - 网络：f1 26→32 3×3 → act → f2 32→32 3×3 → act → f3 32→16 3×3 → act → f4 16→4 1×1（零初始化）
-- 输出：
-  - m_ref = clamp(mask + 0.25 × band × tanh(alpha_raw), 0, 1)
-  - rgb_delta = 0.15 × band × tanh(rgb_raw)
-  - pred_out = clamp(pred + rgb_delta, 0, 1)
-  - 返回 (pred_out, m_ref)
-- 零初始化 f4 → 起点 pred_out = pred、m_ref = mask（等价原 mask 融合，warm start 无损）
-- 参数：每头 25,572（cf 4,112 + f1 7,520 + f2 9,248 + f3 4,624 + f4 68）；fusion_src + fusion_dst 共 51,144
+- 输出（v2：允许遮罩外也有特定学习，不再是纯硬拷贝）：
+  - m_ref = clamp(mask + tanh(alpha_raw), 0, 1)（全局 mask 精修，可向外扩张/收缩）
+  - mix = clamp(tanh(mix_raw), 0, 1)（pred_out 内混入原图的比例）
+  - rgb_delta = 0.15 × tanh(rgb_raw)（全局融合尝试残差，不限制在 band）
+  - pred_out = clamp(pred*(1−mix) + input_img*mix + rgb_delta, 0, 1)
+  - 返回 (pred_out, m_ref)；外部 merger：m_ref*pred_out + (1−m_ref)*dst
+  - 遮罩外 m_ref=0 = 原图（搬过来）；m_ref>0 的外区 = 原图 + 融合尝试（mix 搬原图进 pred_out，rgb 修边/隐藏 dst 脸）
+- 零初始化 f4（5 输出）→ 起点 pred_out = pred、m_ref = mask（等价原 mask 融合）
+- 参数（v2）：每头 25,589（cf 4,112 + f1 7,520 + f2 9,248 + f3 4,624 + f4 85）；fusion_src + fusion_dst 共 51,178
 
 #### F.3 接线与损失
 
@@ -545,8 +547,12 @@ GAN 判别器作为数据集纹理流形的先验，用对抗损失把输出从�
   - [FREEZE] 只训练 FusionHead：冻结 150 个张量，可训练参数 ≈ 51144（fusion）
   - fusion_src / fusion_dst 参数量 25,572，状态 只训练
   - random_warp=True
-- 首轮日志（iter ≈ 531,184）：src≈0.47–0.56 / dst≈0.89–0.92（随机扭曲下正常），4.58 it/s
-- 预览接口已验证正常（增强前/合并预览等 5 张 sheet）
+- 初版（band 内修正、遮罩外硬拷贝）跑到 iter≈532,545 后按用户反馈修正为 v2：
+  - 用户指出：遮罩外可以照搬，但外面区域也要有特定学习；若全硬拷贝，脸型融合不好甚至露出 dst 脸；希望外面能看到「原图搬过来的东西 + 融合模块尝试融合的图」
+- v2 重启（iter≈532,634）：
+  - 日志：[FREEZE] 只训练 FusionHead：冻结 150 个张量，可训练参数 ≈ 51178（fusion）；fusion_src/dst 25,589；random_warp=True
+  - 首轮：src≈0.50–0.75 / dst≈0.85–0.92（随机扭曲下正常），4.16 it/s
+  - 预览接口已验证正常
 - 结果：进行中，待观察
 
 ---

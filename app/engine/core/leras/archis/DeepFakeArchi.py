@@ -834,12 +834,18 @@ class DeepFakeArchi(ArchiBase):
                     return torch.clamp(img + d, 0.0, 1.0)
 
             class FusionHead(nn.ModelBase):
-                """遮罩融合模块（实验 F）：把 decoder 输出人脸与输入图像融合成完整图。
+                """遮罩融合模块 v2（实验 F）：把 decoder 输出人脸与输入图像融合成完整图。
 
-                重点修正遮罩边界：band = dilate(m) - erode(m)，只在 band 内预测
-                alpha 细修（±0.25）与边界 rgb 修正（±0.15）；最后返回 (pred_out, m_ref)。
+                遮罩外也要有特定学习（不是纯硬拷贝）：
+                  m_ref   = clamp(m + tanh(alpha_raw), 0, 1)        # 全局 mask 精修，可向外扩张/收缩
+                  mix     = clamp(tanh(mix_raw), 0, 1)             # pred_out 内混入原图的比例
+                  rgb     = 0.15 * tanh(rgb_raw)                   # 全局融合尝试残差（不再限制在 band）
+                  pred_out = clamp(pred*(1-mix) + input*mix + rgb, 0, 1)
+                外部 merger 用 (pred_out, m_ref) 合成：m_ref * pred_out + (1-m_ref) * dst。
+                  - 遮罩外 m_ref=0 处 = 原图（硬拷贝）
+                  - m_ref>0 的外区 = 原图 + 融合尝试（mix 可把原图搬进 pred_out，rgb 尝试修边）
+                最后一层零初始化 -> 起点 pred_out=pred、m_ref=m（等价原 mask 融合）。
                 输入：pred(3) + input_img(3) + mask(1) + band(1) + coords(2) + decoder feat(cond_ch)。
-                最后一层零初始化 -> 起点等价原 mask 融合。
                 """
                 def __init__(self, feat_ch=256, cond_ch=16, **kwargs):
                     self.feat_ch = int(feat_ch)
@@ -852,7 +858,7 @@ class DeepFakeArchi(ArchiBase):
                     self.f1 = nn.Conv2D(3 + 3 + 1 + 1 + 2 + cc, 32, kernel_size=3, padding='SAME', dtype=conv_dtype)
                     self.f2 = nn.Conv2D(32, 32, kernel_size=3, padding='SAME', dtype=conv_dtype)
                     self.f3 = nn.Conv2D(32, 16, kernel_size=3, padding='SAME', dtype=conv_dtype)
-                    self.f4 = nn.Conv2D(16, 4, kernel_size=1, padding='SAME', dtype=conv_dtype)
+                    self.f4 = nn.Conv2D(16, 5, kernel_size=1, padding='SAME', dtype=conv_dtype)
                     try:
                         with torch.no_grad():
                             self.f4.weight.zero_()
@@ -897,9 +903,11 @@ class DeepFakeArchi(ArchiBase):
                     x = self.f2(x); x = act(x, 0.1)
                     x = self.f3(x); x = act(x, 0.1)
                     o = self.f4(x)
-                    m_ref = (m + 0.25 * band * torch.tanh(o[:, 0:1])).clamp(0.0, 1.0)
-                    rgb_delta = 0.15 * band * torch.tanh(o[:, 1:4])
-                    pred_out = torch.clamp(pred + rgb_delta, 0.0, 1.0)
+                    # 全局（不再乘 band）：alpha 精修 mask（可向外扩张）、mix 控制 pred_out 内原图比例、rgb 全局融合残差
+                    m_ref = (m + torch.tanh(o[:, 0:1])).clamp(0.0, 1.0)
+                    mix = torch.clamp(torch.tanh(o[:, 1:2]), 0.0, 1.0)
+                    rgb_delta = 0.15 * torch.tanh(o[:, 2:5])
+                    pred_out = torch.clamp(pred * (1.0 - mix) + ci * mix + rgb_delta, 0.0, 1.0)
                     return pred_out, m_ref
 
         self.Encoder = Encoder
