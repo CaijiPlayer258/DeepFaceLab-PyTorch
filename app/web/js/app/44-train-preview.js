@@ -97,6 +97,25 @@
   if (!emptyEl) { emptyEl = el("span", "pvempty", "还没有预览图 —— 训练跑起来后点「刷新」"); emptyEl.id = "pvEmpty"; }
   stage.appendChild(emptyEl);
 
+  /* 吸顶：把预览工具条实际高度写到 --pvhd-h，列标题按这个高度贴在工具条下面 */
+  function pvxSyncSticky() {
+    try {
+      var card = stage.closest ? stage.closest(".rprev") : null;
+      var hd = card ? qs(".pvhd", card) : null;
+      if (!card || !hd) return;
+      var h = Math.ceil(hd.getBoundingClientRect().height || 0);
+      if (h > 0) card.style.setProperty("--pvhd-h", h + "px");
+    } catch (e) {}
+  }
+  pvxSyncSticky();
+  window.addEventListener("resize", pvxSyncSticky);
+  if (window.ResizeObserver) {
+    try {
+      var _pvhdEl = qs(".pvhd", stage.closest ? stage.closest(".rprev") : doc);
+      if (_pvhdEl) new ResizeObserver(pvxSyncSticky).observe(_pvhdEl);
+    } catch (e) {}
+  }
+
   /* ---------- 浮层 DOM（菜单 / 查看器 / 缩放比例 / 分辨率 / toast） ---------- */
   var rootEl = el("div", "pvx-root");
   rootEl.innerHTML = [
@@ -181,6 +200,7 @@
     grid.style.gridTemplateColumns = tpl;
     grid.style.setProperty("--pvx-size", (nCols * 100) + "% " + (nRows * 100) + "%");
     colhead.innerHTML = "";
+    pvxSyncSticky();
     meta.cols.forEach(function (c) {
       var sp = el("span", "pvx-ch");
       sp.textContent = c.zh;

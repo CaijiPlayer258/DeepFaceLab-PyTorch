@@ -7110,6 +7110,19 @@ html[lang="en"] .legalDeclineNote .legal-zh{display:none}
 #p-run .pvstage.pvx-stage{display:block;background:transparent;border:0;border-radius:0;
   min-height:0;max-height:none;overflow:visible;text-align:left}
 #p-run .pvhd .pvx-tools{margin-left:auto;display:flex;align-items:center;gap:6px}
+/* 预览工具条 + 列标题在滚动时吸顶固定，避免往下滚后切不了视图/看不到列名 */
+#p-run .rprev .pvhd{
+  position:sticky; top:0; z-index:30;
+  background:var(--panel);
+  padding-top:2px; padding-bottom:8px;
+  border-radius:10px 10px 0 0;
+}
+#p-run .rprev .pvx-colhead{
+  position:sticky; top:var(--pvhd-h, 44px); z-index:25;
+  background:var(--panel);
+  padding:5px 0 4px;
+  margin-top:-4px;
+}
 .pvx-tbtn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;
   border:1px solid var(--line-strong);border-radius:8px;background:var(--panel-2);
   color:var(--ink);font-size:12px;cursor:pointer;
