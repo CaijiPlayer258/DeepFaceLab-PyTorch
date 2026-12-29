@@ -90,7 +90,7 @@
     ]},
     { t: "GAN 训练参数", rows: [
       { k: "gan_power", l: "GAN 强度", t: "num", v: "0.0", d: "0 = 关闭 GAN" },
-      { k: "GAN 块大小", l: "GAN 块大小", t: "num", v: "32",
+      { k: "gan_patch_size", l: "GAN 块大小", t: "num", v: "32",
         d: "判别器的感受野。改这个会重建判别器——之前的 GAN 进度全部作废，建议新建模型时就定好" },
       { k: "gan_dims", l: "GAN 维度", t: "num", v: "16",
         d: "判别器通道数。同样会重建判别器，改完等于从头训 GAN" },
@@ -121,9 +121,25 @@
       { k: "random_color_power", l: "偏色强度", t: "num", v: "0.0", d: "0.0~1.0" },
       { k: "eyes_scale", l: "眼睛缩放", t: "num", v: "1.0", d: "0.25~2.0" }
     ]},
+    { t: "后处理 / 融合（-c 分支）", note: "实验模块，需重启生效", rows: [
+      { k: "detail_cond", l: "细节条件", t: "seg", o: ["delta", "none"], v: "none",
+        d: "delta = 用 target−decoder 差异图当条件；none = 只用 decoder 特征 + 材质 FiLM" },
+      { k: "detail_hf_power", l: "细节全频权重", t: "num", v: "1.3",
+        d: "DetailHead 输出的全频 L1 权重（masked_training 时只算遮罩内）" },
+      { k: "detail_pre_power", l: "增强前监督权重", t: "num", v: "0.5",
+        d: "对 DetailHead 之前 decoder 原始输出加的同类全频 L1 权重（freeze_non_detail 时跳过）" },
+      { k: "fusion_power", l: "Fusion 图像损失权重", t: "num", v: "0.0",
+        d: "FusionHead 融合图对干净原图的全图 L1 权重（0 = 关闭融合损失）" },
+      { k: "fusion_flow_power", l: "Flow 平滑正则权重", t: "num", v: "0.1",
+        d: "flow 相邻像素差 + 幅度平方的正则权重，越大形变越平滑" },
+      { k: "fusion_mask_power", l: "Flow 遮罩对齐权重", t: "num", v: "2.0",
+        d: "把 input mask 用 flow 扭曲后对齐 pred mask 的边界加权 L1 权重" }
+    ]},
     { t: "冻结层参数", rows: [
       { k: "freeze_non_detail", l: "只训练后处理(-c)", t: "sw", v: 0,
         d: "冻结 encoder / inter / decoder / skip，只训练 DetailHead 细节增强（仅 -c 分支有效，需重启生效）" },
+      { k: "freeze_fusion_only", l: "只训练融合模块(-c)", t: "sw", v: 0,
+        d: "冻结 encoder / inter / decoder / skip / DetailHead，只训练 FusionHead（仅 -c 分支有效，需重启生效）" },
       { k: "freeze_encoder", l: "冻结编码器", t: "sw", v: 0 },
       { k: "freeze_decoder_mask", l: "冻结遮罩解码器", t: "sw", v: 0 },
       { k: "freeze_inter_AB", l: "冻结 inter_AB", t: "sw", v: 0 },
