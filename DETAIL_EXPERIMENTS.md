@@ -641,7 +641,7 @@ FusionHead v3 只能学 alpha/mix/rgb 像素级融合，无法修正输入图像
 
 <a id="exp-h"></a>
 
-### 实验 H：FlowFusion 干净版 — 固定 mask + 低分辨率 flow 扭曲 input 外区（进行中）
+### 实验 H：FlowFusion 干净版 — 固定 mask + 低分辨率 flow 扭曲 input 外区（H2 进行中）
 
 #### H.1 目标
 
@@ -674,6 +674,26 @@ FusionHead v3 只能学 alpha/mix/rgb 像素级融合，无法修正输入图像
 - 配置：freeze_fusion_only=True（冻结 150 个张量，只训 fusion 56,228）、random_warp=True（src/dst 都扭曲）、detail_cond=none、lr=5e-4、detail_hf_power=1.3、fusion_power=1.0、fusion_flow_power=0.1、gan_power=0
 - 预览：dst 用未扭曲 disp_dst；src 仍训练输入；「遮罩下」用 inner × 原始 mask；WD 列用未扭曲 dst
 - 先停止实验 E（iter≈532,118 保存退出，E 权重/备份保留）；删除旧 optimizer，fusion 头全新初始化
+
+#### H.1b 第一轮诊断（H v1，iter≈534,141）
+
+- 预览统计显示 flow 已动（flow2 权重 absmean≈0.097）但只是全局小形变：
+  - 远离脸 >16px：|SS−WS|≈0.006–0.017；边界带 4–16px：≈0.008–0.018（没有集中在边界）
+  - 对目标原图误差 Δ(|SS−S|−|WS−S|) 远离脸约 −0.008~+0.001、边界带好坏掺半（s0 +0.008、s3 +0.003）
+- 根因：H v1 只用了全图 L1 目标，没有 input 侧遮罩监督 → flow 不知道 input 的人脸/目标区在哪，只能学全背景全局小形变；无法把背景扭到 pred 边界，也藏不住 dst 脸
+
+#### H.2 修正（H2：input mask 显式对齐 pred mask 边界）
+
+- 新增 **input 侧遮罩监督**：
+  - 生成器为 src/dst 额外输出与输入图共享同一份 warp_params 的「已扭曲输入遮罩」（FACE_MASK, warp=random_warp / random_warp_dst, transform=True），索引 _src_inmask_idx / _dst_inmask_idx（clean 项后+1）
+  - train_one_step / split / forward / AE_view 全链路传递 in_srcm / in_dstm
+  - FusionHead forward 增加 input_mask 参数：用同一个 flow grid 做 grid_sample 得到 inmask_aligned，返回 (fused, m, flow, inmask_aligned)
+  - 新增 _fusion_mask_align_loss：warped input mask 对齐 pred mask（边界带 ×4 加权 L1），fusion_mask_power=2.0，加入 src_loss / dst_loss
+  - swap/merge：AE_merge 用 decoder_dst 预测的 dst mask（pred_dst_dstm）作为 input_mask，对齐 swap pred mask（pred_src_dstm）；预览 src 用 warped src mask，dst/swap 用干净 target_dstm（因为预览 dst 输入是未扭曲 disp_dst）
+- 这样 flow 会显式把 input 的人脸区域（含 dst 脸）扭曲/压到 pred mask 覆盖下，遮罩外显示扭曲后的背景，避免 dst 人脸露在外面
+- H2 配置：fusion_mask_power=2.0，其余同 H v1（fusion_power=1.0、fusion_flow_power=0.1、lr=5e-4、freeze_fusion_only、random_warp src/dst、gan=0）
+- H2 重启：停止 H v1（iter≈535,150 保存退出），删除 fusion pth / optimizer，从头初始化 fusion；启动日志确认 fusion_src/dst 28,114、冻结 150 张量、可训练 56,228、fusion_mask_power=2.0；iter≈535,251，4.56 it/s；预览正常
+- 状态：进行中，待观察
 
 #### H.4 启动与状态
 

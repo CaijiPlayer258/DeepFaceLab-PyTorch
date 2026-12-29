@@ -834,8 +834,10 @@ class DeepFakeArchi(ArchiBase):
                     return torch.clamp(img + d, 0.0, 1.0)
 
             class FusionHead(nn.ModelBase):
-                """遮罩外 FlowFusion 干净版（实验 H）：固定 mask，不扩张、不改遮罩边界。
+                """遮罩外 FlowFusion 干净版（实验 H2）：固定 mask，不扩张、不改遮罩边界。
 
+                输入额外带 input_mask（input 侧对应的遮罩）：warp 后返回 inmask_aligned，
+                在 loss 里对齐 pred mask，显式强制 input 遮罩边界贴合 pred 遮罩边界。
                 只学低分辨率 flow，把 input 的遮罩外区域空间扭曲对齐 pred 边界/原图：
                   flow_px = 24 * tanh(FlowNet(1/8 特征))（零初始化）
                   input_aligned = grid_sample(input, base_grid + flow_px, padding=border)
@@ -865,8 +867,9 @@ class DeepFakeArchi(ArchiBase):
                     except Exception:
                         pass
 
-                def forward(self, pred, input_img, mask, feat=None):
+                def forward(self, pred, input_img, mask, feat=None, input_mask=None):
                     B, _, H, W = pred.shape
+                    _im = input_mask
                     if mask is None:
                         m = torch.zeros((B, 1, H, W), dtype=pred.dtype, device=pred.device)
                     else:
@@ -912,8 +915,20 @@ class DeepFakeArchi(ArchiBase):
                     _grid = torch.stack([_bx + _dx, _by + _dy], dim=-1)
                     _input_aligned = F.grid_sample(ci, _grid, mode='bilinear',
                                                    padding_mode='border', align_corners=True)
+                    if _im is not None:
+                        if _im.dim() == 3:
+                            _im = _im.unsqueeze(1)
+                        if _im.shape[1] != 1:
+                            _im = _im[:, :1]
+                        if _im.shape[-2:] != (H, W):
+                            _im = F.interpolate(_im, size=(H, W), mode='bilinear', align_corners=False)
+                        _im = _im.clamp(0.0, 1.0).to(dtype=pred.dtype)
+                        _inmask_aligned = F.grid_sample(_im, _grid, mode='bilinear',
+                                                        padding_mode='border', align_corners=True)
+                    else:
+                        _inmask_aligned = None
                     fused = torch.clamp(m * pred + (1.0 - m) * _input_aligned, 0.0, 1.0)
-                    return fused, m, _flow_px
+                    return fused, m, _flow_px, _inmask_aligned
 
         self.Encoder = Encoder
         self.Inter = Inter
