@@ -292,8 +292,17 @@
     else S.meta = meta;
     if (src !== S.sheet || needBuild) {
       S.sheet = src;
+      /* ★ 直接写每个格子的 backgroundImage（内联 style），不再走 CSS 变量：
+         640 分辨率下整张预览 sheet 的 data URL ≈ 2.2M 字符，超过 Blink 对
+         CSS 自定义属性值的上限 → var(--pvx-sheet) 解析失败，格子全是黑的；
+         style.backgroundImage 直写没有这个限制（放大查看器也是直写，所以
+         出现「点开能看、不点看不见」）。512 时 sheet 较短，碰巧没超限。 */
+      var url = src ? ('url("' + src + '")') : "";
+      for (var ci = 0; ci < S.cells.length; ci++) {
+        var imEl = qs(".pvx-img", S.cells[ci]);
+        if (imEl) imEl.style.backgroundImage = url;
+      }
       if (src) {
-        grid.style.setProperty("--pvx-sheet", 'url("' + src + '")');
         var im = new Image();
         im.onload = function () {
           var nc = S.meta && S.meta.cols ? S.meta.cols.length : 5;

@@ -66,9 +66,14 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 try:                                        # 纯字符串解析器，不 import torch
-    from core.archi_names import parse_archi_string
+    from core.archi_names import parse_archi_string, archi_is_lite
 except Exception:                            # 模块缺失时退化为本文件内的解析
     parse_archi_string = None
+
+    def archi_is_lite(mod):
+        # 与 core.archi_names.archi_is_lite 一致：含 'l' 才是 DFLite。
+        # 功能后缀 c/e/m 走 baseline DeepFakeArchi，不是 DFLite。
+        return bool(mod) and 'l' in str(mod).lower()
 
 
 __all__ = [
@@ -222,7 +227,11 @@ def _load_inter_params(path):
     for k, v in ckpt.items():
         i = _param_index(k)
         if i is None:
-            extra[str(k)] = np.asarray(v)
+            # 元数据条目（_names.json 等）：保留原始 bytes。
+            #   以前统一 np.asarray(v)，bytes 会变成 dtype='|S142' 的 ndarray，
+            #   保存时 _save_zip 只对 bytes 原样写，于是被包进 NPY 头 -> _names.json
+            #   读回来不是 JSON（UnicodeDecodeError / DIMS 读不出维度）。
+            extra[str(k)] = v if isinstance(v, (bytes, bytearray, memoryview)) else np.asarray(v)
         else:
             params[i] = np.asarray(v)
     idx = sorted(params)
@@ -594,7 +603,8 @@ def _detect_archi(model_dir: Path, model_name: str, archi_raw: str, opts: dict) 
     if parsed is not None:
         atype, aopts, amod = parsed
         aopts = aopts or ''
-        if amod:
+        # 只有真正的 DFLite 修饰符（含 'l'）才跳过；功能后缀 c/e/m 仍是 baseline Inter 布局，可正常插值
+        if amod and archi_is_lite(amod):
             raise ResizeError('archi=' + repr(archi_raw) + ' 是 DFLite 变体（修饰符 ' + repr(amod)
                               + '）：DFLite 的 Inter 布局与 baseline 不同（dense2 网格 / proj / '
                               '无 upscale1），本工具不处理；请用 baseline inter 或手工迁移')
