@@ -892,9 +892,7 @@ class SAEHDModel(ModelBase):
         输入为 detail 之前的干净几何图像 pred_*_pre。"""
         if not getattr(self, 'mask_unet_enabled', False):
             return old_mask
-        head = getattr(self, 'mask_unet_' + branch, None)
-        if head is None:
-            head = getattr(self, 'mask_unet_head', None)
+        head = getattr(self, 'mask_unet_head', None)
         if head is None or img_pre is None:
             return old_mask
         try:
@@ -1538,10 +1536,9 @@ class SAEHDModel(ModelBase):
                 self.model_filename_list += [[self.fusion_src, 'fusion_src.pth'],
                                              [self.fusion_dst, 'fusion_dst.pth']]
             if getattr(self, 'mask_unet_enabled', False):
-                self.mask_unet_src = model_archi.MaskUNet(in_ch=3, base_ch=16, name='mask_unet_src')
-                self.mask_unet_dst = model_archi.MaskUNet(in_ch=3, base_ch=16, name='mask_unet_dst')
-                self.model_filename_list += [[self.mask_unet_src, 'mask_unet_src.pth'],
-                                             [self.mask_unet_dst, 'mask_unet_dst.pth']]
+                # src/dst/swap 共用一个 MaskUNet 头
+                self.mask_unet_head = model_archi.MaskUNet(in_ch=3, base_ch=16, name='mask_unet_head')
+                self.model_filename_list += [[self.mask_unet_head, 'mask_unet.pth']]
 
             if self.is_training and float(self.options['true_face_power']) != 0.0:
                 self.code_discriminator = nn.CodeDiscriminator(ae_dims, code_res=self.inter.get_out_res(), name='dis')
@@ -1634,8 +1631,6 @@ class SAEHDModel(ModelBase):
             getattr(self, 'fusion_src', None),
             getattr(self, 'fusion_dst', None),
             getattr(self, 'fusion_head', None),
-            getattr(self, 'mask_unet_src', None),
-            getattr(self, 'mask_unet_dst', None),
             getattr(self, 'mask_unet_head', None),
             getattr(self, 'code_discriminator', None),
             getattr(self, 'D_src', None),
@@ -1759,8 +1754,7 @@ class SAEHDModel(ModelBase):
                     _aux_src_w += list(self.fusion_src.get_weights())
                     _aux_dst_w += list(self.fusion_dst.get_weights())
                 if getattr(self, 'mask_unet_enabled', False):
-                    _aux_src_w += list(self.mask_unet_src.get_weights())
-                    _aux_dst_w += list(self.mask_unet_dst.get_weights())
+                    _aux_src_w += list(self.mask_unet_head.get_weights())
                 self.src_dst_saveable_weights = (
                     list(self.encoder.get_weights())
                     + list(self.inter.get_weights())
@@ -2201,9 +2195,7 @@ class SAEHDModel(ModelBase):
                 if not getattr(self, 'mask_unet_enabled', False):
                     io.log_info('[FREEZE] freeze_mask_only 仅对 -m 后缀有效，已忽略')
                 else:
-                    _keep_mods3 = [m for m in (getattr(self, 'mask_unet_src', None),
-                                               getattr(self, 'mask_unet_dst', None),
-                                               getattr(self, 'mask_unet_head', None)) if m is not None]
+                    _keep_mods3 = [m for m in (getattr(self, 'mask_unet_head', None),) if m is not None]
                     _keep_ids3 = set(id(w) for m in _keep_mods3 for w in m.get_weights())
                     _frozen_mods3 = ('encoder', 'inter', 'inter_AB', 'inter_B',
                                      'decoder_src', 'decoder_dst', 'decoder',
