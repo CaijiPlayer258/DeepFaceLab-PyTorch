@@ -121,7 +121,7 @@
       { k: "random_color_power", l: "偏色强度", t: "num", v: "0.0", d: "0.0~1.0" },
       { k: "eyes_scale", l: "眼睛缩放", t: "num", v: "1.0", d: "0.25~2.0" }
     ]},
-    { t: "后处理 / 融合（-c 分支）", note: "实验模块，需重启生效", rows: [
+    { t: "后处理 / 融合（-e 分支）", note: "实验模块，需重启生效", rows: [
       { k: "detail_cond", l: "细节条件", t: "seg", o: ["delta", "none"], v: "none",
         d: "delta = 用 target−decoder 差异图当条件；none = 只用 decoder 特征 + 材质 FiLM" },
       { k: "detail_hf_power", l: "细节全频权重", t: "num", v: "1.3",
@@ -174,6 +174,14 @@
     freeze_bottleneck_AB: [],
     freeze_bottleneck_B: []
   };
+  /* 实验后缀分支对应的冻结开关：模块不存在就不显示对应行
+     e = DetailHead + FusionHead（后处理 / 融合）
+     m = 共享 MaskUNet */
+  var FREEZE_SUFFIX = {
+    freeze_non_detail: "e",
+    freeze_fusion_only: "e",
+    freeze_mask_only: "m"
+  };
 
   function archOf(archi) {
     var a = String(archi || "").toLowerCase();      /* liae-ud / df-ud / amp */
@@ -187,8 +195,20 @@
     if (!root) return;
     var arch = archOf(archi);
     if (!arch) return;                              /* 拿不到架构就别乱删 */
+    var _parts = String(archi || "").toLowerCase().split("-");
+    var _mod = _parts.length >= 3 ? _parts[2] : "";  /* df-udt-emc → emc */
+    var _isLite = _mod.indexOf("l") >= 0;
+    var _hasE = !_isLite && _mod.indexOf("e") >= 0;
+    var _hasM = !_isLite && _mod.indexOf("m") >= 0;
     Array.prototype.forEach.call(root.querySelectorAll(".cfgrow[data-k]"), function (row) {
       var k = row.getAttribute("data-k");
+      if (k in FREEZE_SUFFIX) {
+        var want = FREEZE_SUFFIX[k];
+        if ((want === "e" && !_hasE) || (want === "m" && !_hasM)) {
+          row.remove();
+          return;
+        }
+      }
       if (!(k in FREEZE_ARCH)) return;
       var allow = FREEZE_ARCH[k];
       if (allow === null) return;
