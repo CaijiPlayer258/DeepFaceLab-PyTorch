@@ -867,7 +867,7 @@ class DeepFakeArchi(ArchiBase):
                     except Exception:
                         pass
 
-                def forward(self, pred, input_img, mask, feat=None, input_mask=None):
+                def forward(self, pred, input_img, mask, feat=None, input_mask=None, combine_mask=False):
                     B, _, H, W = pred.shape
                     _im = input_mask
                     if mask is None:
@@ -927,8 +927,13 @@ class DeepFakeArchi(ArchiBase):
                                                         padding_mode='border', align_corners=True)
                     else:
                         _inmask_aligned = None
-                    fused = torch.clamp(m * pred + (1.0 - m) * _input_aligned, 0.0, 1.0)
-                    return fused, m, _flow_px, _inmask_aligned
+                    # 换脸合成时可把 pred mask 与扭曲对齐后的 dst(mask) 相乘：
+                    # dst 遮罩有洞（遮挡物）而 pred 遮罩没有时，用 dst 的洞一起盖住，避免脸覆盖遮挡物
+                    m_out = m
+                    if combine_mask and _inmask_aligned is not None:
+                        m_out = (m * _inmask_aligned).clamp(0.0, 1.0)
+                    fused = torch.clamp(m_out * pred + (1.0 - m_out) * _input_aligned, 0.0, 1.0)
+                    return fused, m_out, _flow_px, _inmask_aligned
 
         self.Encoder = Encoder
         self.Inter = Inter

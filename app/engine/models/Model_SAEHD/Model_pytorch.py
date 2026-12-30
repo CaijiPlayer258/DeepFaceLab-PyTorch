@@ -892,13 +892,13 @@ class SAEHDModel(ModelBase):
         except Exception:
             return None
 
-    def _fusion_apply(self, head, pred, input_img, mask, feat=None, input_mask=None):
+    def _fusion_apply(self, head, pred, input_img, mask, feat=None, input_mask=None, combine_mask=False):
         """实验 H2：FusionHead(pred, input_img, mask, feat, input_mask) ->
         (fused_full, m, flow, inmask_aligned)；mask 原样返回；flow/align 缓存。"""
         if head is None:
             return pred, mask
         try:
-            out = head(pred, input_img, mask, feat, input_mask)
+            out = head(pred, input_img, mask, feat, input_mask, combine_mask)
             if isinstance(out, tuple) and len(out) >= 3:
                 try:
                     _cache = getattr(self, '_fusion_flow_cache', None)
@@ -2869,7 +2869,8 @@ class SAEHDModel(ModelBase):
             pred_src_dst = self._detail(_ds, pred_src_dst, pred_src_dstm, _swp_feat, _delta_d)
             pred_src_dst_inner = pred_src_dst
             pred_src_dst, pred_src_dstm = self._fusion_apply(
-                _f_src, pred_src_dst, warped_dst, pred_src_dstm, _swp_feat, input_mask=in_dstm)
+                _f_src, pred_src_dst, warped_dst, pred_src_dstm, _swp_feat,
+                input_mask=pred_dst_dstm, combine_mask=True)
             self._fusion_align(_f_src)
         else:
             pred_src_dst, pred_src_dstm = None, None
@@ -2880,7 +2881,8 @@ class SAEHDModel(ModelBase):
             pred_src_dst_no_code_grad, _sdng_m, _ng_feat = self.decoder_src(dst_code.detach(), _fs_det, return_feat=True)
             pred_src_dst_no_code_grad = self._detail(_ds, pred_src_dst_no_code_grad, _sdng_m, _ng_feat, _delta_d)
             pred_src_dst_no_code_grad, _sdng_m = self._fusion_apply(
-                _f_src, pred_src_dst_no_code_grad, warped_dst, _sdng_m, _ng_feat, input_mask=in_dstm)
+                _f_src, pred_src_dst_no_code_grad, warped_dst, _sdng_m, _ng_feat,
+                input_mask=pred_dst_dstm, combine_mask=True)
             self._fusion_align(_f_src)
         else:
             pred_src_dst_no_code_grad = None
@@ -3060,7 +3062,8 @@ class SAEHDModel(ModelBase):
             pred_src_dst = self._detail(_fh, pred_src_dst, pred_src_dstm, _f_swp_feat, _delta_d)
             pred_src_dst_inner = pred_src_dst
             pred_src_dst, pred_src_dstm = self._fusion_apply(
-                _f_fu, pred_src_dst, warped_dst, pred_src_dstm, _f_swp_feat, input_mask=in_dstm)
+                _f_fu, pred_src_dst, warped_dst, pred_src_dstm, _f_swp_feat,
+                input_mask=pred_dst_dstm, combine_mask=True)
             self._fusion_align(_f_fu)
         else:
             pred_src_dst, pred_src_dstm = None, None
@@ -3071,7 +3074,8 @@ class SAEHDModel(ModelBase):
             pred_src_dst_no_code_grad, _ng_m, _f_ng_feat = self.decoder(src_dst_code_cat.detach(), _fs_det, return_feat=True)
             pred_src_dst_no_code_grad = self._detail(_fh, pred_src_dst_no_code_grad, _ng_m, _f_ng_feat, _delta_d)
             pred_src_dst_no_code_grad, _ng_m = self._fusion_apply(
-                _f_fu, pred_src_dst_no_code_grad, warped_dst, _ng_m, _f_ng_feat, input_mask=in_dstm)
+                _f_fu, pred_src_dst_no_code_grad, warped_dst, _ng_m, _f_ng_feat,
+                input_mask=pred_dst_dstm, combine_mask=True)
             self._fusion_align(_f_fu)
         else:
             pred_src_dst_no_code_grad = None
@@ -5229,7 +5233,7 @@ class SAEHDModel(ModelBase):
                 pred_src_dst = self._detail(getattr(self, 'detail_src', None), pred_src_dst, pred_src_dstm, _mf_feat, _delta_d)
                 pred_src_dst, pred_src_dstm = self._fusion_apply(
                     getattr(self, 'fusion_src', None), pred_src_dst, warped_dst, pred_src_dstm, _mf_feat,
-                    input_mask=pred_dst_dstm)
+                    input_mask=pred_dst_dstm, combine_mask=True)
                 self._fusion_align(getattr(self, 'fusion_src', None))
             else:
                 dst_code = _e
@@ -5244,7 +5248,7 @@ class SAEHDModel(ModelBase):
                 pred_src_dst = self._detail(getattr(self, 'detail_head', None), pred_src_dst, pred_src_dstm, _mf_feat, _delta_d)
                 pred_src_dst, pred_src_dstm = self._fusion_apply(
                     getattr(self, 'fusion_head', None), pred_src_dst, warped_dst, pred_src_dstm, _mf_feat,
-                    input_mask=pred_dst_dstm)
+                    input_mask=pred_dst_dstm, combine_mask=True)
                 self._fusion_align(getattr(self, 'fusion_head', None))
 
         return (
