@@ -887,16 +887,25 @@ class SAEHDModel(ModelBase):
         except Exception:
             return None
 
-    def _mask_unet_predict(self, branch, img_pre, old_mask=None):
-        """-m 后缀：用 U-Net 从解码器输出图像直接预测遮罩（不走 inter）。
-        输入为 detail 之前的干净几何图像 pred_*_pre。"""
+    def _mask_unet_predict(self, branch, img_pre, old_mask=None, img_in=None):
+        """-m 后缀：共享 MaskUNet 从「原图 RGB + 解码器 RGB pred_pre」预测遮罩。
+        同一个输入点汇总：原图（src/dst/swap 对应输入）+ decoder 干净几何 RGB，
+        沿 channel 拼接成 6ch；不经过 Inter（仅用 decoder 的 pre-detail 输出作辅路）。"""
         if not getattr(self, 'mask_unet_enabled', False):
             return old_mask
         head = getattr(self, 'mask_unet_head', None)
         if head is None or img_pre is None:
             return old_mask
         try:
-            return head(img_pre)
+            x = img_pre
+            if img_in is not None:
+                if img_in.shape[-2:] != img_pre.shape[-2:]:
+                    img_in = torch.nn.functional.interpolate(
+                        img_in, size=img_pre.shape[-2:], mode='bilinear', align_corners=False)
+                if img_in.dtype != img_pre.dtype:
+                    img_in = img_in.to(dtype=img_pre.dtype)
+                x = torch.cat([img_in, img_pre], dim=1)
+            return head(x)
         except Exception:
             return old_mask
 
@@ -1537,7 +1546,7 @@ class SAEHDModel(ModelBase):
                                              [self.fusion_dst, 'fusion_dst.pth']]
             if getattr(self, 'mask_unet_enabled', False):
                 # src/dst/swap 共用一个 MaskUNet 头
-                self.mask_unet_head = model_archi.MaskUNet(in_ch=3, base_ch=16, name='mask_unet_head')
+                self.mask_unet_head = model_archi.MaskUNet(in_ch=6, base_ch=16, name='mask_unet_head')
                 self.model_filename_list += [[self.mask_unet_head, 'mask_unet.pth']]
 
             if self.is_training and float(self.options['true_face_power']) != 0.0:
@@ -1572,7 +1581,7 @@ class SAEHDModel(ModelBase):
                 self.fusion_head = model_archi.FusionHead(feat_ch=d_dims * 2, name='fusion_head')
                 self.model_filename_list += [[self.fusion_head, 'fusion_head.pth']]
             if getattr(self, 'mask_unet_enabled', False):
-                self.mask_unet_head = model_archi.MaskUNet(in_ch=3, base_ch=16, name='mask_unet_head')
+                self.mask_unet_head = model_archi.MaskUNet(in_ch=6, base_ch=16, name='mask_unet_head')
                 self.model_filename_list += [[self.mask_unet_head, 'mask_unet.pth']]
 
         else:
@@ -2903,7 +2912,7 @@ class SAEHDModel(ModelBase):
         pred_src_src, pred_src_srcm, _fs_s_feat = self.decoder_src(src_code, _fs_s, return_feat=True)
         pred_src_src_pre = pred_src_src          # 增强前（decoder 原始输出）
         if getattr(self, 'mask_unet_enabled', False):
-            pred_src_srcm = self._mask_unet_predict('src', pred_src_src_pre, pred_src_srcm)
+            pred_src_srcm = self._mask_unet_predict('src', pred_src_src_pre, pred_src_srcm, img_in=warped_src)
         _delta_s = (self._detail_delta(target_src if target_src is not None else warped_src,
                                        pred_src_src_pre, pred_src_srcm)
                     if _ds is not None else None)
@@ -2918,7 +2927,7 @@ class SAEHDModel(ModelBase):
         pred_dst_dst, pred_dst_dstm, _fd_d_feat = self.decoder_dst(dst_code, _fd_d, return_feat=True)
         pred_dst_dst_pre = pred_dst_dst
         if getattr(self, 'mask_unet_enabled', False):
-            pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm)
+            pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm, img_in=warped_dst)
         _delta_d = (self._detail_delta(target_dst if target_dst is not None else warped_dst,
                                        pred_dst_dst_pre, pred_dst_dstm)
                     if _dd is not None else None)
@@ -2935,7 +2944,7 @@ class SAEHDModel(ModelBase):
             pred_src_dst, pred_src_dstm, _swp_feat = self.decoder_src(dst_code, _fs_d, return_feat=True)
             pred_src_dst_pre = pred_src_dst
             if getattr(self, 'mask_unet_enabled', False):
-                pred_src_dstm = self._mask_unet_predict('src', pred_src_dst_pre, pred_src_dstm)
+                pred_src_dstm = self._mask_unet_predict('src', pred_src_dst_pre, pred_src_dstm, img_in=warped_dst)
             pred_src_dst = self._detail(_ds, pred_src_dst, pred_src_dstm, _swp_feat, _delta_d)
             pred_src_dst_inner = pred_src_dst
             pred_src_dst, pred_src_dstm = self._fusion_apply(
@@ -2950,7 +2959,7 @@ class SAEHDModel(ModelBase):
             _fs_det = self._skip_delta(getattr(self, 'skip_src', None), _sk_dst, detach=True)
             pred_src_dst_no_code_grad, _sdng_m, _ng_feat = self.decoder_src(dst_code.detach(), _fs_det, return_feat=True)
             if getattr(self, 'mask_unet_enabled', False):
-                _sdng_m = self._mask_unet_predict('src', pred_src_dst_no_code_grad, _sdng_m)
+                _sdng_m = self._mask_unet_predict('src', pred_src_dst_no_code_grad, _sdng_m, img_in=warped_dst)
             pred_src_dst_no_code_grad = self._detail(_ds, pred_src_dst_no_code_grad, _sdng_m, _ng_feat, _delta_d)
             pred_src_dst_no_code_grad, _sdng_m = self._fusion_apply(
                 _f_src, pred_src_dst_no_code_grad, warped_dst, _sdng_m, _ng_feat,
@@ -2993,7 +3002,7 @@ class SAEHDModel(ModelBase):
         pred_src_src, pred_src_srcm, _sa_feat = self.decoder_src(src_code, _sa, return_feat=True)
         pred_src_src_pre = pred_src_src
         if getattr(self, 'mask_unet_enabled', False):
-            pred_src_srcm = self._mask_unet_predict('src', pred_src_src_pre, pred_src_srcm)
+            pred_src_srcm = self._mask_unet_predict('src', pred_src_src_pre, pred_src_srcm, img_in=warped_src)
         _dh_s = getattr(self, 'detail_src', None)
         _delta_s = (self._detail_delta(target_src if target_src is not None else warped_src,
                                        pred_src_src_pre, pred_src_srcm)
@@ -3033,7 +3042,7 @@ class SAEHDModel(ModelBase):
             pred_dst_dst, pred_dst_dstm, _sd_feat = self.decoder_dst(dst_code, _sd, return_feat=True)
             pred_dst_dst_pre = pred_dst_dst
             if getattr(self, 'mask_unet_enabled', False):
-                pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm)
+                pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm, img_in=warped_dst)
             _dh_d = getattr(self, 'detail_dst', None)
             _delta_d = (self._detail_delta(target_dst if target_dst is not None else warped_dst,
                                            pred_dst_dst_pre, pred_dst_dstm)
@@ -3055,7 +3064,7 @@ class SAEHDModel(ModelBase):
             pred_dst_dst, pred_dst_dstm, _l_feat = self.decoder(torch.cat([_b, _ab], 1), _sf, return_feat=True)
             pred_dst_dst_pre = pred_dst_dst
             if getattr(self, 'mask_unet_enabled', False):
-                pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm)
+                pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm, img_in=warped_dst)
             _dh_d = getattr(self, 'detail_head', None)
             _delta_d = (self._detail_delta(target_dst if target_dst is not None else warped_dst,
                                            pred_dst_dst_pre, pred_dst_dstm)
@@ -3113,7 +3122,7 @@ class SAEHDModel(ModelBase):
         pred_src_src, pred_src_srcm, _f_s_feat = self.decoder(src_code_cat, _fs_s, return_feat=True)
         pred_src_src_pre = pred_src_src
         if getattr(self, 'mask_unet_enabled', False):
-            pred_src_srcm = self._mask_unet_predict('src', pred_src_src_pre, pred_src_srcm)
+            pred_src_srcm = self._mask_unet_predict('src', pred_src_src_pre, pred_src_srcm, img_in=warped_src)
         _delta_s = (self._detail_delta(target_src if target_src is not None else warped_src,
                                        pred_src_src_pre, pred_src_srcm)
                     if _fh is not None else None)
@@ -3127,7 +3136,7 @@ class SAEHDModel(ModelBase):
         pred_dst_dst, pred_dst_dstm, _f_d_feat = self.decoder(dst_code_cat, _fs_d, return_feat=True)
         pred_dst_dst_pre = pred_dst_dst
         if getattr(self, 'mask_unet_enabled', False):
-            pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm)
+            pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm, img_in=warped_dst)
         _delta_d = (self._detail_delta(target_dst if target_dst is not None else warped_dst,
                                        pred_dst_dst_pre, pred_dst_dstm)
                     if _fh is not None else None)
@@ -3142,7 +3151,7 @@ class SAEHDModel(ModelBase):
             pred_src_dst, pred_src_dstm, _f_swp_feat = self.decoder(src_dst_code_cat, _fs_d, return_feat=True)
             pred_src_dst_pre = pred_src_dst
             if getattr(self, 'mask_unet_enabled', False):
-                pred_src_dstm = self._mask_unet_predict('src', pred_src_dst_pre, pred_src_dstm)
+                pred_src_dstm = self._mask_unet_predict('src', pred_src_dst_pre, pred_src_dstm, img_in=warped_dst)
             pred_src_dst = self._detail(_fh, pred_src_dst, pred_src_dstm, _f_swp_feat, _delta_d)
             pred_src_dst_inner = pred_src_dst
             pred_src_dst, pred_src_dstm = self._fusion_apply(
@@ -3157,7 +3166,7 @@ class SAEHDModel(ModelBase):
             _fs_det = self._skip_delta(getattr(self, 'skip_fuse', None), _sk_dst, detach=True)
             pred_src_dst_no_code_grad, _ng_m, _f_ng_feat = self.decoder(src_dst_code_cat.detach(), _fs_det, return_feat=True)
             if getattr(self, 'mask_unet_enabled', False):
-                _ng_m = self._mask_unet_predict('src', pred_src_dst_no_code_grad, _ng_m)
+                _ng_m = self._mask_unet_predict('src', pred_src_dst_no_code_grad, _ng_m, img_in=warped_dst)
             pred_src_dst_no_code_grad = self._detail(_fh, pred_src_dst_no_code_grad, _ng_m, _f_ng_feat, _delta_d)
             pred_src_dst_no_code_grad, _ng_m = self._fusion_apply(
                 _f_fu, pred_src_dst_no_code_grad, warped_dst, _ng_m, _f_ng_feat,
@@ -5315,10 +5324,10 @@ class SAEHDModel(ModelBase):
                 _fd = self._skip_delta(getattr(self, 'skip_dst', None), _sk)
                 pred_src_dst, pred_src_dstm, _mf_feat = self.decoder_src(dst_code, _fs, return_feat=True)
                 if getattr(self, 'mask_unet_enabled', False):
-                    pred_src_dstm = self._mask_unet_predict('src', pred_src_dst, pred_src_dstm)
+                    pred_src_dstm = self._mask_unet_predict('src', pred_src_dst, pred_src_dstm, img_in=warped_dst)
                 pred_dst_dst_pre, pred_dst_dstm = self.decoder_dst(dst_code, _fd)
                 if getattr(self, 'mask_unet_enabled', False):
-                    pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm)
+                    pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm, img_in=warped_dst)
                 _delta_d = self._detail_delta(warped_dst, pred_dst_dst_pre, pred_src_dstm)
                 pred_src_dst = self._detail(getattr(self, 'detail_src', None), pred_src_dst, pred_src_dstm, _mf_feat, _delta_d)
                 pred_src_dst, pred_src_dstm = self._fusion_apply(
@@ -5334,10 +5343,10 @@ class SAEHDModel(ModelBase):
                 _sf = self._skip_delta(getattr(self, 'skip_fuse', None), _sk)
                 pred_src_dst, pred_src_dstm, _mf_feat = self.decoder(src_dst_code_cat, _sf, return_feat=True)
                 if getattr(self, 'mask_unet_enabled', False):
-                    pred_src_dstm = self._mask_unet_predict('src', pred_src_dst, pred_src_dstm)
+                    pred_src_dstm = self._mask_unet_predict('src', pred_src_dst, pred_src_dstm, img_in=warped_dst)
                 pred_dst_dst_pre, pred_dst_dstm = self.decoder(dst_code_cat, _sf)
                 if getattr(self, 'mask_unet_enabled', False):
-                    pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm)
+                    pred_dst_dstm = self._mask_unet_predict('dst', pred_dst_dst_pre, pred_dst_dstm, img_in=warped_dst)
                 _delta_d = self._detail_delta(warped_dst, pred_dst_dst_pre, pred_src_dstm)
                 pred_src_dst = self._detail(getattr(self, 'detail_head', None), pred_src_dst, pred_src_dstm, _mf_feat, _delta_d)
                 pred_src_dst, pred_src_dstm = self._fusion_apply(
