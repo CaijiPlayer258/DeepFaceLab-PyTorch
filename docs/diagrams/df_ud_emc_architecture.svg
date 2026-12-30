@@ -1,0 +1,223 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1840" height="1260" viewBox="0 0 1840 1260">
+<defs>
+<marker id="arr-base" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9bb3d4"/></marker>
+<marker id="arr-c" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#54d6c7"/></marker>
+<marker id="arr-e" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#f2b45c"/></marker>
+<marker id="arr-m" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9aa8ff"/></marker>
+<marker id="arr-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#78869b"/></marker>
+<pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#141922" stroke-width="1"/></pattern>
+<radialGradient id="glow" cx="20%" cy="0%" r="90%"><stop offset="0%" stop-color="#1a2433"/><stop offset="55%" stop-color="#0a0c11"/><stop offset="100%" stop-color="#0a0c11"/></radialGradient>
+</defs>
+<rect width="1840" height="1260" fill="#0a0c11"/>
+<rect width="1840" height="1260" fill="url(#grid)" opacity="0.55"/>
+<rect width="1840" height="1260" fill="url(#glow)" opacity="0.7"/>
+<text x="56" y="48" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="12.5" font-weight="600" fill="#728096" text-anchor="start" letter-spacing="1.6" opacity="1">DEEP FACELAB-PYTORCH 4.1  ·  MODEL ARCHITECTURE</text>
+<text x="56" y="94" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="34" font-weight="700" fill="#eef2f8" text-anchor="start" opacity="1">DF-UD-EMC（df-xx-emc）最复杂结构总览</text>
+<text x="56" y="123" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">df-xx-emc：xx = ud / udt（两个后缀写法 emc ≡ cem，顺序不限） · 示例尺寸 256 / e64 / ae128 / d128 / mask16 · DF 双解码器 + 共享 MaskUNet</text>
+<circle cx="1010" cy="66" r="4.5" fill="#9bb3d4"/>
+<text x="1021" y="70.5" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">base 主干</text>
+<circle cx="1112.4" cy="66" r="4.5" fill="#54d6c7"/>
+<text x="1123.4" y="70.5" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">c color</text>
+<circle cx="1214.8000000000002" cy="66" r="4.5" fill="#f2b45c"/>
+<text x="1225.8000000000002" y="70.5" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">e edge</text>
+<circle cx="1306.0000000000002" cy="66" r="4.5" fill="#9aa8ff"/>
+<text x="1317.0000000000002" y="70.5" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">m mask</text>
+<circle cx="1397.2000000000003" cy="66" r="4.5" fill="#606b7d"/>
+<text x="1408.2000000000003" y="70.5" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">虚线 = 旧 mask 忽略</text>
+<rect x="56" y="158" width="190" height="60" rx="12" fill="#151d2a" stroke="#34475f" stroke-width="1.4" opacity="1"/>
+<text x="70" y="182" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#9bb3d4" text-anchor="start" opacity="1">src 输入</text>
+<text x="70" y="201" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">256×256×3 · warped_src</text>
+<rect x="56" y="232" width="190" height="60" rx="12" fill="#151d2a" stroke="#34475f" stroke-width="1.4" opacity="1"/>
+<text x="70" y="256" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#9bb3d4" text-anchor="start" opacity="1">dst 输入</text>
+<text x="70" y="275" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">256×256×3 · warped_dst</text>
+<rect x="275" y="158" width="245" height="138" rx="12" fill="#151d2a" stroke="#34475f" stroke-width="1.4" opacity="1"/>
+<text x="289" y="182" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#9bb3d4" text-anchor="start" opacity="1">共享 Encoder</text>
+<text x="289" y="201" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">e_dims=64 · 4× Downscale</text>
+<text x="289" y="218" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">256→128→64→32→16 · ch 64→512</text>
+<text x="289" y="235" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">flatten → Inter；E1=128²×64</text>
+<text x="289" y="284" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.8" font-weight="400" fill="#728096" text-anchor="start" opacity="1">src / dst 各编码一次</text>
+<rect x="550" y="175" width="240" height="108" rx="12" fill="#151d2a" stroke="#34475f" stroke-width="1.4" opacity="1"/>
+<text x="564" y="199" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#9bb3d4" text-anchor="start" opacity="1">Inter（DF 共享）</text>
+<text x="564" y="218" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">Dense1 → Dense2（ae_dims=128）</text>
+<text x="564" y="235" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">reshape 16×16×128</text>
+<text x="564" y="252" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">Upscale → 32×32×128</text>
+<rect x="825" y="158" width="290" height="142" rx="12" fill="#151d2a" stroke="#34475f" stroke-width="1.4" opacity="1"/>
+<text x="839" y="182" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#9bb3d4" text-anchor="start" opacity="1">decoder_src</text>
+<text x="839" y="201" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">src 重建 / swap 共用权重</text>
+<text x="839" y="218" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">upscale0→res0→up1→res1→up2→res2</text>
+<text x="839" y="235" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">out_conv → σ · RGB pred_pre + feat(256²×256)</text>
+<rect x="838" y="274" width="264" height="17" rx="4" fill="#141922" stroke="#606b7d" stroke-width="1" stroke-dasharray="3 3" opacity="1"/>
+<text x="850" y="286.5" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="9.8" font-weight="400" fill="#606b7d" text-anchor="start" opacity="1">旧 mask 分支（m 后缀：保留权重但忽略）</text>
+<rect x="1140" y="158" width="290" height="142" rx="12" fill="#151d2a" stroke="#34475f" stroke-width="1.4" opacity="1"/>
+<text x="1154" y="182" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#9bb3d4" text-anchor="start" opacity="1">decoder_dst</text>
+<text x="1154" y="201" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">dst 重建专用</text>
+<text x="1154" y="218" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">upscale0→res0→up1→res1→up2→res2</text>
+<text x="1154" y="235" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">out_conv → σ · RGB pred_pre + feat(256²×256)</text>
+<rect x="1153" y="274" width="264" height="17" rx="4" fill="#141922" stroke="#606b7d" stroke-width="1" stroke-dasharray="3 3" opacity="1"/>
+<text x="1165" y="286.5" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="9.8" font-weight="400" fill="#606b7d" text-anchor="start" opacity="1">旧 mask 分支（m 后缀：保留权重但忽略）</text>
+<rect x="1470" y="155" width="314" height="190" rx="12" fill="#12151c" stroke="#252c3a" stroke-width="1.4" opacity="1"/>
+<text x="1484" y="179" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="14.5" font-weight="700" fill="#eef2f8" text-anchor="start" opacity="1">新增模块 / 参数量</text>
+<circle cx="1488" cy="203" r="4" fill="#54d6c7"/>
+<text x="1500" y="207" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.8" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">SkipFusion color ×2</text>
+<text x="1768" y="207" font-family="'Consolas','Microsoft YaHei',monospace" font-size="11.8" font-weight="400" fill="#eef2f8" text-anchor="end" opacity="1">10,784</text>
+<circle cx="1488" cy="227" r="4" fill="#f2b45c"/>
+<text x="1500" y="231" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.8" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">DetailHead ×2</text>
+<text x="1768" y="231" font-family="'Consolas','Microsoft YaHei',monospace" font-size="11.8" font-weight="400" fill="#eef2f8" text-anchor="end" opacity="1">248,662</text>
+<circle cx="1488" cy="251" r="4" fill="#f2b45c"/>
+<text x="1500" y="255" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.8" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">FusionHead ×2</text>
+<text x="1768" y="255" font-family="'Consolas','Microsoft YaHei',monospace" font-size="11.8" font-weight="400" fill="#eef2f8" text-anchor="end" opacity="1">56,228</text>
+<circle cx="1488" cy="275" r="4" fill="#9aa8ff"/>
+<text x="1500" y="279" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.8" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">MaskUNet ×1（共享）</text>
+<text x="1768" y="279" font-family="'Consolas','Microsoft YaHei',monospace" font-size="11.8" font-weight="400" fill="#eef2f8" text-anchor="end" opacity="1">379,121</text>
+<line x1="1486" y1="291" x2="1768" y2="291" stroke="#252c3a" stroke-width="1"/>
+<text x="1486" y="311" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="600" fill="#eef2f8" text-anchor="start" opacity="1">模型总计 ≈ 131.61M</text>
+<text x="1486" y="329" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="9.6" font-weight="400" fill="#728096" text-anchor="start" opacity="1">（含旧 decoder mask 分支 1.96M，m 后缀忽略）</text>
+<polyline points="246,188 260,188 260,205 275,205" fill="none" stroke="#9bb3d4" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-base)" opacity="1"/>
+<polyline points="246,262 260,262 260,250 275,250" fill="none" stroke="#9bb3d4" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-base)" opacity="1"/>
+<polyline points="520,225 550,230" fill="none" stroke="#9bb3d4" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-base)" opacity="1"/>
+<polyline points="790,225 825,225" fill="none" stroke="#9bb3d4" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-base)" opacity="1"/>
+<polyline points="790,250 805,250 805,318 1285,318 1285,300" fill="none" stroke="#9bb3d4" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-base)" opacity="1"/>
+<polyline points="970,300 970,370" fill="none" stroke="#9aa8ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-m)" opacity="1"/>
+<text x="980" y="354" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.5" font-weight="400" fill="#9aa8ff" text-anchor="start" opacity="1">RGB pred_pre</text>
+<polyline points="1285,300 1285,370" fill="none" stroke="#f2b45c" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-e)" opacity="1"/>
+<text x="1295" y="354" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.5" font-weight="400" fill="#f2b45c" text-anchor="start" opacity="1">pred_pre + feat</text>
+<rect x="56" y="370" width="480" height="330" rx="12" fill="#0f2321" stroke="#256a63" stroke-width="1.4" opacity="1"/>
+<text x="70" y="394" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#54d6c7" text-anchor="start" opacity="1">c · COLOR</text>
+<text x="70" y="413" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">SkipFusion color · 浅层配色残差：跨过 Inter 瓶颈，直接注入 Decoder 高端</text>
+<rect x="76" y="445" width="164" height="80" rx="12" fill="#151d2a" stroke="#34475f" stroke-width="1.4" opacity="1"/>
+<text x="90" y="469" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13" font-weight="700" fill="#9bb3d4" text-anchor="start" opacity="1">E1 浅层特征</text>
+<text x="90" y="488" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">128×128×64</text>
+<text x="90" y="505" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">Encoder 第一级 skip</text>
+<rect x="258" y="432" width="260" height="98" rx="12" fill="#12151c" stroke="#256a63" stroke-width="1.4" opacity="1"/>
+<text x="272" y="456" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="12.8" font-weight="700" fill="#54d6c7" text-anchor="start" opacity="1">SkipFusion color · skip_src</text>
+<text x="272" y="475" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">AvgPool 1/16 → 1×1 64→16 → act</text>
+<text x="272" y="492" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">↑256 → 1×1 16→256（zero-init）</text>
+<text x="272" y="509" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">残差加到 decoder_src / swap 高端</text>
+<text x="272" y="526" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">5,392 params</text>
+<rect x="258" y="542" width="260" height="98" rx="12" fill="#12151c" stroke="#256a63" stroke-width="1.4" opacity="1"/>
+<text x="272" y="566" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="12.8" font-weight="700" fill="#54d6c7" text-anchor="start" opacity="1">SkipFusion color · skip_dst</text>
+<text x="272" y="585" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">AvgPool 1/16 → 1×1 64→16 → act</text>
+<text x="272" y="602" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">↑256 → 1×1 16→256（zero-init）</text>
+<text x="272" y="619" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">残差加到 decoder_dst 高端</text>
+<text x="272" y="636" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">5,392 params</text>
+<polyline points="240,472 249,472 249,464 258,464" fill="none" stroke="#54d6c7" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-c)" opacity="1"/>
+<polyline points="240,500 249,500 249,574 258,574" fill="none" stroke="#54d6c7" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-c)" opacity="1"/>
+<text x="76" y="566" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.8" font-weight="400" fill="#728096" text-anchor="start" opacity="1">swap 用 dst 的 E1 经 skip_src</text>
+<text x="76" y="584" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.8" font-weight="400" fill="#728096" text-anchor="start" opacity="1">（换脸颜色跟随 dst）</text>
+<text x="76" y="665" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.2" font-weight="400" fill="#54d6c7" text-anchor="start" opacity="1">注入点：decoder 的 r2 / 高端特征（256×256×256）</text>
+<text x="76" y="685" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.8" font-weight="400" fill="#728096" text-anchor="start" opacity="1">c 只做颜色跳跃；细节/融合在 e，遮罩在 m</text>
+<polyline points="300,370 300,338 900,338 900,300" fill="none" stroke="#54d6c7" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 4" marker-end="url(#arr-c)" opacity="1"/>
+<text x="604" y="331" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.5" font-weight="400" fill="#54d6c7" text-anchor="start" opacity="1">residual add → decoder_src 高端</text>
+<rect x="556" y="370" width="620" height="430" rx="12" fill="#171a34" stroke="#4650a4" stroke-width="1.4" opacity="1"/>
+<text x="570" y="394" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#9aa8ff" text-anchor="start" opacity="1">m · MASK</text>
+<text x="570" y="413" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">共享 MaskUNet · 一个头给 src / dst / swap 共用 · mask_unet.pth · 379,121 params</text>
+<rect x="576" y="428" width="580" height="42" rx="8" fill="#111527" stroke="#4650a4" stroke-width="1.1" opacity="1"/>
+<text x="590" y="446" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="12" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">输入：decoder 干净几何 RGB pred_pre（不走 Inter）</text>
+<text x="590" y="462" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.2" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">输出：sigmoid 单通道 mask · src / dst / swap 共用同一组权重</text>
+<rect x="576" y="482" width="580" height="232" rx="10" fill="#0d1020" stroke="#2a3158" stroke-width="1.2" opacity="1"/>
+<rect x="592" y="496" width="252" height="32" rx="6" fill="#171a34" stroke="#4650a4" stroke-width="1.0" opacity="1"/>
+<text x="606" y="517" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.3" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">enc0   Conv3×3 3→16 @256</text>
+<rect x="592" y="536" width="252" height="32" rx="6" fill="#171a34" stroke="#4650a4" stroke-width="1.0" opacity="1"/>
+<text x="606" y="557" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.3" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">enc1   ↓ 16→32 @128  (skip s1)</text>
+<rect x="592" y="576" width="252" height="32" rx="6" fill="#171a34" stroke="#4650a4" stroke-width="1.0" opacity="1"/>
+<text x="606" y="597" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.3" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">enc2   ↓ 32→64 @64   (skip s2)</text>
+<rect x="592" y="616" width="252" height="32" rx="6" fill="#171a34" stroke="#4650a4" stroke-width="1.0" opacity="1"/>
+<text x="606" y="637" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.3" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">enc3   ↓ 64→64 @32   (skip s3)</text>
+<rect x="592" y="656" width="252" height="32" rx="6" fill="#171a34" stroke="#4650a4" stroke-width="1.0" opacity="1"/>
+<text x="606" y="677" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.3" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">ResBlock  64 @32</text>
+<polyline points="718,528 718,536" fill="none" stroke="#9aa8ff" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-m)" opacity="1"/>
+<polyline points="718,568 718,576" fill="none" stroke="#9aa8ff" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-m)" opacity="1"/>
+<polyline points="718,608 718,616" fill="none" stroke="#9aa8ff" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-m)" opacity="1"/>
+<polyline points="718,648 718,656" fill="none" stroke="#9aa8ff" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-m)" opacity="1"/>
+<rect x="902" y="650" width="236" height="34" rx="6" fill="#151b33" stroke="#4650a4" stroke-width="1.0" opacity="1"/>
+<text x="914" y="671.5" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.8" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">up3 ↑64 + cat(s2) → 32 @64</text>
+<rect x="902" y="592" width="236" height="34" rx="6" fill="#151b33" stroke="#4650a4" stroke-width="1.0" opacity="1"/>
+<text x="914" y="613.5" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.8" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">up2 ↑128 + cat(s1) → 16 @128</text>
+<rect x="902" y="534" width="236" height="34" rx="6" fill="#151b33" stroke="#4650a4" stroke-width="1.0" opacity="1"/>
+<text x="914" y="555.5" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.8" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">up1 ↑256 + cat(e0) → 16 @256</text>
+<polyline points="844,672 902,667" fill="none" stroke="#9aa8ff" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-m)" opacity="1"/>
+<polyline points="1020,650 1020,626" fill="none" stroke="#9aa8ff" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-m)" opacity="1"/>
+<polyline points="1020,592 1020,568" fill="none" stroke="#9aa8ff" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-m)" opacity="1"/>
+<polyline points="844,551 872,551 872,665 902,665" fill="none" stroke="#9aa8ff" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4 3" marker-end="url(#arr-m)" opacity="1"/>
+<polyline points="844,591 862,591 862,609 902,609" fill="none" stroke="#9aa8ff" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4 3" marker-end="url(#arr-m)" opacity="1"/>
+<polyline points="844,511 880,511 880,551 902,551" fill="none" stroke="#9aa8ff" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4 3" marker-end="url(#arr-m)" opacity="1"/>
+<text x="902" y="704" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.3" font-weight="400" fill="#9aa8ff" text-anchor="start">out_conv 1×1 → 1ch σ mask</text>
+<text x="590" y="738" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.1" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">• src / dst / swap 共用一个 U-Net 头；输入 decoder 的干净几何 RGB（detail 之前）</text>
+<text x="590" y="758" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.1" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">• 旧 decoder mask 分支保留权重但不再参与前向 / loss（灰色虚线）</text>
+<text x="590" y="778" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.1" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">• 监督：10×MSE vs target_mask；swap mask 会再与对齐后的 dst mask 相乘（遮挡物）</text>
+<polyline points="1176,512 1212,512" fill="none" stroke="#9aa8ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-m)" opacity="1"/>
+<rect x="1212" y="370" width="572" height="470" rx="12" fill="#261d11" stroke="#72552a" stroke-width="1.4" opacity="1"/>
+<text x="1226" y="394" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#f2b45c" text-anchor="start" opacity="1">e · EDGE</text>
+<text x="1226" y="413" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.5" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">后处理 + 合成模块：DetailHead（细节） + FusionHead / FlowHead（几何贴合 / 遮挡合成）</text>
+<rect x="1232" y="430" width="532" height="132" rx="12" fill="#12151c" stroke="#72552a" stroke-width="1.4" opacity="1"/>
+<text x="1246" y="454" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.5" font-weight="700" fill="#f2b45c" text-anchor="start" opacity="1">DetailHead · detail_src / detail_dst（各 124,331 params）</text>
+<text x="1246" y="473" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.0" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">输入: RGB pred + mask(共享 UNet) + feat16 + CoordConv + cond_img</text>
+<text x="1246" y="490" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.0" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">主干: c1 25→48 → c2..c5 48ch（dilate 2 / 4）→ FiLM(±0.5)</text>
+<text x="1246" y="507" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.0" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">全局: K=8 材质码本（softmax 选择）+ 16ch sin/cos 纹理种子</text>
+<text x="1246" y="524" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.0" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">c6 48→24 → c7 24→3；残差 tanh(±0.15)，mask 门控（遮罩内加细节）</text>
+<polyline points="1498,562 1498,585" fill="none" stroke="#f2b45c" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-e)" opacity="1"/>
+<rect x="1232" y="585" width="532" height="218" rx="12" fill="#12151c" stroke="#72552a" stroke-width="1.4" opacity="1"/>
+<text x="1246" y="609" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.5" font-weight="700" fill="#f2b45c" text-anchor="start" opacity="1">FusionHead · fusion_src / fusion_dst（各 28,114 params）</text>
+<text x="1246" y="628" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.9" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">FlowHead: 1/8 特征 → 32×32 flow（±24px tanh，零初始化）</text>
+<text x="1246" y="645" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.9" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">→ grid_sample(input, flow) = input_warped / input_mask_aligned</text>
+<text x="1246" y="662" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.9" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">普通分支: fused = m_pred·pred + (1−m_pred)·input_warped</text>
+<text x="1246" y="679" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.9" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">swap: m_out = m_pred × mask_aligned（同一 flow 扭曲 dst mask）</text>
+<text x="1246" y="696" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.9" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">fused = m_out·pred + (1−m_out)·input_warped → 遮挡物保留输入</text>
+<text x="1246" y="713" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.9" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">mask 对齐 L1（2.0）；flow 平滑/幅度正则（0.1）</text>
+<text x="1246" y="730" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.9" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">输出 fused_full 与 m_out；遮挡物处不会被换脸覆盖</text>
+<text x="1232" y="825" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.5" font-weight="400" fill="#728096" text-anchor="start" opacity="1">e 与 c、m 可任意组合；当前模型 df-ud-ce 已启用 c+e，m 为新增后缀</text>
+<polyline points="1176,512 1212,512" fill="none" stroke="#9aa8ff" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-m)"/>
+<text x="1178" y="503" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.5" font-weight="600" fill="#9aa8ff" text-anchor="start">mask</text>
+
+<polyline points="1510,840 1510,846 171,846 171,870" fill="none" stroke="#f2b45c" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4 3" opacity="1"/>
+<polyline points="171,846 171,870" fill="none" stroke="#f2b45c" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-e)" opacity="1"/>
+<polyline points="416,846 416,870" fill="none" stroke="#f2b45c" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-e)" opacity="1"/>
+<polyline points="1510,846 1510,870" fill="none" stroke="#f2b45c" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-e)" opacity="1"/>
+<text x="640" y="840" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.3" font-weight="400" fill="#f2b45c" text-anchor="start" opacity="1">fused_full 输出（src / dst 重建；swap 走 fusion_src）</text>
+<polyline points="1026,800 1026,870" fill="none" stroke="#9aa8ff" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-m)" opacity="1"/>
+<rect x="56" y="870" width="230" height="64" rx="12" fill="#151d2a" stroke="#34475f" stroke-width="1.4" opacity="1"/>
+<text x="70" y="894" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.5" font-weight="700" fill="#9bb3d4" text-anchor="start" opacity="1">src 重建输出</text>
+<text x="70" y="913" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.4" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">fused_full（m_src 混合）</text>
+<rect x="296" y="870" width="240" height="64" rx="12" fill="#151d2a" stroke="#34475f" stroke-width="1.4" opacity="1"/>
+<text x="310" y="894" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.5" font-weight="700" fill="#9bb3d4" text-anchor="start" opacity="1">dst 重建输出</text>
+<text x="310" y="913" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.4" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">fused_full（m_dst 混合）</text>
+<rect x="856" y="870" width="340" height="64" rx="12" fill="#171a34" stroke="#4650a4" stroke-width="1.4" opacity="1"/>
+<text x="870" y="894" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.2" font-weight="700" fill="#9aa8ff" text-anchor="start" opacity="1">mask_src / mask_dst / mask_swap</text>
+<text x="870" y="913" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.3" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">共享 MaskUNet 输出；swap 再乘对齐 dst mask</text>
+<rect x="1236" y="870" width="548" height="64" rx="12" fill="#261d11" stroke="#72552a" stroke-width="1.4" opacity="1"/>
+<text x="1250" y="894" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.5" font-weight="700" fill="#f2b45c" text-anchor="start" opacity="1">swap 输出 + 合成遮罩 m_out</text>
+<text x="1250" y="913" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.3" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">fusion_src(dst) → AE_merge / merge；遮挡物处显示 dst 背景</text>
+<text x="56" y="985" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13" font-weight="700" fill="#728096" text-anchor="start" letter-spacing="1.4" opacity="1">训练监督 · LOSSES</text>
+<rect x="56" y="1005" width="556" height="74" rx="11" fill="#12151c" stroke="#252c3a" stroke-width="1.1" opacity="1"/>
+<rect x="56" y="1005" width="4" height="74" rx="2" fill="#9aa8ff"/>
+<text x="74" y="1028" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.2" font-weight="700" fill="#9aa8ff" text-anchor="start" opacity="1">Mask 监督</text>
+<text x="74" y="1048" font-family="'Consolas','Microsoft YaHei',monospace" font-size="11.2" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">10×MSE · pred_mask vs target_mask</text>
+<text x="74" y="1065" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.4" font-weight="400" fill="#728096" text-anchor="start" opacity="1">训练共享 MaskUNet 头；swap mask 无直接监督</text>
+<rect x="636" y="1005" width="556" height="74" rx="11" fill="#12151c" stroke="#252c3a" stroke-width="1.1" opacity="1"/>
+<rect x="636" y="1005" width="4" height="74" rx="2" fill="#9bb3d4"/>
+<text x="654" y="1028" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.2" font-weight="700" fill="#9bb3d4" text-anchor="start" opacity="1">重建损失</text>
+<text x="654" y="1048" font-family="'Consolas','Microsoft YaHei',monospace" font-size="11.2" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">DSSIM + 10×MSE · masked_training</text>
+<text x="654" y="1065" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.4" font-weight="400" fill="#728096" text-anchor="start" opacity="1">只算遮罩内；遮罩由 MaskUNet 提供</text>
+<rect x="1216" y="1005" width="556" height="74" rx="11" fill="#12151c" stroke="#252c3a" stroke-width="1.1" opacity="1"/>
+<rect x="1216" y="1005" width="4" height="74" rx="2" fill="#f2b45c"/>
+<text x="1234" y="1028" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.2" font-weight="700" fill="#f2b45c" text-anchor="start" opacity="1">细节监督</text>
+<text x="1234" y="1048" font-family="'Consolas','Microsoft YaHei',monospace" font-size="11.2" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">detail_hf_power=1.3 · detail_pre=0.5</text>
+<text x="1234" y="1065" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.4" font-weight="400" fill="#728096" text-anchor="start" opacity="1">全频 L1；freeze_non_detail 时跳过 pre</text>
+<rect x="56" y="1095" width="556" height="74" rx="11" fill="#12151c" stroke="#252c3a" stroke-width="1.1" opacity="1"/>
+<rect x="56" y="1095" width="4" height="74" rx="2" fill="#f2b45c"/>
+<text x="74" y="1118" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.2" font-weight="700" fill="#f2b45c" text-anchor="start" opacity="1">Fusion 图像损失</text>
+<text x="74" y="1138" font-family="'Consolas','Microsoft YaHei',monospace" font-size="11.2" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">fusion_power=1.0 · 对干净原图全图 L1</text>
+<text x="74" y="1155" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.4" font-weight="400" fill="#728096" text-anchor="start" opacity="1">边界带 ×4 权重；随机扭曲下对齐</text>
+<rect x="636" y="1095" width="556" height="74" rx="11" fill="#12151c" stroke="#252c3a" stroke-width="1.1" opacity="1"/>
+<rect x="636" y="1095" width="4" height="74" rx="2" fill="#9aa8ff"/>
+<text x="654" y="1118" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.2" font-weight="700" fill="#9aa8ff" text-anchor="start" opacity="1">Mask / Flow 对齐</text>
+<text x="654" y="1138" font-family="'Consolas','Microsoft YaHei',monospace" font-size="11.2" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">fusion_mask_power=2.0 · flow 正则 0.1</text>
+<text x="654" y="1155" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.4" font-weight="400" fill="#728096" text-anchor="start" opacity="1">warped input_mask 对齐 pred_mask；平滑/幅度</text>
+<rect x="1216" y="1095" width="556" height="74" rx="11" fill="#12151c" stroke="#252c3a" stroke-width="1.1" opacity="1"/>
+<rect x="1216" y="1095" width="4" height="74" rx="2" fill="#9bb3d4"/>
+<text x="1234" y="1118" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="13.2" font-weight="700" fill="#9bb3d4" text-anchor="start" opacity="1">GAN（可选）</text>
+<text x="1234" y="1138" font-family="'Consolas','Microsoft YaHei',monospace" font-size="11.2" font-weight="400" fill="#eef2f8" text-anchor="start" opacity="1">gan_power 可调（当前 0）· D_src patch16/dims32</text>
+<text x="1234" y="1155" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.4" font-weight="400" fill="#728096" text-anchor="start" opacity="1">对 pred / target 做对抗纹理增强</text>
+<text x="56" y="1210" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="11.4" font-weight="400" fill="#9aa7bb" text-anchor="start" opacity="1">后缀语义：c = color（SkipFusion color 配色跳跃） · e = edge（DetailHead + FlowFusion 后处理/合成） · m = mask（共享 MaskUNet，绕过 Inter / 旧 mask 分支） · 后缀可任意组合</text>
+<text x="56" y="1232" font-family="'Microsoft YaHei','Segoe UI',sans-serif" font-size="10.8" font-weight="400" fill="#728096" text-anchor="start" opacity="1">注：df-ud-emc 与 df-ud-cem 等价；改用 -udt 只多一级 Encoder 下采样 / Decoder 上采样，模块与连接关系不变。</text>
+</svg>
