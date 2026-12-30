@@ -555,8 +555,17 @@ def _archi_parts(archi):
             if m == (mod or ""):
                 kernel = lab
                 break
+        feat = ""
+        try:
+            if mod and not lite and spec.is_feature_mod(mod):
+                feat = str(mod)
+        except Exception:
+            feat = ""
+        sub = ("-" + opts) if opts else ""
+        if feat:
+            sub += "-" + feat
         return {"display": ("DF" if base == "df" else "LIAE") + (" Lite" if lite else ""),
-                "sub": ("-" + opts) if opts else "",
+                "sub": sub,
                 "kernel": kernel, "lite": bool(lite)}
     except Exception:
         return {"display": str(archi), "sub": "", "kernel": "", "lite": False}

@@ -114,18 +114,18 @@
       row("架构", "DF：双解码器　LIAE：双 inter",
           /* 默认 DF（不是 DF Lite —— 那项已被 HIDDEN_ARCHI 隐藏，选它下拉会是空白） */
         '<select class="mgsel" id="nmArchi">' + opt(S.archi, "name", "name", "DF") + "</select>") +
-      row("子分支", "u = 像素归一化　d = 可学习上采样　t = 编码器多一次下采样",
+      row("主分支", "主架构选项：u = 像素归一化　d = 可学习上采样　t = 编码器多一次下采样（默认 -udt）",
           '<select class="mgsel" id="nmSub">' + opt(S.subarchi, "v", "v", "-udt") + "</select>") +
-      row("功能后缀", "c=color 配色跳跃　e=edge 后处理/融合　m=mask U-Net 遮罩（可组合，仅 DF/LIAE）",
+      row("实验后缀分支", "实验分支：emc = edge + mask + color（e 后处理/融合 · m 共享 Mask U-Net · c color 配色跳跃）",
           '<select class="mgsel" id="nmFeat">' +
-          '<option value="">无</option>' +
+          '<option value="">无（只用主分支）</option>' +
+          '<option value="emc" selected>-emc（edge + mask + color 全开）</option>' +
+          '<option value="em">-em（edge + mask）</option>' +
+          '<option value="ce">-ce（color + edge）</option>' +
+          '<option value="cm">-cm（color + mask）</option>' +
           '<option value="c">-c（color 配色跳跃）</option>' +
           '<option value="e">-e（edge 后处理/融合）</option>' +
           '<option value="m">-m（mask U-Net 遮罩）</option>' +
-          '<option value="ce">-ce（color + edge）</option>' +
-          '<option value="cm">-cm（color + mask）</option>' +
-          '<option value="em">-em（edge + mask）</option>' +
-          '<option value="cem">-cem（color + edge + mask）</option>' +
           "</select>") +
       /* 算子行暂时下线。它只对 Lite 架构有意义（nmSyncArchi 按 a.lite 决定显不显示），
          而 Lite 已经随 HIDDEN_ARCHI 一起隐藏了 —— 留着就是一行永远 display:none 的死 DOM。
