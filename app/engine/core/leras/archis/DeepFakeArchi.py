@@ -635,28 +635,34 @@ class DeepFakeArchi(ArchiBase):
                     # 溢出成 inf，下一步 inf-inf 就变 nan。
                     # mask 分支通道只有 d_mask_ch*8（416 配置下是 208），而主分支
                     # 是 d_ch*8=640，所以这段换 fp32 的代价远小于主分支。
-                    _m32 = _in_fp16_autocast() or (z.dtype == torch.float16)
-                    with (_no_autocast() if _m32 else nullcontext()):
-                        _zm = _to_safe_zone(z) if _m32 else z
-                        m = self.upscalem0(_zm)
-                        m = self.upscalem1(m)
-                        m = self.upscalem2(m)
+                    # -m 后缀：共享 MaskUNet 已接管遮罩预测，推理/训练都不需要再跑
+                    # 旧 decoder mask 分支（权重仍保留在 pth 里兼容旧存档，只是不执行）。
+                    if getattr(self, '_skip_mask_branch', False):
+                        m = None
+                    else:
+                        _m32 = _in_fp16_autocast() or (z.dtype == torch.float16)
+                        with (_no_autocast() if _m32 else nullcontext()):
+                            _zm = _to_safe_zone(z) if _m32 else z
+                            m = self.upscalem0(_zm)
+                            m = self.upscalem1(m)
+                            m = self.upscalem2(m)
 
-                        if 't' in opts:
-                            m = self.upscalem3(m)
-                            if 'd' in opts:
-                                m = self.upscalem4(m)
-                        else:
-                            if 'd' in opts:
+                            if 't' in opts:
                                 m = self.upscalem3(m)
+                                if 'd' in opts:
+                                    m = self.upscalem4(m)
+                            else:
+                                if 'd' in opts:
+                                    m = self.upscalem3(m)
 
-                        m = torch.sigmoid(self.out_convm(m))
-                        if _m32:
-                            m = m.half()    # sigmoid 输出 0~1，转回 fp16 安全
+                            m = torch.sigmoid(self.out_convm(m))
+                            if _m32:
+                                m = m.half()    # sigmoid 输出 0~1，转回 fp16 安全
 
                     if use_fp16:
                         x = x.to(torch.float32)
-                        m = m.to(torch.float32)
+                        if m is not None:
+                            m = m.to(torch.float32)
 
                     if return_feat:
                         return x, m, _feat

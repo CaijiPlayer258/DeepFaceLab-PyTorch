@@ -1521,6 +1521,10 @@ class SAEHDModel(ModelBase):
 
             self.decoder_src = model_archi.Decoder(in_ch=inter_out_ch, d_ch=d_dims, d_mask_ch=d_mask_dims, name='decoder_src')
             self.decoder_dst = model_archi.Decoder(in_ch=inter_out_ch, d_ch=d_dims, d_mask_ch=d_mask_dims, name='decoder_dst')
+            if getattr(self, 'mask_unet_enabled', False):
+                # 共享 MaskUNet 接管遮罩：旧 decoder mask 分支保留权重但不再执行
+                self.decoder_src._skip_mask_branch = True
+                self.decoder_dst._skip_mask_branch = True
 
             self.model_filename_list += [
                 [self.encoder, 'encoder.pth'],
@@ -1564,6 +1568,8 @@ class SAEHDModel(ModelBase):
             inters_out_ch = inter_out_ch * 2
 
             self.decoder = model_archi.Decoder(in_ch=inters_out_ch, d_ch=d_dims, d_mask_ch=d_mask_dims, name='decoder')
+            if getattr(self, 'mask_unet_enabled', False):
+                self.decoder._skip_mask_branch = True
 
             self.model_filename_list += [
                 [self.encoder, 'encoder.pth'],
