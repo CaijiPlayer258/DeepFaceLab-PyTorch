@@ -695,14 +695,27 @@ def model_create(body: dict):
     # 也允许直接传 archi。合法性交给 4.0 的 parse_archi_string 判，不在 4.1 里另写一份。
     spec = _archi_spec()
     archi_display = str(_s("archi_display") or "").strip()
+    feat_mod = str(_s("feature_mod") or "").strip().lower()
     if archi_display:
         archi = spec.build_archi_string(archi_display,
                                         str(_s("subarchi") or ""),
                                         str(_s("kernel_label") or spec.default_kernel_label()))
+        if feat_mod:
+            if len(archi.split('-')) != 2:
+                raise HTTPException(400, "功能后缀 c/e/m 只支持非 Lite 架构（当前：" + archi + "）")
+            cand = archi + '-' + feat_mod
+            if spec.parse_archi_string(cand) is None:
+                raise HTTPException(400, "功能后缀不合法：" + feat_mod + "（可用 c/e/m 及其组合）")
+            archi = cand
         if spec.parse_archi_string(archi) is None:
             raise HTTPException(400, "架构组合不合法：" + archi)
     else:
         archi = str(_s("archi") or p["archi"])
+        if feat_mod:
+            cand = archi + '-' + feat_mod if len(archi.split('-')) == 2 else archi
+            if spec.parse_archi_string(cand) is None:
+                raise HTTPException(400, "功能后缀不合法：" + feat_mod)
+            archi = cand
         if spec.parse_archi_string(archi) is None:
             raise HTTPException(400, "架构写法不合法：" + archi)
 

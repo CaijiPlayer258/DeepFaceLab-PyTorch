@@ -136,10 +136,12 @@
         d: "把 input mask 用 flow 扭曲后对齐 pred mask 的边界加权 L1 权重" }
     ]},
     { t: "冻结层参数", rows: [
-      { k: "freeze_non_detail", l: "只训练后处理(-c)", t: "sw", v: 0,
-        d: "冻结 encoder / inter / decoder / skip，只训练 DetailHead 细节增强（仅 -c 分支有效，需重启生效）" },
-      { k: "freeze_fusion_only", l: "只训练融合模块(-c)", t: "sw", v: 0,
-        d: "冻结 encoder / inter / decoder / skip / DetailHead，只训练 FusionHead（仅 -c 分支有效，需重启生效）" },
+      { k: "freeze_non_detail", l: "只训练后处理(-e)", t: "sw", v: 0,
+        d: "冻结 encoder / inter / decoder / skip，只训练 DetailHead 细节增强（仅 e 后缀有效，需重启生效）" },
+      { k: "freeze_fusion_only", l: "只训练融合模块(-e)", t: "sw", v: 0,
+        d: "冻结 encoder / inter / decoder / skip / DetailHead，只训练 FusionHead（仅 e 后缀有效，需重启生效）" },
+      { k: "freeze_mask_only", l: "只训练 MaskUNet(-m)", t: "sw", v: 0,
+        d: "冻结其余全部模块，只训练 U-Net 跳跃连接遮罩分支（仅 m 后缀有效，需重启生效）" },
       { k: "freeze_encoder", l: "冻结编码器", t: "sw", v: 0 },
       { k: "freeze_decoder_mask", l: "冻结遮罩解码器", t: "sw", v: 0 },
       { k: "freeze_inter_AB", l: "冻结 inter_AB", t: "sw", v: 0 },

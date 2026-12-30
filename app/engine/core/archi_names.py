@@ -34,7 +34,19 @@
 
 ARCHI_BASE_TYPES = ('df', 'liae')
 ARCHI_OPTS_CHARS = ('u', 'd', 't', 'c')
-ARCHI_MODS = ('', 'c', 'l', 'l3', 'l5', 'lm', 'lx', 'l3x', 'l5x', 'lmx', 'l35', 'l35x')
+ARCHI_FEATURE_CHARS = 'cem'
+ARCHI_MODS = (
+    '', 'l', 'l3', 'l5', 'lm', 'lx', 'l3x', 'l5x', 'lmx', 'l35', 'l35x',
+    # 功能后缀（可组合，顺序不限）：c=color 跳跃连接配色，e=edge 后处理/融合，m=mask U-Net 遮罩分支
+    'c', 'e', 'm', 'ce', 'ec', 'cm', 'mc', 'em', 'me',
+    'cem', 'cme', 'ecm', 'emc', 'mce', 'mec',
+)
+
+
+def is_feature_mod(mod):
+    """mod 是否是合法的功能后缀组合（只由 c/e/m 组成且不重复）。"""
+    m = str(mod or '').strip().lower()
+    return bool(m) and all(ch in ARCHI_FEATURE_CHARS for ch in m) and len(set(m)) == len(m)
 
 
 def parse_archi_string(archi):
@@ -54,7 +66,7 @@ def parse_archi_string(archi):
 
     if base not in ARCHI_BASE_TYPES:
         return None
-    if mod not in ARCHI_MODS:
+    if mod not in ARCHI_MODS and not is_feature_mod(mod):
         return None
     if opts == '':
         return None

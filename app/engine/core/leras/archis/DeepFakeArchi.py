@@ -935,11 +935,55 @@ class DeepFakeArchi(ArchiBase):
                     fused = torch.clamp(m_out * pred + (1.0 - m_out) * _input_aligned, 0.0, 1.0)
                     return fused, m_out, _flow_px, _inmask_aligned
 
+            class MaskUNet(nn.ModelBase):
+                """标准 U-Net 遮罩分支（-m 后缀）：输入图像 -> 浅层跳跃连接编码/解码 -> mask。
+
+                不经过 inter：直接对（解码器输出的干净几何）图像分割，保留高分辨率边界。
+                base_ch=16：enc0 16 @256 -> enc1 32 @128 -> enc2 64 @64 -> enc3 64 @32
+                -> ResidualBlock -> up3 64@64 -> up2 32@128 -> up1 16@256
+                每级 concat 对应 skip；输出 sigmoid 单通道 mask。
+                """
+                def __init__(self, in_ch=3, base_ch=16, **kwargs):
+                    self.in_ch = int(in_ch)
+                    self.base_ch = int(base_ch)
+                    super().__init__(**kwargs)
+
+                def on_build(self):
+                    c = self.base_ch
+                    self.enc0 = nn.Conv2D(self.in_ch, c, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.enc1 = Downscale(c, c * 2, kernel_size=3)
+                    self.enc2 = Downscale(c * 2, c * 4, kernel_size=3)
+                    self.enc3 = Downscale(c * 4, c * 4, kernel_size=3)
+                    self.mid = ResidualBlock(c * 4, kernel_size=3)
+                    self.up3 = Upscale(c * 4, c * 4, kernel_size=3)
+                    self.dec3 = nn.Conv2D(c * 8, c * 2, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.up2 = Upscale(c * 2, c * 2, kernel_size=3)
+                    self.dec2 = nn.Conv2D(c * 4, c, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.up1 = Upscale(c, c, kernel_size=3)
+                    self.dec1 = nn.Conv2D(c * 2, c, kernel_size=3, padding='SAME', dtype=conv_dtype)
+                    self.out_conv = nn.Conv2D(c, 1, kernel_size=1, padding='SAME', dtype=conv_dtype)
+
+                def forward(self, x):
+                    # enc0/dec* 是裸 Conv 需要 act；Downscale/Upscale/ResidualBlock 内部已含 act
+                    e0 = act(self.enc0(x), 0.1)
+                    e1 = self.enc1(e0)
+                    e2 = self.enc2(e1)
+                    e3 = self.enc3(e2)
+                    u = self.mid(e3)
+                    u = self.up3(u)
+                    u = act(self.dec3(torch.cat([u, e2], dim=1)), 0.1)
+                    u = self.up2(u)
+                    u = act(self.dec2(torch.cat([u, e1], dim=1)), 0.1)
+                    u = self.up1(u)
+                    u = act(self.dec1(torch.cat([u, e0], dim=1)), 0.1)
+                    return torch.sigmoid(self.out_conv(u))
+
         self.Encoder = Encoder
         self.Inter = Inter
         self.Decoder = Decoder
         self.SkipFusion = SkipFusion
         self.DetailHead = DetailHead
         self.FusionHead = FusionHead
+        self.MaskUNet = MaskUNet
 
 nn.DeepFakeArchi = DeepFakeArchi

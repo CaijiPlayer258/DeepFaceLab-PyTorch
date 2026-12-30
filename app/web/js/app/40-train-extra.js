@@ -116,6 +116,17 @@
         '<select class="mgsel" id="nmArchi">' + opt(S.archi, "name", "name", "DF") + "</select>") +
       row("子分支", "u = 像素归一化　d = 可学习上采样　t = 编码器多一次下采样",
           '<select class="mgsel" id="nmSub">' + opt(S.subarchi, "v", "v", "-udt") + "</select>") +
+      row("功能后缀", "c=color 配色跳跃　e=edge 后处理/融合　m=mask U-Net 遮罩（可组合，仅 DF/LIAE）",
+          '<select class="mgsel" id="nmFeat">' +
+          '<option value="">无</option>' +
+          '<option value="c">-c（color 配色跳跃）</option>' +
+          '<option value="e">-e（edge 后处理/融合）</option>' +
+          '<option value="m">-m（mask U-Net 遮罩）</option>' +
+          '<option value="ce">-ce（color + edge）</option>' +
+          '<option value="cm">-cm（color + mask）</option>' +
+          '<option value="em">-em（edge + mask）</option>' +
+          '<option value="cem">-cem（color + edge + mask）</option>' +
+          "</select>") +
       /* 算子行暂时下线。它只对 Lite 架构有意义（nmSyncArchi 按 a.lite 决定显不显示），
          而 Lite 已经随 HIDDEN_ARCHI 一起隐藏了 —— 留着就是一行永远 display:none 的死 DOM。
          DF / LIAE 用的就是 上游原版 5×5 稠密卷积，本来也没有可选项。
@@ -270,7 +281,7 @@
       NEW.spec = d;
       if (!NEW.on) return;
       /* 重画会重建 DOM，把用户已经填/选的东西先存下来，画完再放回去 */
-      var FIELDS = ["nmName", "nmArchi", "nmSub", "nmKernel", "nmRes",
+      var FIELDS = ["nmName", "nmArchi", "nmSub", "nmFeat", "nmKernel", "nmRes",
                     "nmAe", "nmE", "nmD", "nmMask"];
       var keep = {};
       FIELDS.forEach(function (k) { if ($(k)) keep[k] = $(k).value; });
@@ -284,7 +295,7 @@
         nmMask: !keep.nmMask || keep.nmMask === String(SPEC_FALLBACK.dims.d_mask_dims)
       };
       nmRenderPanel();
-      ["nmName", "nmArchi", "nmSub", "nmKernel"].forEach(function (k) {
+      ["nmName", "nmArchi", "nmSub", "nmFeat", "nmKernel"].forEach(function (k) {
         if ($(k) && keep[k] !== undefined) $(k).value = keep[k];
       });
       /* 恢复前校验选项存在性：fallback 窗口里可能选到新选项里没有的值
@@ -354,6 +365,7 @@
       spec: {
         archi_display: $("nmArchi").value,
         subarchi: $("nmSub").value,
+        feature_mod: $("nmFeat") ? $("nmFeat").value : "",
         kernel_label: $("nmKernel") ? $("nmKernel").value : "",
         face_type: nmFaceType(),
         resolution: parseInt($("nmRes").value, 10) || undefined,

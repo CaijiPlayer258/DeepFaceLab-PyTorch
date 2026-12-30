@@ -38,10 +38,10 @@ def build_archi_classes(mod, mod_kwargs=None):
     # import archi_parse 也能用（CLI 侧就是这种情况）。
     import core.leras.layers  # noqa: F401
     import core.leras.models.ModelBase  # noqa: F401
-    if not mod or str(mod).strip().lower() == 'c':
-        # 空 mod = 原版 DeepFakeArchi；mod='c' = C 分支（skip_mode=color +
-        # detail_enhance，由 Model_SAEHD 按 archi_mod == 'c' 强制打开），
-        # 两者都用 DeepFakeArchi 类，只是开关不同。
+    _mod_s = str(mod or '').strip().lower()
+    if not _mod_s or ('l' not in _mod_s and all(ch in 'cem' for ch in _mod_s)):
+        # 空 mod = 原版 DeepFakeArchi；功能后缀 c/e/m（可组合）也用 DeepFakeArchi，
+        # 开关由 Model_SAEHD 按 archi_mod 里的字符打开。
         if not hasattr(_nn, 'DeepFakeArchi'):
             import core.leras.archis.DeepFakeArchi  # noqa: F401
         return _nn.DeepFakeArchi, {}
