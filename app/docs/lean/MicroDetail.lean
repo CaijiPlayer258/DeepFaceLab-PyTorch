@@ -1,4 +1,7 @@
-import Mathlib
+import Mathlib.Data.Real.Basic
+import Mathlib.Tactic.Ring
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.FinCases
 
 /-!
 Finite-dimensional formalization skeleton for the 256 micro-detail design discussion.
@@ -95,13 +98,13 @@ theorem down4_up2 (x : Fin 2 → ℝ) :
 /-- Two sharp checkerboard high-res patterns collapse to the same low-res observation. -/
 theorem down4_not_injective :
     ∃ y1 y2 : Fin 4 → ℝ, y1 ≠ y2 ∧ down4 y1 = down4 y2 := by
-  let y1 : Fin 4 → ℝ := fun i => if i = 0 ∨ i = 2 then 1 else 0
-  let y2 : Fin 4 → ℝ := fun i => if i = 1 ∨ i = 3 then 1 else 0
+  let y1 : Fin 4 → ℝ := fun i => if i.val = 0 ∨ i.val = 2 then 1 else 0
+  let y2 : Fin 4 → ℝ := fun i => if i.val = 1 ∨ i.val = 3 then 1 else 0
   refine ⟨y1, y2, ?_, ?_⟩
   · intro h
     have h0 := congrFun h 0
     simp [y1, y2] at h0
   · ext i
-    fin_cases i <;> norm_num [down4, y1, y2]
+    fin_cases i <;> simp (config := { decide := true }) [down4, y1, y2]
 
 end MicroDetail

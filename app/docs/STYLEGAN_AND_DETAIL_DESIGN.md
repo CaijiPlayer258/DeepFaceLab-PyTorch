@@ -504,6 +504,8 @@ StyleGAN 不是发明了全部 GAN 理论，而是把高分辨率人脸生成真
 
 见 [app/docs/lean/README.md](lean/README.md) 与 [app/docs/lean/MicroDetail.lean](lean/MicroDetail.lean)。
 
+已在 Lean 4.15.0 + Mathlib v4.15.0 下实际编译通过（lake env lean MicroDetail.lean 退出码 0，无 sorry）。
+
 已形式化并证明的是数学骨架：
 
 - 下采样算子存在非平凡核：两个不同高分辨率输入得到同一个低分辨率观测；零和高频扰动不改变观测（混叠/多解）。

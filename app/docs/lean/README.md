@@ -4,7 +4,8 @@
 
 ## 文件
 
-- MicroDetail.lean：Lean 4 + Mathlib 形式化文件
+- MicroDetail.lean：Lean 4 + Mathlib 形式化文件（已编译通过，无 sorry）
+- lakefile.lean / lean-toolchain：Lean 4.15.0 + Mathlib v4.15.0 项目配置
 - README.md：本说明
 
 ## 已证明的定理（数学骨架）
@@ -50,18 +51,17 @@ Lean 能证明的是必要性/边界/有限线性机制，而不是具体深度�
 
 ## 如何检查
 
-本机当前未安装 Lean 与 Mathlib，文件未在本机编译（磁盘空间也不足下载完整 Mathlib 缓存）。
-在已安装 Lean 4 + Mathlib 的环境中：
+已在本机实际编译验证：
 
-1. 新建一个 Mathlib 项目，例如：
+- 工具链：Lean 4.15.0（lean-4.15.0-windows）
+- 依赖：Mathlib4 v4.15.0（通过 lake exe cache get 预编译缓存）
+- 结果：lake env lean MicroDetail.lean 退出码 0；无 sorry；上述定理全部通过
 
-       lake new microdetail math
+本机验证步骤（从本目录起）：
 
-2. 将 MicroDetail.lean 放入项目根目录（与 lakefile 同级）。
-3. 运行：
+    lake update
+    lake exe cache get
+    lake env lean MicroDetail.lean
 
-       lake env lean MicroDetail.lean
-
-4. 预期：编译通过，无 sorry；所有定理在 MicroDetail 命名空间下。
-
-依赖：Lean 4.15.0 附近版本 + Mathlib4（使用 Mathlib 的 Real、Fin、fin_cases、nlinarith、ring 等）。
+说明：MicroDetail.lean 使用窄导入（Mathlib.Data.Real.Basic / Mathlib.Tactic.Ring /
+Mathlib.Tactic.Linarith / Mathlib.Tactic.FinCases），不依赖 Mathlib 全量 import。
