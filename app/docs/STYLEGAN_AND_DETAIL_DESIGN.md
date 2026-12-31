@@ -19,6 +19,7 @@
 - [10. 风险、回滚与兼容性](#sec10)
 - [11. 代码位置与落地清单](#sec11)
 - [12. 参考链接与证据索引](#sec12)
+- [13. Lean 形式化骨架](#sec13)
 
 <a id="sec1"></a>
 ## 1. 一页结论
@@ -497,3 +498,16 @@ StyleGAN 不是发明了全部 GAN 理论，而是把高分辨率人脸生成真
 
 - **已验证**：StyleGAN 噪声注入机制/可学习 noise_strength；GFPGAN/GLEAN/PULSE 的生成先验；CodeFormer/VQFR 的 codebook 字典；DFDNet 部件字典；PSFRGAN/HifiFace 的 parsing + 多尺度 D；LocalSR 的 ROI 局部超分；pix2pixHD 多尺度 D；高分辨率训练（HifiFace 512 / SimSwap 512）。
 - **本文提出的组合（尚无完全等价开源实现）**：在 DF-UD 256 模型内部同时落地“固定对齐 ROI 的 2× PixelShuffle 内部合成 + 512 ROI 目标 L1 + StyleGAN 式噪声/分层 FiLM + 训练期部件判别器”，且不外挂后处理、保持推理速度。需要按第 9 节做 A/B 验证后再决定保留哪些部分。
+
+<a id="sec13"></a>
+## 13. Lean 形式化骨架
+
+见 [app/docs/lean/README.md](lean/README.md) 与 [app/docs/lean/MicroDetail.lean](lean/MicroDetail.lean)。
+
+已形式化并证明的是数学骨架：
+
+- 下采样算子存在非平凡核：两个不同高分辨率输入得到同一个低分辨率观测；零和高频扰动不改变观测（混叠/多解）。
+- 同一观测下的两假设贝叶斯风险下界：平均平方误差 ≥ (h0-h1)^2 / 4，任何估计器无法突破。
+- 有限 2× upsample / pair-sum downsample 玩具模型：归一化 pair-average 是 upsample 的左逆；两个不同高对比棋盘格图案在 pair-sum 后完全相同。
+
+未（也无法作为普遍定理）形式化：DetailROI + StyleNoise + 分层 FiLM + 部件判别器在真实数据上的画质收益、非凸训练收敛/泛化、主观观感、实际毫秒级延迟。这些属于第 9 节的经验验证范围。
