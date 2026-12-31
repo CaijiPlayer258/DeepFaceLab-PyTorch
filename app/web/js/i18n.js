@@ -1141,7 +1141,7 @@
     "目标批次": "Target batch",
     "想要的等效批次；= 批次大小 × 累积次数。0 = 关闭累积": "Desired effective batch = batch size × accumulation steps. 0 disables accumulation",
     "1.0 = 关闭": "1.0 = off",
-    "0.0~0.3 · 随机调整输入的 HSV：让模型从输入就学习更丰富的色彩，解出的人脸颜色也更丰富": "0.0–0.3 · randomises the input HSV: the model learns richer colour and decodes more varied skin tones",
+    "0.0~0.3 · 随机调整输入的 HSV，并叠加随机彩色渐变（单色/多色/彩虹，方向与纹理随机）：让模型从输入就学习更丰富的色彩，解出的人脸颜色也更丰富": "0.0–0.3 · randomises the input HSV and overlays a random colour gradient (single/multi/rainbow, random direction and texture): the model learns richer colour and decodes more varied skin tones",
     "把 src 的颜色映射到 dst 上：通过改变输入数据，让模型学习调色后的 src 图像，生成更贴合 dst 色彩的人脸": "Maps src colour onto dst: the model learns from colour-shifted src images and produces faces closer to dst tones",
     "随机遮挡输入图像的一部分、重建目标不变：让模型在信息缺失（被挡住）的情况下也能解码出人脸": "Randomly occludes part of the input while the target stays the same: the model learns to decode faces from incomplete data",
     "给输入图像随机加噪声、重建目标不变：让模型在噪点严重时也能解码出清晰的人脸": "Adds random noise to the input while the target stays the same: the model stays clean under noise",

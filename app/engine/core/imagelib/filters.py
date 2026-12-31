@@ -38,6 +38,128 @@ def apply_random_hsv_shift(img, mask=None, rnd_state=None):
 
     return result
 
+# ---------------------------------------------------------------------------
+# 随机 HSV 渐变增强（随机_hsv_power 的新实现）
+# ---------------------------------------------------------------------------
+def _hsv_gradient_noise(h, w, rnd_state, cells=(2, 3, 5, 8)):
+    """低分辨率随机噪声 → 双三次放大叠加：返回 0..1 的平滑随机场（纹理随机用）。"""
+    out = np.zeros((h, w), dtype=np.float32)
+    wsum = 0.0
+    amp = 1.0
+    for c in cells:
+        g = rnd_state.rand(int(c), int(c)).astype(np.float32)
+        g = cv2.resize(g, (w, h), interpolation=cv2.INTER_CUBIC)
+        out += g * amp
+        wsum += amp
+        amp *= 0.55
+    out /= max(wsum, 1e-6)
+    lo, hi = float(out.min()), float(out.max())
+    if hi - lo < 1e-6:
+        return np.zeros((h, w), dtype=np.float32)
+    return (out - lo) / (hi - lo)
+
+
+def apply_random_hsv_shift_gradient(img, amount=0.0, rnd_state=None):
+    """随机 HSV 渐变增强：均匀 HSV 偏移 + 随机空间渐变色彩（支持彩虹 / 单色 / 多色）。
+
+    旧版只给整幅画面加同一个 H 偏移 —— 模拟不了「半边偏蓝、半边偏红」这种彩色渐变
+    光照。新版保留旧版均匀偏移作为底色，再叠一层随机渐变场：
+      · 形态（随机）：线性 / 径向 / 角度（锥形）/ 正弦波带 / 平滑噪声；
+      · 方向、渐变中心、频率、相位随机；
+      · 颜色（随机）：单色渐变（0 → 某色）或 2~6 个色相的渐变
+        （等距整圈 = 彩红，起点与正反方向随机；也可乱序色相）；
+      · 低频噪声扭曲场 → 渐变边界不是直线，形成扭曲的彩色；
+      · S/V 随同一渐变场轻微起伏（像有色灯光）。
+    所有随机量都来自传入的 rnd_state —— 同一个 seed 的 src/dst 渐变完全一致。
+    """
+    if not amount:
+        return img
+    if rnd_state is None:
+        rnd_state = np.random
+
+    a = float(amount)
+    h, w = img.shape[:2]
+
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    img_h = hsv[..., 0]
+    img_s = hsv[..., 1]
+    img_v = hsv[..., 2]
+
+    # ---- 旧行为：整幅均匀偏移（当底色保留，并入色相场） ----
+    h_amount = max(1, int(360 * a * 0.5))
+    base_shift = float(rnd_state.randint(-h_amount, h_amount + 1))
+    img_s = np.clip(img_s + (rnd_state.random() - 0.5) * a, 0.0, 1.0)
+    img_v = np.clip(img_v + (rnd_state.random() - 0.5) * a, 0.0, 1.0)
+
+    # ---- 随机渐变场 t ∈ [0,1] ----
+    # 渐变是低频的：在 1/8 分辨率上把场算完再放大，效果一样、耗时约 1/64
+    gh = max(8, int(h) // 8)
+    gw = max(8, int(w) // 8)
+    yy = np.linspace(-1.0, 1.0, gh, dtype=np.float32)[:, None]
+    xx = np.linspace(-1.0, 1.0, gw, dtype=np.float32)[None, :]
+    kind = int(rnd_state.randint(5))
+    if kind == 0:                                   # 线性渐变
+        ang = float(rnd_state.uniform(0.0, 2.0 * np.pi))
+        t = xx * np.cos(ang) + yy * np.sin(ang)
+    elif kind == 1:                                 # 径向渐变
+        cx = float(rnd_state.uniform(-0.8, 0.8))
+        cy = float(rnd_state.uniform(-0.8, 0.8))
+        t = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+    elif kind == 2:                                 # 角度（锥形）渐变
+        cx = float(rnd_state.uniform(-0.8, 0.8))
+        cy = float(rnd_state.uniform(-0.8, 0.8))
+        t = np.arctan2(yy - cy, xx - cx)
+    elif kind == 3:                                 # 正弦波带
+        ang = float(rnd_state.uniform(0.0, 2.0 * np.pi))
+        freq = float(rnd_state.uniform(1.5, 5.0))
+        phase = float(rnd_state.uniform(0.0, 2.0 * np.pi))
+        t = np.sin((xx * np.cos(ang) + yy * np.sin(ang)) * freq + phase)
+    else:                                           # 平滑噪声纹理
+        t = _hsv_gradient_noise(gh, gw, rnd_state)
+
+    # 低频扭曲：让渐变边界弯曲（不是直的）
+    if rnd_state.rand() < 0.75:
+        n = _hsv_gradient_noise(gh, gw, rnd_state)
+        t = t + (n - 0.5) * float(rnd_state.uniform(0.15, 0.6))
+    lo, hi = float(t.min()), float(t.max())
+    if hi - lo > 1e-6:
+        t = ((t - lo) / (hi - lo)).astype(np.float32)
+    else:
+        t = np.zeros((gh, gw), dtype=np.float32)
+
+    # ---- 色相渐变：单色 or 多色（彩虹 / 乱序） ----
+    reach = 360.0 * min(1.0, a * 2.0)
+    if rnd_state.rand() < 0.35:                     # 单色渐变
+        span = reach * float(rnd_state.uniform(0.2, 1.0))
+        if rnd_state.rand() < 0.5:
+            span = -span
+        stops = np.array([0.0, span], dtype=np.float32)
+    else:                                           # 多色渐变
+        k = int(rnd_state.randint(2, 7))            # 2~6 个色标
+        if rnd_state.rand() < 0.5:                  # 等距 → 彩虹式
+            h0 = float(rnd_state.uniform(0.0, 360.0))
+            sgn = 1.0 if rnd_state.rand() < 0.5 else -1.0
+            step = sgn * reach / max(1, k - 1)
+            stops = (h0 + step * np.arange(k, dtype=np.float32)).astype(np.float32)
+        else:                                       # 乱序色相
+            stops = ((rnd_state.rand(k).astype(np.float32) - 0.5) * reach).astype(np.float32)
+    tpos = np.linspace(0.0, 1.0, len(stops), dtype=np.float32)
+    hue_low = np.interp(t, tpos, stops).astype(np.float32) + base_shift
+
+    # 放大到全尺寸（线性放大，渐变够平滑）
+    hue_map = cv2.resize(hue_low, (w, h), interpolation=cv2.INTER_LINEAR)
+    t_full = cv2.resize(t, (w, h), interpolation=cv2.INTER_LINEAR)
+    img_h = img_h + hue_map
+    img_h %= 360.0
+
+    # ---- S/V 随同一渐变场轻微起伏（有色光照感） ----
+    img_s = np.clip(img_s * (1.0 + (t_full - 0.5) * (0.70 * a)), 0.0, 1.0)
+    img_v = np.clip(img_v * (1.0 + (t_full - 0.5) * (0.50 * a)), 0.0, 1.0)
+
+    out = cv2.cvtColor(cv2.merge([img_h, img_s, img_v]), cv2.COLOR_HSV2BGR)
+    np.clip(out, 0.0, 1.0, out=out)
+    return out
+
 def apply_random_sharpen( img, chance, kernel_max_size, mask=None, rnd_state=None ):
     if rnd_state is None:
         rnd_state = np.random

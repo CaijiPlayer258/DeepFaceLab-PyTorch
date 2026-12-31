@@ -196,13 +196,9 @@ class SampleProcessor(object):
                             img = imagelib.color_transfer (ct_mode, img, cv2.resize( ct_sample_bgr, (resolution,resolution), interpolation=cv2.INTER_LINEAR ) )
                         
                         if random_hsv_shift_amount != 0:
-                            a = random_hsv_shift_amount
-                            h_amount = max(1, int(360*a*0.5))
-                            img_h, img_s, img_v = cv2.split(cv2.cvtColor(img, cv2.COLOR_BGR2HSV))
-                            img_h = (img_h + rnd_state.randint(-h_amount, h_amount+1) ) % 360
-                            img_s = np.clip (img_s + (rnd_state.random()-0.5)*a, 0, 1 )
-                            img_v = np.clip (img_v + (rnd_state.random()-0.5)*a, 0, 1 )
-                            img = np.clip( cv2.cvtColor(cv2.merge([img_h, img_s, img_v]), cv2.COLOR_HSV2BGR) , 0, 1 )
+                            # 均匀 HSV 偏移 + 随机渐变色彩（彩红/单色/多色，方向与纹理随机）
+                            img = imagelib.apply_random_hsv_shift_gradient(
+                                img, random_hsv_shift_amount, rnd_state=rnd_state)
 
                         # 随机偏色（定义重建目标的 C；输入项与目标项用同一 seed，结果一致）
                         if random_color_cast:

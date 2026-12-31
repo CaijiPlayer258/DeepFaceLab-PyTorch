@@ -23,6 +23,7 @@ from .blursharpen import LinearMotionBlur, blursharpen
 from .filters import apply_random_rgb_levels, \
                      apply_random_overlay_triangle, \
                      apply_random_hsv_shift, \
+                     apply_random_hsv_shift_gradient, \
                      apply_random_sharpen, \
                      apply_random_motion_blur, \
                      apply_random_gaussian_blur, \
