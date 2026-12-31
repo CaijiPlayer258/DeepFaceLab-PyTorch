@@ -528,3 +528,5 @@ StyleGAN 不是发明了全部 GAN 理论，而是把高分辨率人脸生成真
 - ROI2x/Style 版 3 ROI 速度约 4–8 ms/脸，超过 +1–2 ms 预算。
 
 因此当前版本不把 ROI2x/StyleNoise/FiLM 接入 DF-UD 主线；后续方向改为直接 64 网格的轻量细节头 + 全脸/大 patch GAN（或复用 branch D 的坐标纹理种子配方），不再把 2x 高分辨率 L1 当成主信号。
+
+补充容量对照（Wide48，48ch/4 resblock，10k step）：L1 降到 0.0566–0.0568，PSNR 22.75–22.79，但 sharpness 仍为 0.0509–0.0511（目标 0.0679），说明纯 L1 容量不解决观感细节。
