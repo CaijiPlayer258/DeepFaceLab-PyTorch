@@ -107,4 +107,44 @@ theorem down4_not_injective :
   · ext i
     fin_cases i <;> simp (config := { decide := true }) [down4, y1, y2]
 
+/-! ### 4. L1 risk of mean vs mode under a symmetric two-point conditional
+
+For targets c-a and c+a with equal probability, every estimator e in [c-a,c+a]
+has the same expected L1 risk a; in particular the conditional mean c and the
+mode c+a have equal L1 risk, while the mode has nonzero deviation/sharpness.
+For squared error, the mean c is strictly better: MSE(c)=a^2, MSE(c+a)=2a^2.
+This is the finite toy reason why L1 regression prefers a blurry mean, while a
+discrete/mode-predicting head can produce sharp detail at no extra L1 cost.
+-/
+
+/-- Expected L1 risk for two equally likely targets c-a and c+a. -/
+noncomputable def twoPointL1Risk (c a e : ℝ) : ℝ :=
+  (|e - (c + a)| + |e - (c - a)|) / 2
+
+/-- Any estimator inside [c-a, c+a] has L1 risk exactly a. -/
+theorem twoPointL1Risk_eq (c a e : ℝ) (_ha : 0 ≤ a)
+    (hlo : c - a ≤ e) (hhi : e ≤ c + a) :
+    twoPointL1Risk c a e = a := by
+  unfold twoPointL1Risk
+  have h1 : e - (c + a) ≤ 0 := by linarith
+  have h2 : 0 ≤ e - (c - a) := by linarith
+  rw [abs_of_nonpos h1, abs_of_nonneg h2]
+  ring
+
+/-- The conditional mean and the positive mode have identical L1 risk a. -/
+theorem mean_and_mode_same_L1_risk (c a : ℝ) (ha : 0 ≤ a) :
+    twoPointL1Risk c a c = a ∧ twoPointL1Risk c a (c + a) = a := by
+  constructor
+  · exact twoPointL1Risk_eq c a c ha (by linarith) (by linarith)
+  · exact twoPointL1Risk_eq c a (c + a) ha (by linarith) (by linarith)
+
+/-- Expected squared error at an estimator e for the same two-point distribution. -/
+noncomputable def twoPointMSERisk (c a e : ℝ) : ℝ :=
+  ((e - (c + a)) ^ 2 + (e - (c - a)) ^ 2) / 2
+
+/-- Mean is strictly better than a mode under squared error: a^2 vs 2a^2. -/
+theorem mean_vs_mode_MSE (c a : ℝ) :
+    twoPointMSERisk c a c = a ^ 2 ∧ twoPointMSERisk c a (c + a) = 2 * a ^ 2 := by
+  constructor <;> simp [twoPointMSERisk] <;> ring
+
 end MicroDetail
