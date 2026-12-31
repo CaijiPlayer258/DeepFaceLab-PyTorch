@@ -20,6 +20,7 @@
 - [11. 代码位置与落地清单](#sec11)
 - [12. 参考链接与证据索引](#sec12)
 - [13. Lean 形式化骨架](#sec13)
+- [14. Pilot 实测结论（2027-01-01）](#sec14)
 
 <a id="sec1"></a>
 ## 1. 一页结论
@@ -513,3 +514,17 @@ StyleGAN 不是发明了全部 GAN 理论，而是把高分辨率人脸生成真
 - 有限 2× upsample / pair-sum downsample 玩具模型：归一化 pair-average 是 upsample 的左逆；两个不同高对比棋盘格图案在 pair-sum 后完全相同。
 
 未（也无法作为普遍定理）形式化：DetailROI + StyleNoise + 分层 FiLM + 部件判别器在真实数据上的画质收益、非凸训练收敛/泛化、主观观感、实际毫秒级延迟。这些属于第 9 节的经验验证范围。
+
+
+<a id="sec14"></a>
+## 14. Pilot 实测结论（2027-01-01）
+
+实测报告见 [DETAIL_ROI_PILOT.md](DETAIL_ROI_PILOT.md)。使用 workspace/haixiu7 与 workspace/data_dst/aligned 的 512 对齐人脸，以及 branch D 真实 pred_pre 输出做了四组 pilot：
+
+- 2x ROI 内部合成 + 512 L1：合成/真实数据上 val L1 均未优于直接 64→64，sharpness 反而更低；
+- 训练期 512 辅助头（推理不增加成本）：对 64 输出 L1/sharpness 几乎无影响；
+- StyleNoise/FiLM：真实 pred_pre 上 L1 相对 Base64 降低约 0.5%，但 sharpness 仍低于 Base64；
+- 强局部 PatchGAN（hinge+R1+spectral norm）在 64×64 crop 上 D 分离很慢，未见明显画质提升；
+- ROI2x/Style 版 3 ROI 速度约 4–8 ms/脸，超过 +1–2 ms 预算。
+
+因此当前版本不把 ROI2x/StyleNoise/FiLM 接入 DF-UD 主线；后续方向改为直接 64 网格的轻量细节头 + 全脸/大 patch GAN（或复用 branch D 的坐标纹理种子配方），不再把 2x 高分辨率 L1 当成主信号。
