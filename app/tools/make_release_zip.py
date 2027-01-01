@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import zipfile
@@ -46,6 +47,19 @@ def want(rel: Path) -> bool:
     if any(posix.startswith(d) for d in SKIP_IMAGE_DIRS) and rel.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
         return False
     return True
+
+
+
+def _version_base() -> str:
+    """Read MAJOR.MINOR from version.txt so the default asset name follows the release line."""
+    try:
+        v = (ROOT / "version.txt").read_text(encoding="utf-8-sig").strip().splitlines()[0].strip()
+        m = re.match(r"^(\d+\.\d+)-", v)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "4.2"
 
 
 def build(out: Path) -> tuple[Path, int, int]:
@@ -99,7 +113,7 @@ def upload(zip_path: Path) -> str:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=str(ROOT / "dist" / "deepfacelab-4.1-code.zip"))
+    ap.add_argument("--out", default=str(ROOT / "dist" / f"deepfacelab-{_version_base()}-code.zip"))
     ap.add_argument("--upload", action="store_true")
     args = ap.parse_args()
     out, files, total = build(Path(args.out))

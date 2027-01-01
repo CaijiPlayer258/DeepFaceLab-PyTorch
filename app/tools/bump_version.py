@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-r"""版本号生成：4.1-<MMDD>-b<N>，N = **当天第几个版本，从 0 开始**。
+r"""版本号生成：4.2-<MMDD>-b<N>，N = **当天第几个版本，从 0 开始**。
 
 规则
 ----
-    4.1-1129-b0     11 月 29 日发的第 1 个版本
-    4.1-1129-b1     同一天的第 2 个（b2、b3 依次类推）
+    4.2-0101-b0     1 月 1 日发的第 1 个版本
+    4.2-0101-b1     同一天的第 2 个（b2、b3 依次类推）
 
 * 只有日期，不带时分 —— 一天之内通常只发一版；真发多版用 -bN 区分。
 * **b 号永远带、从 0 起**：以前「当天第一版不带后缀、第二个叫 b2」，
@@ -12,7 +12,7 @@ r"""版本号生成：4.1-<MMDD>-b<N>，N = **当天第几个版本，从 0 开�
   历史 tag 全乱。现在统一 0 基，字符串序仍 = 时间序，
   解析时「不带 -bN」按 b0 读（兼容旧 tag）。
 * MMDD 固定四位（补零），所以字符串序 = 时间序，更新检查直接比元组。
-* 关于页显示成 v4.1 · 11-29（当天多版再加 B1）。
+* 关于页显示成 v4.2 · 01-01（当天多版再加 B1）。
 
 用法
 ----
@@ -29,7 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION_FILE = ROOT / "version.txt"
-BASE = "4.1"
+BASE = "4.2"
 
 _FMT = re.compile(r"^(\d+\.\d+)-(\d{4})(?:-b(\d+))?$")
 
@@ -148,7 +148,7 @@ def _verify() -> int:
 
     m = _FMT.match(cur)
     if not m:
-        print("version.txt  : %-20s  NG（不符合 4.1-MMDD[-bN]）" % cur)
+        print("version.txt  : %-20s  NG（不符合 %s-MMDD[-bN]）" % (cur, BASE))
         return 1
     base, mmdd, b = m.groups()
     build = int(b or 0)
