@@ -4973,12 +4973,35 @@ class SAEHDModel(ModelBase):
         return _ret + (_pre,)
 
     def onGetPreview(self, samples, for_history=False):
-        # 冻结 decoder_dst（src-only）时 generate_next_samples 只返回一路上来的样本，
-        # last_sample 也就只有 1 项 —— 以前这里硬解包成两个，预览直接
-        # ValueError: not enough values to unpack。缺的那一路用 src 顶上（预览的
-        # dst 列会显示 src 的图，但那条支路本来就没在训练）。
+        # 冻结 decoder_dst（src-only）时 generate_next_samples 只返回一路样本，
+        # last_sample 只有 1 项 —— 预览需要 2 路（dst 列 / 换脸输出列），
+        # 下面按需向 dst 生成器补取一批（见 else 分支），只用于预览、不进训练。
         _sb = samples[0]
-        _db = samples[1] if len(samples) > 1 else _sb
+        if len(samples) > 1:
+            _db = samples[1]
+        else:
+            # 冻结 dst 解码器时训练只取 src 一路（省 CPU），预览这里补取一批 dst 样本，
+            # 让 4 列能显示：src 原图 / src 重建 / **dst 原图** / **换脸输出(dst-src)**。
+            # 以前缺 dst 一路时直接拿 src 占位 → 后两列显示成 src / src-pred。
+            _db = _sb
+            _freeze_dd_pv = ('df' in self.archi_type) and bool(
+                self.options.get('freeze_decoder_dst', False))
+            if _freeze_dd_pv and not getattr(self, 'pretrain_single_decoder', False):
+                try:
+                    _gens = getattr(self, 'generator_list', None) or []
+                    if len(_gens) > 1 and _gens[1].is_initialized():
+                        _r = _gens[1].generate_next()
+                        if _r is not None and len(_r) > 0:
+                            _db = list(_r)
+                            try:
+                                _fl = list(getattr(self, 'last_filenames', None) or [])
+                                if hasattr(_gens[1], 'get_last_filenames') and len(_fl) < 2:
+                                    _fl.append(_gens[1].get_last_filenames())
+                                    self.last_filenames = _fl
+                            except Exception:
+                                pass
+                except Exception as _e:
+                    io.log_info(f'[预览] 补取 dst 样本失败（dst 列退回 src 占位）：{type(_e).__name__}: {_e}')
         warped_src, target_src, target_srcm, target_srcm_em = _sb[:4]
         warped_dst, target_dst, target_dstm, target_dstm_em = _db[:4]
         # 可选输出项按 init 时记录的索引取：
