@@ -151,7 +151,51 @@
     var actGb = 1.0 * Math.pow(R / 512, 2) * Math.max(B, 1)
                     * Math.sqrt(Math.max(ae, 32) / 512) * (ckpt ? 1.0 : 2.2) * actScale;
     var sysGb = 0.9;
-    return { total: fixedGb + actGb + sysGb, act: actGb, stat: fixedGb + sysGb };
+
+    /* VGG16 感知损失（vgg_perceptual_power > 0）：
+       - 固定权重只有 prefix20 的 5.28M 参数 × 4B ≈ 21MB；真正吃显存的是激活。
+       - 实测（RTX 5070 Laptop，autocast bf16，VGGFeatureExtractor 4 层切片，
+         一次同时保留 pred_src/pred_dst 两条反传图）：
+           R256 / B1 = 364 MB，B4 = 1384 MB，B8 = 2730 MB
+         拟合：0.026 + 0.330 * B * (R/256)^2 GB（bf16；fp32 按 actScale/0.55 放大）。
+         注意：VGG 只在 vgg_perceptual_power > 0 时构建；0 时这里必须为 0。 */
+    var vggP = Number(o.vgg_perceptual_power) || 0;
+    var vggGb = 0;
+    if (vggP > 0) {
+      var vggScale = actScale / 0.55;   // 0.55 是 bf16 基准
+      vggGb = 0.026 + 0.330 * Math.max(B, 1)
+              * Math.pow(R / 256, 2) * vggScale;
+    }
+
+    /* GAN 判别器（UNetPatchDiscriminator，gan_power != 0 且非 pretrain）：
+       - 参数量取决于 gan_patch_size / gan_dims（实测：dims16 时 patch<=10 0.055M、
+         <=20 0.234M、<=36 0.947M、>36 3.799M；随 dims/16 平方缩放）。
+       - 固定开销：fp32 权重+梯度+Adam(m,v) ≈ 16 B/参数。
+       - 激活：autocast bf16 实测 R256/B1/dims16/patch32 约 50MB（两次 D 反传图），
+         按 B、R^2、dims/16 缩放，再留 1.5 倍给 D_step + G_step 的判别器前向峰值。
+       - pretrain 时模型强制 gan_power=0，不建 D_src，估算也必须跳过。 */
+    var ganP = Number(o.gan_power) || 0;
+    var isPretrain = (o.pretrain === true || o.pretrain === 1
+                      || o.pretrain === "1" || o.pretrain === "true");
+    var ganGb = 0;
+    if (ganP !== 0 && !isPretrain) {
+      var gPatch = Number(o.gan_patch_size) || Math.max(8, Math.round(R / 8));
+      var gDims = Math.max(Number(o.gan_dims) || 16, 8);
+      var dimScale = gDims / 16;
+      var gParamsM = (gPatch <= 10 ? 0.055154
+                    : gPatch <= 20 ? 0.233650
+                    : gPatch <= 36 ? 0.946994 : 3.799090)
+                     * dimScale * dimScale;
+      var gPatchAct = gPatch <= 10 ? 0.95 : (gPatch <= 20 ? 1.2 : (gPatch <= 36 ? 1.1 : 1.35));
+      var gFixedGb = gParamsM * 16 / 1024;
+      var gActGb = 0.050 * Math.max(B, 1) * Math.pow(R / 256, 2)
+                   * dimScale * gPatchAct * 1.5;
+      ganGb = gFixedGb + gActGb;
+    }
+
+    var total = fixedGb + actGb + sysGb + vggGb + ganGb;
+    return { total: total, act: actGb, stat: fixedGb + sysGb,
+             vgg: vggGb, gan: ganGb, base: fixedGb + actGb + sysGb };
   }
   window.vramEstimate = vramEstimate;
 
@@ -282,7 +326,13 @@
         + " precision=" + (o.precision || "?" )
         + " opt_m_bf16=" + (o.opt_m_bf16 ? "on" : "off")
         + " archi=" + (o.archi || "?")
-        + " → " + r.total.toFixed(2) + " GB";
+        + " vgg=" + (Number(o.vgg_perceptual_power) || 0)
+        + " gan=" + (Number(o.gan_power) || 0)
+        + " gan_patch=" + (o.gan_patch_size || "?")
+        + " gan_dims=" + (o.gan_dims || "?")
+        + " → " + r.total.toFixed(2) + " GB"
+        + "（含 VGG +" + (r.vgg || 0).toFixed(2)
+        + " / GAN +" + (r.gan || 0).toFixed(2) + "）";
     } catch (e) { /* title 设置失败不影响显示 */ }
   }
   window.paintVram = paintVram;
