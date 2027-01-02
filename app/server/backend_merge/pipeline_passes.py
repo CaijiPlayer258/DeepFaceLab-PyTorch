@@ -51,6 +51,15 @@ def run(cfg, log=print, progress=None, cancelled=None) -> dict:
     crf = int(cfg.get("crf") or 17)
     need(cfg, ["video", "out", "config"], "passes.run")
 
+    # 上一单（失败/取消）留下的池先清掉：这一单会重新 scan 从头算，分趟不支持续跑。
+    # 旧 chunk 按 `<模型名>_NNNN` 覆写，换过模型 / 上一单 chunk 更多时就会一直留着 → 越攒越大。
+    try:
+        _stale_pool = video.parent / (video.stem + "_cache") / "pool"
+        if _stale_pool.is_dir():
+            shutil.rmtree(str(_stale_pool), ignore_errors=True)
+    except Exception:
+        pass
+
     enc = str(cfg.get("encoder") or "").strip()
     if "nvenc" in enc:
         preset = "p5"
@@ -323,6 +332,23 @@ def run(cfg, log=print, progress=None, cancelled=None) -> dict:
         _METER.tick("encode", max(0, int(res.get("frames") or 1) - int(_enc_done or 0)))
         _METER.stop()
     except Exception:                                     # noqa: BLE001
+        pass
+
+    # 分趟的池（<视频>_cache/pool：index.json + chunks/*.npz）是一次性的：
+    # 导出成功就删 —— 以前全链路没有一处清它，一个 3 小时片子的池子能留 20 GB。
+    # 失败/取消是 raise 走的，到不了这里（保留给下一次重新 scan 前自己清）。
+    try:
+        _pool_clean = video.parent / (video.stem + "_cache") / "pool"
+        if _pool_clean.is_dir():
+            shutil.rmtree(str(_pool_clean), ignore_errors=True)
+            log("分趟导出：已清理人脸暂存池 %s" % _pool_clean)
+        _cache_clean = video.parent / (video.stem + "_cache")
+        try:
+            if _cache_clean.is_dir() and not any(_cache_clean.iterdir()):
+                _cache_clean.rmdir()
+        except OSError:
+            pass
+    except Exception:
         pass
 
     _hb['done'] = True
