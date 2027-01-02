@@ -355,6 +355,11 @@
         cell = '<button class="mini" data-engdl="' + m.name + '"'
              + ((_busy || _dlbusy) ? ' disabled' : '')
              + ' title="点击下载 ' + m.name + ' 权重（' + m.weight_files.join("、") + '）">下载</button>';
+      } else if (m.state === "no-model") {
+        /* onnx 缺失、weights/manifest.json 里也没有对应权重 → 没有可下载的东西，
+           不能给「编译」按钮（以前掉进最后一个 else，显示成「编译」，一点报「找不到模型」）。 */
+        cell = '<span class="tag warn" title="weights/manifest.json 里没有这个模型的权重，'
+             + '无法下载；请先把 onnx 放到 weights/ 下">缺权重</span>';
       } else if (m.state === "ready") {
         cell = '<span class="tag ok"' + (_precLbl ? ' title="这份引擎是 ' + _precLbl + ' 编译的"' : "") + '>'
              + '已编译' + (_precLbl ? " · " + _precLbl : "") + '</span>';
@@ -453,7 +458,12 @@
     if (all) {
       all.addEventListener("click", function () {
         fetch("/api/engines").then(function (r) { return r.json(); }).then(function (st) {
-          var todo = (st.models || []).filter(function (m) { return m.state !== "ready"; });
+          var todo = (st.models || []).filter(function (m) {
+            if (m.state === "ready") return false;
+            /* 缺 onnx 且权重清单里也没有（没得下）的跳过，免得点了就报「找不到模型」 */
+            if (m.state === "no-model" && !(m.weight_files && m.weight_files.length)) return false;
+            return true;
+          });
           if (!todo.length) { toast("全部编译", "所有引擎都已就绪", "info"); return; }
           var i = 0;
           function waitCompile(name) {
