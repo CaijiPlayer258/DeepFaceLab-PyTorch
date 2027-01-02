@@ -196,10 +196,17 @@ def weight_files_for(name, manifest_paths=None):
     paths = manifest_paths if manifest_paths is not None else _manifest_paths()
     out = []
     for rel in _spec_rels(name):
-        for p in paths:
-            if p == rel or p.startswith(rel + "."):
-                if p not in out:
-                    out.append(p)
+        if str(rel).startswith("workspace/"):
+            continue                      # workspace/model 下是用户自己训练的，没有可下载的文件
+        hit = [p for p in paths if p == rel or p.startswith(rel + ".")]
+        if not hit:
+            # ★ 默认值写在代码里：用户手上的 weights/manifest.json 可能是旧版（缺新模型条目）
+            #   → 以前 weight_files 为空，前端显示成「缺权重」/「编译」，实际也拉不到。
+            #   这里按 MODEL_SPECS 里的文件名兜底（同目录伴随文件如 .data 仍从 manifest 取）。
+            hit = [rel]
+        for p in hit:
+            if p not in out:
+                out.append(p)
     return out
 
 
