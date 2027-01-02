@@ -374,7 +374,9 @@
         blur_mask: payload.blur_mask,
         color_transfer: payload.color_transfer,
         face_type: payload.face_type,
-        image_format: payload.image_format || "jpg"
+        image_format: payload.image_format || "jpg",
+        /* 性别过滤（合成器）：""=不过滤 / "male" 只换男 / "female" 只换女 */
+        gender_filter: (window.mgGenderFilter ? window.mgGenderFilter() : "")
       };
     }
     window.mgMergeSettings = mgMergeSettings;

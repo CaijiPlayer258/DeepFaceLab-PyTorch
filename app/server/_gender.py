@@ -50,11 +50,24 @@ def _session():
         p = model_path()
         if p is None:
             return None
-        import onnxruntime as ort
-        so = ort.SessionOptions()
-        so.log_severity_level = 3
-        _SESS["m"] = ort.InferenceSession(str(p), sess_options=so,
-                                          providers=["CPUExecutionProvider"])
+        sess = None
+        # 编译过的 TRT 引擎优先（引擎页可以编译 genderage）。这里是多线程调用（每个请求
+        # 一个线程）：use_graph=False + own_stream=True —— CUDA Graph 是在「捕获它的那个
+        # 线程」的流上建的，跨线程 replay 会把整个进程打崩（上代 2D106 踩过）。
+        try:
+            from .backend_models.engines import try_engine
+            from ._common.paths import WORKSPACE
+            sess = try_engine(str(WORKSPACE), "genderage", str(p),
+                              use_graph=False, own_stream=True)
+        except Exception:
+            sess = None
+        if sess is None:
+            import onnxruntime as ort
+            so = ort.SessionOptions()
+            so.log_severity_level = 3
+            sess = ort.InferenceSession(str(p), sess_options=so,
+                                        providers=["CPUExecutionProvider"])
+        _SESS["m"] = sess
     except Exception:
         _SESS["m"] = None
     return _SESS["m"]

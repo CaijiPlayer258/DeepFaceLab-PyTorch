@@ -63,6 +63,12 @@ def _dfl_mode_state(video: str = "", path: str = "", project: str = "") -> dict:
         _lm_name = str(_lm_n() or "")
     except Exception:
         _lm_name = ""
+    _gender_ready = False
+    try:
+        from .. import _gender
+        _gender_ready = bool(_gender.available())
+    except Exception:
+        _gender_ready = False
 
     cands = []
     for raw in (project, path):
@@ -90,17 +96,17 @@ def _dfl_mode_state(video: str = "", path: str = "", project: str = "") -> dict:
         faces = _scan_first(aligned, {".jpg", ".jpeg"}, 1) if aligned.is_dir() else []
         if frames and faces:
             return {"ok": True, "dir": str(d), "aligned": str(aligned), "why": "",
-                    "landmark": _lm_name}
+                    "landmark": _lm_name, "gender_ready": _gender_ready}
         if not frames:
             return {"ok": False, "dir": str(d), "aligned": str(aligned),
                     "why": "同名文件夹里没有帧图：%s（先抽帧）" % d,
-                    "landmark": _lm_name}
+                    "landmark": _lm_name, "gender_ready": _gender_ready}
         return {"ok": False, "dir": str(d), "aligned": str(aligned),
                 "why": "同名文件夹里没有 aligned/ 或它是空的：%s（先跑人脸对齐）" % aligned,
-                "landmark": _lm_name}
+                "landmark": _lm_name, "gender_ready": _gender_ready}
     return {"ok": False, "dir": "", "aligned": "",
             "why": "找不到同名文件夹（找过：%s）" % ("、".join(tried) if tried else "无输入"),
-            "landmark": _lm_name}
+            "landmark": _lm_name, "gender_ready": _gender_ready}
 
 
 @router.get("/api/merge/dfl-mode")

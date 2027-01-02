@@ -898,6 +898,11 @@
                   </select>
               </div>
               <div class="mgrow"><span class="f">特征点</span><span class="mgval" id="mgLmVal">—</span></div>
+              <div class="mgrow"><span class="f">性别过滤</span>
+                <select class="mgsel" id="mgGender" disabled title="需要性别模型 weights/genderage.onnx">
+                  <option value="">不过滤</option><option value="male">♂ 男</option><option value="female">♀ 女</option>
+                </select>
+              </div>
               <div class="mgrow"><span class="f">人脸类型</span>
                 <select class="mgsel" id="mgFaceType">
                   <option>whole_face</option><option>full_face</option><option>half_face</option>

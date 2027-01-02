@@ -1596,6 +1596,23 @@ def _fused_run(cfg: dict) -> dict:
                               % (job.idx, len(faces), len(_named), len(_log_faces),
                                  [(m.get("name"), list(m.get("faces") or [])) for m in (models or [])],
                                  _log_faces), flush=True)
+                    # 性别过滤（settings.gender_filter）：只换指定性别的脸，另一性别保持原像素
+                    _gf = str(cfg.get("gender_filter") or "").strip().lower()
+                    if _gf in ("male", "female"):
+                        try:
+                            from .. import _gender as _gmod
+                            _gextra = []
+                            for _f in faces:
+                                try:
+                                    _gg = _gmod.predict(_f.get("crop")) or {}
+                                except Exception:
+                                    _gg = {}
+                                if _gg.get("gender") and _gg.get("gender") != _gf:
+                                    _gextra.append(int(_f["k"]))
+                            if _gextra:
+                                no_swap = sorted(set(int(x) for x in (no_swap or [])) | set(_gextra))
+                        except Exception:
+                            pass
                     skip = set(int(i) for i in (no_swap or []))
                     use = []
                     for f in faces:

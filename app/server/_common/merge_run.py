@@ -81,6 +81,10 @@ def _merge_settings_to_config(settings: dict) -> dict:
         cfg["face_type"] = _ft
     if settings.get("face_margin") is not None:
         cfg["face_margin"] = settings["face_margin"]
+    # 性别过滤（合成器）："" = 不过滤 / "male" 只换男 / "female" 只换女。
+    # 只换匹配性别的脸，另一性别的保持原像素（和 no_swap_faces 同一处置）。
+    _gf = str(settings.get("gender_filter") or "").strip().lower()
+    cfg["gender_filter"] = _gf if _gf in ("male", "female") else ""
     return cfg
 
 

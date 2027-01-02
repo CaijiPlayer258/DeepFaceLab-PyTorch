@@ -986,6 +986,16 @@
     mgSrPaint();
   })();
 
+  /* 性别过滤：""=不过滤 / "male" 只换男 / "female" 只换女。
+     没有性别模型（后端 gender_ready=false）时下拉被禁用 → 永远返回 ""（不过滤）。 */
+  function mgGenderFilter() {
+    var el = document.getElementById("mgGender");
+    if (!el || el.disabled) return "";
+    var v = String(el.value || "").trim().toLowerCase();
+    return (v === "male" || v === "female") ? v : "";
+  }
+  window.mgGenderFilter = mgGenderFilter;
+
   function mgCmpSettings() {
     var ct = String((document.getElementById("mgColor") || {}).value || "mt");
     var mm = mgSegVal("mask", "prd×dst") || "prd×dst";
@@ -1021,7 +1031,8 @@
       /* 人脸超分滑块 0..100（0 = 关；<=50 用 256，>50 用 512）—— 后端 knobs 读这个键 */
       sr: mgSrLevel(),
       detector: mgDetectorName(),
-      face_type: String((document.getElementById("mgFaceType") || {}).value || "whole_face")
+      face_type: String((document.getElementById("mgFaceType") || {}).value || "whole_face"),
+      gender_filter: mgGenderFilter()
     };
   }
   window.mgCmpSettings = mgCmpSettings;
@@ -2278,6 +2289,18 @@
             var _lm = String(st.landmark || "");
             _lmEl.textContent = (_lm === "HRFFA") ? "hrffa68"
                               : (_lm === "2D106" ? "insightface-2d106det" : "—");
+          }
+          /* 性别过滤：没有性别模型（genderage.onnx）时不可选，强制回到「不过滤」 */
+          var _gsel = document.getElementById("mgGender");
+          if (_gsel) {
+            var _gok = !!st.gender_ready;
+            _gsel.disabled = !_gok;
+            if (_gok) {
+              _gsel.title = "只换指定性别的脸（♂ 男 / ♀ 女）；「不过滤」= 全部换";
+            } else {
+              _gsel.value = "";
+              _gsel.title = "没有性别模型（weights/genderage.onnx）—— 只能「不过滤」（去引擎页下载/编译）";
+            }
           }
           MGPJ_UNAVAILABLE = st.ok ? "" : String(st.why || "不可用");
           reuse.classList.toggle("dis", !st.ok);

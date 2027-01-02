@@ -1477,8 +1477,27 @@ def _stage_pred_assign(cfg: dict, frame, metas: list) -> list:
     返回 [dfm 路径 or ""]（下标 = aligned 里的脸序号）。
     """
     single = str(cfg.get("dfm") or "")
+    # 性别过滤（cfg["gender_filter"]）：预测性别和过滤不符的脸不给 dfm（保持原像素）
+    _gskip = set()
+    _gf = str(cfg.get("gender_filter") or "").strip().lower()
+    if _gf in ("male", "female"):
+        try:
+            from .. import _gender as _gmod
+            if _gmod.available():
+                from .._align import align_face_68
+                for _i, _m in enumerate(metas or []):
+                    try:
+                        _lm = np.asarray(_m.get("lm"), np.float32)
+                        _crop, _mf = align_face_68(frame, _lm, _m.get("box"), 256)
+                        _gg = _gmod.predict(_crop) if _crop is not None else None
+                        if _gg and _gg.get("gender") and _gg.get("gender") != _gf:
+                            _gskip.add(int(_i))
+                    except Exception:
+                        continue
+        except Exception:
+            _gskip = set()
     if not cfg.get("use_library") or not cfg.get("library"):
-        return [single] * len(metas)
+        return [("" if i in _gskip else single) for i in range(len(metas))]
     from .. import _face_group as _fg
     from .. import _faces as _store
     from .._align import align_face_68
@@ -1570,6 +1589,8 @@ def _stage_pred_assign(cfg: dict, frame, metas: list) -> list:
             out = [str(f.get("dfm") or "") for f in _plan["faces"]]
         except Exception:                               # noqa: BLE001
             pass
+    if _gskip:
+        out = [("" if i in _gskip else d) for i, d in enumerate(out)]
     return out
 
 
