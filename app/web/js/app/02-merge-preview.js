@@ -934,6 +934,9 @@ function mgStageEmpty(on) {
       /* 播放中不请求预览（省性能）：overlay 收起，直接看原片帧 */
       window.__mgVideo.playing = true;
       mgHideOverlay();
+      /* 无人脸帧贴的那张原图静帧（img.mgfrm）也要收掉，否则播放时它盖着 <video>，画面像冻住 */
+      var _rawf = document.querySelector("#mgStage img.mgfrm");
+      if (_rawf) _rawf.style.display = "none";
       mgHint("");
       mgSetPlayIcon(true);
       window.mgSyncTimeline();
@@ -1453,6 +1456,9 @@ function mgStageEmpty(on) {
           st.png = "";
           mgHideOverlay();
           mgHint("这一帧没有检测到人脸");
+          /* 无人脸帧必须看得见这一帧原图：以前只有 streamDown 才取原图，视频模式全靠
+             <video> paint —— 它没 paint 出来（暂停 seek / 硬解）就是整屏黑。这里也取一发。 */
+          if (window.mgRawFrame) { try { window.mgRawFrame(idx); } catch (e) {} }
           /* ★ 别把整条链掐死：这一帧 /preview 说没人脸，但 /api/merge/frame 那条路
             是按帧号解码的，它照样能出图（没人脸就回原图）。以前这里直接 return，
             于是尾部没人脸的帧（或 t 被钳住的帧）画面就永远停在上一次。 */

@@ -119,11 +119,26 @@ def run(cfg, log=print, progress=None, cancelled=None) -> dict:
     _p(2, "分趟导出：扫描人脸分配表 …",
        meta={"phase": "scan", "pass_i": 0, "pass_n": len(models), "pool": 0,
              "mask_on": bool(_mask_on), "frozen": False})
+    _scan_t = {"n": 0, "last": 0.0}
     def _scan_frame(nb):
         try:
             _METER.tick("frames")
             if nb:
                 _METER.tick("det", nb)
+        except Exception:                                     # noqa: BLE001
+            pass
+        # 扫描心跳：以前这里只 tick 计数器、不调 _p → updated_at 一直停在起单那一刻：
+        #   · 10 分钟后 _merge_job_stale() 误判「僵尸」→ 允许再起一单，两个 scan 同时
+        #     tick 同一个单例 meter → 「切帧」计数翻倍（7.45 万 → 14 万）；
+        #   · 界面 pct 卡在 2%，像卡死。每秒一报 + 刷新心跳。
+        try:
+            _scan_t["n"] += 1
+            _hb["t"] = time.time()
+            if time.time() - _scan_t["last"] >= 1.0:
+                _scan_t["last"] = time.time()
+                _p(2, "分趟导出：扫描人脸分配表 %d 帧 …" % _scan_t["n"],
+                   meta={"phase": "scan", "pass_i": 0, "pass_n": len(models),
+                         "pool": 0, "mask_on": bool(_mask_on), "frozen": False})
         except Exception:                                     # noqa: BLE001
             pass
 
@@ -140,7 +155,10 @@ def run(cfg, log=print, progress=None, cancelled=None) -> dict:
                start=_start0,
                end=(int(cfg["end"]) if cfg.get("end") else None), log=log,
                with_kps=True,
-               on_frame=_scan_frame)
+               on_frame=_scan_frame,
+               cancelled=(cancelled or None))
+    if cancelled and cancelled():
+        raise RuntimeError("已取消")
     total_faces = int(idx.get("swap_faces") or 0)
     if not total_faces:
         raise RuntimeError("这一单没有任何待换的脸（检测 %d 张，一张都没分配到模型）"

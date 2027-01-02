@@ -1306,12 +1306,13 @@
     if (window.mgShowOverlay) window.mgShowOverlay("");     /* 撤掉上一帧留下的合成层 */
     if (window.mgCmpNote) window.mgCmpNote(false);
     if (window.mgHint) window.mgHint("本帧无人脸");
-    /* 视频流挂了（streamDown）时 <video> 已被隐藏，这时必须自己取原图帧，否则画面全黑 */
-    var videoMode = !!(window.mgVideoMode && window.mgVideoMode()
-                       && !(window.__mgVideo || {}).streamDown);
-    if (!videoMode && window.mgRawFrame) {
-      /* 轻量取帧：GET /api/merge/frame/<n>?raw=1 —— 只解码 + 编码，不检测不换脸。
-         它是「原图」，不是合成请求（raw=1 那条分支在 _frame_payload 最前面就返回了）。 */
+    /* 不管什么模式，都把这一帧原图自己取回来贴上（img.mgfrm，z1）：
+         · 视频流挂了（streamDown）时 <video> 已被隐藏 —— 不取就是全黑；
+         · 视频流正常时 <video> 也可能没 paint 出这一帧（暂停 seek 未完成 / HEVC 硬解
+           缓冲 / 解码被抢占）—— 表现就是用户报的「无人脸帧不出预览图」。
+       mgRawFrame = GET /api/merge/frame/<n>?raw=1（只解码+编码，不检测不换脸，最前面就返回）。
+       播放开始时 play 事件会把这张静帧收掉（见 02-merge-preview 的 play 处理）。 */
+    if (window.mgRawFrame) {
       var p = null;
       try { p = window.mgRawFrame(n); } catch (e) { p = null; }
       /* 原图落地会把舞台中间的小字收起来（mvStage 里 hint.display=none），

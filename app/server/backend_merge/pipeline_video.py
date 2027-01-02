@@ -764,7 +764,10 @@ def _start_passes_export(body: dict):
                             % (_merge_job.get("out") or "上一个任务"), 409)
         _merge_job.update({"running": True, "active": True, "log": [], "ok": None,
                            "error": None, "error_detail": "", "out": str(cfg["out"]),
-                           "pct": 0, "msg": "分趟导出：启动 …", "passes": True})
+                           "pct": 0, "msg": "分趟导出：启动 …", "passes": True,
+                           # 新一单必须把上一单的取消标记清掉（否则一上来就被判「已取消」）
+                           "cancelled": False, "started_at": time.time(),
+                           "updated_at": time.time()})
     def _run():
         try:
             def _prog(pct, msg, done=None, total=None, meta=None):
@@ -792,8 +795,10 @@ def _start_passes_export(body: dict):
                                     frames_total=(int(total) if total else None))
                 except Exception:                          # noqa: BLE001
                     pass
+            # ★ 键以前写成 "cancel" —— 取消路由置的是 "cancelled"，这个回调恒 False，
+            #   分趟导出永远取消不了（扫描阶段尤其明显：点了取消还在跑）。
             res = _pp.run(cfg, log=_vid_log, progress=_prog,
-                          cancelled=lambda: bool(_merge_job.get("cancel")))
+                          cancelled=lambda: bool(_merge_job.get("cancelled")))
             with _merge_job_lock:
                 _merge_job.update({"running": False, "ok": True, "pct": 100,
                                    "msg": "分趟导出完成：%d 帧" % int(res.get("frames") or 0),
