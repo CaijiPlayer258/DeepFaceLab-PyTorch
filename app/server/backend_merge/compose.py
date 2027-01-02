@@ -2215,8 +2215,61 @@ def _with_kps68(frame, boxes):
 _LM106 = {"m": None, "tried": False}
 
 
+def _lm_weight_bases():
+    """68 点模型的查找目录：和 extract 侧 _detector_path 同一组。
+
+    weights_dir()（$DFL_WEIGHTS_DIR 可改）→ 仓库 weights/ → workspace/modelhub（老位置）。
+    以前合成这边只搜前两个 → hrffa 权重放在老位置时，抽取用了 HRFFA、合成却退成 2D106。
+    """
+    out = []
+    try:
+        from .._paths import weights_dir
+        out.append(Path(weights_dir()))
+    except Exception:
+        pass
+    out.append(Path(__file__).resolve().parents[3] / "weights")
+    try:
+        out.append(Path(WORKSPACE) / "modelhub")
+    except Exception:
+        pass
+    seen, uniq = set(), []
+    for p in out:
+        k = str(p).lower()
+        if k not in seen:
+            seen.add(k)
+            uniq.append(p)
+    return uniq
+
+
+def _hrffa_weight_path():
+    """HRFFA 权重在哪（找不到返 None）。"""
+    try:
+        from .._landmarks_hrffa import MODEL_FILE
+    except Exception:
+        return None
+    for base in _lm_weight_bases():
+        cand = Path(base) / MODEL_FILE
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _lm106_weight_path():
+    """2D106 权重在哪（找不到返 None）。"""
+    for base in _lm_weight_bases():
+        for rel in ("insightface_2d106.onnx",
+                    "onnx/InsightFace2d106/InsightFace2D106.onnx"):
+            cand = Path(base) / rel
+            if cand.is_file():
+                return cand
+    return None
+
+
 def _landmarks_model():
-    """2D106 关键点模型（68 点由它回归出来），本进程只加载一次。
+    """68 点关键点模型：**有 HRFFA 就优先 HRFFA**，没有 / 加载失败才退回 2D106。
+
+    本进程只加载一次；但上次若退回了 2D106，而之后 hrffa 权重到位了（用户在引擎页
+    点了「下载」），会重新按优先顺序加载一次 —— 别让进程里缓存的旧选择卡死。
 
     **不传给 app._get_landmarks106()**：那个会把 workspace/engine_name 一起传下去，
     _engines.try_engine 会命中预编译的 TensorRT 引擎，_trt_session.run 走
@@ -2226,35 +2279,62 @@ def _landmarks_model():
     CPU 实测 4~5ms/张，够快，也不会碰 CUDA 图。
     """
     if _LM106["tried"]:
-        return _LM106["m"]
+        cur = _LM106["m"]
+        if cur is not None and getattr(cur, "source", "") == "hrffa":
+            return cur
+        # 缓存里不是 HRFFA（2D106 或 None）：hrffa 权重现在有了就重试
+        need_retry = False
+        try:
+            from .._landmarks_hrffa import use_hrffa
+            need_retry = bool(use_hrffa()) and (_hrffa_weight_path() is not None)
+        except Exception:
+            need_retry = False
+        if not need_retry:
+            return cur
+        _LM106["tried"] = False
     _LM106["tried"] = True
     try:
-        from .._landmarks_hrffa import HRFFA68, MODEL_FILE, use_hrffa
-        from .._paths import weights_dir
+        from .._landmarks_hrffa import HRFFA68, use_hrffa
         if use_hrffa():
-            for base in (weights_dir(), Path(__file__).resolve().parents[3] / "weights"):
-                cand = Path(base) / MODEL_FILE
-                if cand.is_file():
-                    _LM106["m"] = HRFFA68(str(cand))
-                    return _LM106["m"]
+            cand = _hrffa_weight_path()
+            if cand is not None:
+                _LM106["m"] = HRFFA68(str(cand))
+                return _LM106["m"]
     except Exception:
         traceback.print_exc()
     try:
         from .._landmarks106 import InsightFace106
-        from .._paths import weights_dir
-        # 平铺布局：<weights>/insightface_2d106.onnx；老的分目录布局作兜底
-        for base in (weights_dir(), Path(__file__).resolve().parents[3] / "weights"):
-            for rel in ("insightface_2d106.onnx",
-                        "onnx/InsightFace2d106/InsightFace2D106.onnx"):
-                cand = Path(base) / rel
-                if cand.is_file():
-                    _LM106["m"] = InsightFace106(str(cand),
-                                                 providers=["CPUExecutionProvider"])
-                    return _LM106["m"]
+        cand = _lm106_weight_path()
+        if cand is not None:
+            _LM106["m"] = InsightFace106(str(cand),
+                                         providers=["CPUExecutionProvider"])
+            return _LM106["m"]
     except Exception:
         traceback.print_exc()
     _LM106["m"] = None
     return None
+
+
+def landmark_model_name():
+    """给界面看的「合成链路实际用哪个 68 点模型」：HRFFA / 2D106 / 空串。
+
+    已加载就按加载到的说（真用了什么就报什么）；还没加载就按同一优先级看文件
+    （不为报一个名字去把模型加载起来）。
+    """
+    lm = _LM106.get("m")
+    if lm is not None:
+        return "HRFFA" if getattr(lm, "source", "") == "hrffa" else "2D106"
+    if _LM106.get("tried"):
+        return ""                 # 试过且没加载上（文件缺失 / 加载失败），别乱报
+    try:
+        from .._landmarks_hrffa import use_hrffa
+        if use_hrffa() and _hrffa_weight_path() is not None:
+            return "HRFFA"
+    except Exception:
+        pass
+    if _lm106_weight_path() is not None:
+        return "2D106"
+    return ""
 
 
 def _frame_landmarks(frame, det_box, box_xyxy):

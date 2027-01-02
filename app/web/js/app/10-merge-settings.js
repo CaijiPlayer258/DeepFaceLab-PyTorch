@@ -2243,6 +2243,13 @@
         .then(function (r) { return r.json(); })
         .then(function (d) {
           var st = (d && d.data) || d || {};
+          /* 特征点那一格：显示合成链路**实际**会用的 68 点模型（后端报什么就显示什么） */
+          var _lmEl = document.getElementById("mgLmVal");
+          if (_lmEl) {
+            var _lm = String(st.landmark || "");
+            _lmEl.textContent = (_lm === "HRFFA") ? "hrffa68"
+                              : (_lm === "2D106" ? "insightface-2d106det" : "—");
+          }
           MGPJ_UNAVAILABLE = st.ok ? "" : String(st.why || "不可用");
           reuse.classList.toggle("dis", !st.ok);
           reuse.setAttribute("aria-disabled", st.ok ? "false" : "true");

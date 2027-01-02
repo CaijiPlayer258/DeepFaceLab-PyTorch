@@ -57,6 +57,13 @@ def _dfl_mode_state(video: str = "", path: str = "", project: str = "") -> dict:
     **不检查人脸与帧图一一对应**，不检查元数据完整性，不抽样比对 —— 那些是导出时
     真出问题再报错的事，不该挡在门口。
     """
+    _lm_name = ""
+    try:
+        from .compose import landmark_model_name as _lm_n
+        _lm_name = str(_lm_n() or "")
+    except Exception:
+        _lm_name = ""
+
     cands = []
     for raw in (project, path):
         raw = str(raw or "").strip()
@@ -82,14 +89,18 @@ def _dfl_mode_state(video: str = "", path: str = "", project: str = "") -> dict:
         frames = _scan_first(d, _PROJ_FRAME_EXT, 1)
         faces = _scan_first(aligned, {".jpg", ".jpeg"}, 1) if aligned.is_dir() else []
         if frames and faces:
-            return {"ok": True, "dir": str(d), "aligned": str(aligned), "why": ""}
+            return {"ok": True, "dir": str(d), "aligned": str(aligned), "why": "",
+                    "landmark": _lm_name}
         if not frames:
             return {"ok": False, "dir": str(d), "aligned": str(aligned),
-                    "why": "同名文件夹里没有帧图：%s（先抽帧）" % d}
+                    "why": "同名文件夹里没有帧图：%s（先抽帧）" % d,
+                    "landmark": _lm_name}
         return {"ok": False, "dir": str(d), "aligned": str(aligned),
-                "why": "同名文件夹里没有 aligned/ 或它是空的：%s（先跑人脸对齐）" % aligned}
+                "why": "同名文件夹里没有 aligned/ 或它是空的：%s（先跑人脸对齐）" % aligned,
+                "landmark": _lm_name}
     return {"ok": False, "dir": "", "aligned": "",
-            "why": "找不到同名文件夹（找过：%s）" % ("、".join(tried) if tried else "无输入")}
+            "why": "找不到同名文件夹（找过：%s）" % ("、".join(tried) if tried else "无输入"),
+            "landmark": _lm_name}
 
 
 @router.get("/api/merge/dfl-mode")
