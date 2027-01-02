@@ -939,43 +939,75 @@ class SampleLoaderV4:
             self._hard_stats["replays"] = self._hard_stats.get("replays", 0) + len(out)
         return out
 
+    def _item_alive(self, item):
+        """样本源文件是否还在磁盘上（PAK 无单文件可查，一律视为在）。"""
+        if self.is_pak:
+            return True
+        try:
+            fp = item.get('file_path') if isinstance(item, dict) else None
+            if not fp:
+                return True
+            return os.path.isfile(str(fp))
+        except Exception:
+            return True
+
+    def _drop_dead_item(self, item):
+        """样本文件已被删 / 已排除：清掉热名单与重放缓存，并通知预取子进程丢弃它。"""
+        try:
+            fn = item.get('filename') if isinstance(item, dict) else None
+            if fn:
+                self._seen_items.pop(fn, None)
+                self._hot.pop(fn, None)
+                self._last_loss.pop(fn, None)
+            fp = item.get('file_path') if isinstance(item, dict) else None
+            if fp:
+                self.remove_file(fp)
+        except Exception:
+            pass
+
     def get_batch(self):
-        """获取一个批次（从缓冲中随机采样，返回随机组成的批次）。"""
+        """获取一个批次（从缓冲中随机采样，返回随机组成的批次）。
+
+        ★ 每批都校验源文件是否还在磁盘上：训练中用户可能直接删素材，或在预览里
+        「排除」把文件移进 _excluded/ —— 队列 / 本地缓冲 / 子进程缓存里的图虽然
+        早就读进内存了，文件没了也不能再拿来训练：丢掉并继续从缓冲拿下一张补位，
+        拿不到就按老规矩补齐，不能把训练搞崩。
+        """
         if not self.file_paths:
             return None
 
         batch = []
 
+        def _take(it):
+            """校验一个 item：文件还在 → 收进 batch；不在 → 丢掉，后面换别的。"""
+            try:
+                if self._item_alive(it):
+                    batch.append(it)
+                    return True
+            except Exception:
+                pass
+            self._drop_dead_item(it)
+            return False
+
         # 0) 难样本重采样：先把热名单里的高 loss 样本放进这一批（最多 boost 比例）
-        _rep = self._pick_replay()
-        if _rep:
-            batch.extend(_rep)
+        for _r in (self._pick_replay() or []):
+            _take(_r)
 
-        # 1) 从缓冲里顺序取（popleft，O(1)）
-        #    以前是 random.sample(range(buf_len), bs) + list(buffer) + 重建 deque：
-        #    每步要把 512 项的 buffer 整个浅拷贝一遍、再筛 480 项 append 回去。
-        #    而随机的目的（打散样本）在 _scan_files 里 shuffle 一次就够了。
-        with self.buffer_lock:
-            need = self.batch_size - len(batch)
-            if need > 0 and len(self.buffer) >= need:
-                batch.extend([self.buffer.popleft() for _ in range(need)])
-
-        # 2) 缓冲不足时等待 consumer 线程填充
+        # 1) 从缓冲里顺序取（popleft，O(1)）—— 逐张校验源文件还在不在
         while len(batch) < self.batch_size:
             with self.buffer_lock:
-                buf_len = len(self.buffer)
-                if buf_len > 0:
-                    need = self.batch_size - len(batch)
-                    k = min(need, buf_len)
-                    idxs = random.sample(range(buf_len), k)
-                    buf_list = list(self.buffer)
-                    batch.extend([buf_list[i] for i in idxs])
-                    skip = set(idxs)
-                    remaining = [buf_list[i] for i in range(buf_len) if i not in skip]
-                    self.buffer.clear()
-                    self.buffer.extend(remaining)
-            if len(batch) >= self.batch_size:
-                break
+                if not self.buffer:
+                    break
+                _it = self.buffer.popleft()
+            _take(_it)
+
+        # 2) 缓冲不足时等待 consumer 线程填充（同样逐张校验、坏的跳过继续等）
+        while len(batch) < self.batch_size:
+            with self.buffer_lock:
+                _it = self.buffer.popleft() if self.buffer else None
+            if _it is not None:
+                _take(_it)
+                continue
             # consumer 线程已退出且缓冲为空 → 无更多数据
             if self.prefetch_processes and not self._prefetch_alive() \
                     and len(self.buffer) == 0:
