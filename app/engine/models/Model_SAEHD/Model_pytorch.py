@@ -3378,9 +3378,11 @@ class SAEHDModel(ModelBase):
         dst_loss = dst_loss + _m
         _parts['mse'] = _m
 
-        _mm = 10.0 * ((target_dstm - pred_dst_dstm) ** 2).mean(dim=[1, 2, 3])
-        dst_loss = dst_loss + _mm
-        _parts['mask'] = _mm
+        if not (bool(self.options.get('freeze_decoder_mask', False))
+                and not getattr(self, 'mask_unet_enabled', False)):
+            _mm = 10.0 * ((target_dstm - pred_dst_dstm) ** 2).mean(dim=[1, 2, 3])
+            dst_loss = dst_loss + _mm
+            _parts['mask'] = _mm
 
         if float(getattr(self, 'fusion_power', 0.0) or 0.0) > 0.0:
             _fld = self._fusion_composite_loss(fw, 'pred_dst_dst', target_dst, target_dstm)
@@ -3573,9 +3575,15 @@ class SAEHDModel(ModelBase):
             if not skip_dst:
                 dst_loss = dst_loss + l1(target_dst * _em_d, pred_dst_dst * _em_d, 300)
 
-        src_loss = src_loss + _p('mask', mse(target_srcm, pred_src_srcm, 10))
-        if not skip_dst:
-            dst_loss = dst_loss + mse(target_dstm, pred_dst_dstm, 10)
+        # 冻结遮罩解码器（freeze_decoder_mask）时遮罩分支权重已冻结 → 遮罩 MSE 对可训练
+        # 参数不再产生梯度（encoder/inter 也冻结时更是纯白算）→ 直接不加这一项。
+        # -m 后缀的遮罩由独立 MaskUNet 预测，仍照常算 mask loss。
+        _mask_loss_on = not (bool(self.options.get('freeze_decoder_mask', False))
+                             and not getattr(self, 'mask_unet_enabled', False))
+        if _mask_loss_on:
+            src_loss = src_loss + _p('mask', mse(target_srcm, pred_src_srcm, 10))
+            if not skip_dst:
+                dst_loss = dst_loss + mse(target_dstm, pred_dst_dstm, 10)
 
         if float(getattr(self, 'fusion_power', 0.0) or 0.0) > 0.0:
             _fls = self._fusion_composite_loss(fw, 'pred_src_src', target_src, target_srcm)
