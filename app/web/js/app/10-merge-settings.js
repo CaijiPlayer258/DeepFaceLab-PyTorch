@@ -1249,7 +1249,8 @@
      连发几十帧也只补最后一张，不会排队排到画面走远。 */
   var MG_BASE = { want: -1, busy: false };
   function mgBaseFrame(n) {
-    if (mgVidPath()) return;                  /* 视频模式底图是 <video> 自己 */
+    /* 视频流挂了（浏览器不吃这个编码，如 HEVC）→ streamDown：底图退回逐帧原图，别再指望 <video> */
+    if (mgVidPath() && !((window.__mgVideo || {}).streamDown)) return;
     MG_BASE.want = Math.max(0, parseInt(n, 10) || 0);
     if (MG_BASE.busy) return;                 /* 在飞：记下最新目标，回来再补 */
     mgBasePump();
@@ -1305,7 +1306,9 @@
     if (window.mgShowOverlay) window.mgShowOverlay("");     /* 撤掉上一帧留下的合成层 */
     if (window.mgCmpNote) window.mgCmpNote(false);
     if (window.mgHint) window.mgHint("本帧无人脸");
-    var videoMode = !!(window.mgVideoMode && window.mgVideoMode());
+    /* 视频流挂了（streamDown）时 <video> 已被隐藏，这时必须自己取原图帧，否则画面全黑 */
+    var videoMode = !!(window.mgVideoMode && window.mgVideoMode()
+                       && !(window.__mgVideo || {}).streamDown);
     if (!videoMode && window.mgRawFrame) {
       /* 轻量取帧：GET /api/merge/frame/<n>?raw=1 —— 只解码 + 编码，不检测不换脸。
          它是「原图」，不是合成请求（raw=1 那条分支在 _frame_payload 最前面就返回了）。 */
@@ -1343,7 +1346,7 @@
 
     /* ①-b 底图立刻跟到这一帧。合成还在路上（或根本不会来：无人脸 / 没模型 /
        失败 / 播放中）时，画面也必须先动 —— 否则时间轴点了像没点。 */
-    if (!mgVidPath()) {
+    if (!mgVidPath() || (window.__mgVideo || {}).streamDown) {
       mgHideOverlay();                       /* 上一帧的合成图不能盖着新底图 */
       mgBaseFrame(n);
     }
