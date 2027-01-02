@@ -121,7 +121,19 @@
 
   /* chip 上那个模型名到底是谁（只用于上色 / 文案，不参与请求体）：
      用户手动指定 > 后端自动判定(faces[]) > 左栏选中的第一个。都没有 = 空串（灰框）。 */
+  /* 「按性别换脸」把这张脸排除了 → 后端不会换它（预览 skipped / 导出 no_swap）。
+     chip 上按「不换脸」显示，别还挂着模型名（名字只对真换的脸有意义）。 */
+  function mgFaceGenderSkip(i) {
+    var gf = (typeof window.mgGenderFilter === "function") ? window.mgGenderFilter() : "";
+    if (!gf) return false;
+    var r = MG_FACE_RAW[i] || null;
+    var g = (r && r.gender) ? String(r.gender) : "";
+    return !!(g && g !== gf);
+  }
+  window.mgFaceGenderSkip = mgFaceGenderSkip;
+
   function mgFaceChipModel(i) {
+    if (mgFaceGenderSkip(i)) return "";
     var nm = mgFaceModel(i);
     if (nm) return nm;
     if (mgFaceIsNoSwap(i)) return "";
@@ -139,6 +151,7 @@
      换得好好的画面，框上却写着「选择模型」（用户报的就是这个）。现在单选用左栏
      选中的那个名字，多选用「第一个 + 剩余个数」。 */
   function mgFaceChipText(i) {
+    if (mgFaceGenderSkip(i)) return "不换脸";
     var nm = mgFaceModel(i);
     if (nm) return nm;
     if (mgFaceIsNoSwap(i)) return "不换脸";
@@ -995,6 +1008,15 @@
     return (v === "male" || v === "female") ? v : "";
   }
   window.mgGenderFilter = mgGenderFilter;
+  (function bindGenderSel() {
+    var el = document.getElementById("mgGender");
+    if (!el || el.dataset.gbBound) return;
+    el.dataset.gbBound = "1";
+    /* 选了「只换男/只换女」：chip 文字立刻按新过滤刷新（不等下一发预览回包） */
+    el.addEventListener("change", function () {
+      try { mgSyncFaceCards(); } catch (e) {}
+    });
+  })();
 
   function mgCmpSettings() {
     var ct = String((document.getElementById("mgColor") || {}).value || "mt");
