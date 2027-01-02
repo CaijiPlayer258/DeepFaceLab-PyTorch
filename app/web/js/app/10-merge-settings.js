@@ -2296,7 +2296,7 @@
             var _gok = !!st.gender_ready;
             _gsel.disabled = !_gok;
             if (_gok) {
-              _gsel.title = "只换指定性别的脸（♂ 男 / ♀ 女）；「不过滤」= 全部换";
+              _gsel.title = "「只换男」= 只换男脸（女脸保持原像素）；「只换女」= 只换女脸；「不过滤」= 全部换";
             } else {
               _gsel.value = "";
               _gsel.title = "没有性别模型（weights/genderage.onnx）—— 只能「不过滤」（去引擎页下载/编译）";
