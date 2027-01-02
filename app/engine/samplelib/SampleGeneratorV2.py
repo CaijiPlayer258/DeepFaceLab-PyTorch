@@ -11,6 +11,7 @@ SampleGeneratorV2 - V2 样本生成器
 4. 不包含偏航角均衡采样（由 SampleLoaderV4 完成）
 """
 
+import os
 import time
 
 import cv2
@@ -157,6 +158,21 @@ class SampleGeneratorV2(SampleGeneratorBase):
                 prev = None
             self._waited_ms = (time.perf_counter() - _t0) * 1000.0
             self._aug_fut = None
+
+        # ★ 训练前再校验一次源文件还在不在：这批增强结果是提前一步算好的，
+        #   loader.get_batch 取数时校验过一次，但文件可能在这一步之间被删/被预览「排除」。
+        #   有文件没了就整批作废（prev=None），下面会立刻从 loader 重新取一批新样本。
+        if prev is not None and prev_fnames:
+            try:
+                _ap = getattr(self.loader, 'aligned_path', None)
+                if _ap is not None and not getattr(self.loader, 'is_pak', False):
+                    for _fn in prev_fnames:
+                        if _fn and not os.path.isfile(os.path.join(str(_ap), str(_fn))):
+                            prev = None
+                            prev_fnames = []
+                            break
+            except Exception:
+                pass
 
         # 2) 立刻取下一批原始样本，丢给后台线程
         batch = self.loader.get_batch()
