@@ -570,6 +570,27 @@ def run(cfg: dict):
                     continue
                 job["frame"] = frame
                 use = _plan_faces(faces, models, single)
+                # 性别过滤（cfg["gender_filter"]）：只换指定性别的脸（用对齐脸 PNG 判）
+                _gf = str(cfg.get("gender_filter") or "").strip().lower()
+                if use and _gf in ("male", "female"):
+                    try:
+                        from .. import _gender as _gmod
+                        if _gmod.available():
+                            _keep = []
+                            for _pair in use:
+                                _fc = _pair[0]
+                                _im = None
+                                try:
+                                    _im = _app_mod._imread_any(str(_fc.get("file")))
+                                except Exception:
+                                    _im = None
+                                _gg = _gmod.predict(_im) if _im is not None else None
+                                if _gg and _gg.get("gender") and _gg.get("gender") != _gf:
+                                    continue
+                                _keep.append(_pair)
+                            use = _keep
+                    except Exception:
+                        pass
                 if not use:
                     job["kind"] = "copy"
                     _put(q_done, (i, job))

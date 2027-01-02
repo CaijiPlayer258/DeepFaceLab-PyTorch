@@ -265,7 +265,12 @@
             /* 列标题下那行计数自己写：paint() 的 counts 通道在分趟这条路上不认
                （它走 MGP 的 idx/counts，不是 stages），这里是唯一的真数来源。 */
             var _sg = d.stages || {};
-            var _want = ["frames", "det", "dfm", "xseg", "compose", "encode"];
+            /* 列顺序里可能插了 pool 列（遮罩后、合成前）：索引必须跟着列走，
+               否则 count 会从池那列起整体错位（一帧错位就闪回旧数字）。 */
+            var _hasPoolCol = !!_svg.querySelector('g.col[data-k="pool"]');
+            var _want = _hasPoolCol
+              ? ["frames", "det", "dfm", "xseg", "pool", "compose", "encode"]
+              : ["frames", "det", "dfm", "xseg", "compose", "encode"];
             var _titles = [].slice.call(_svg.querySelectorAll('text.t-stage'));
             var _counts = [].slice.call(_svg.querySelectorAll('text.t-count'));
             _titles.forEach(function (t, i) {
@@ -277,7 +282,7 @@
             var _laneName = {
               frames: '解码', det: 'TinyMog#0',
               dfm: ((d.pass_info || {}).label || '模型') + '#0',
-              xseg: 'XSegLite#0', compose: 't0', encode: 'e0'
+              xseg: 'XSegLite#0', pool: '池', compose: 't0', encode: 'e0'
             };
             var _lanes = [].slice.call(_svg.querySelectorAll('text.t-lane'));
             _lanes.forEach(function (t, i) {

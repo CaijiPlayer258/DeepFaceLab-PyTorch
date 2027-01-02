@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .._common.bootstrap import _NO_WINDOW
 from .._common.jobs import _merge_cache, _merge_prep, _merge_prep_lock
-from ..backend_extract.media import _dfl_project_scan, _extract_frames, _imread_any
+from ..backend_extract.media import _dfl_project_scan, _extract_frames, _imread_any, _video_probe
 
 
 def _merge_prepare_worker(video: Path, project: Path):
@@ -32,10 +32,10 @@ def _merge_prepare_worker(video: Path, project: Path):
 
         _set(stage="抽帧", pct=0, msg="分析视频…")
         try:
-            import imageio_ffmpeg as _iff
-            n, secs = _iff.count_frames_and_secs(str(video))
-            total = int(n) if n else 0
-            src_fps = (n / secs) if secs else 30.0
+            # 读容器头的快路（以前是整片解码数帧，长片要跑好几分钟）
+            _vn, _vfps, _vw, _vh = _video_probe(video)
+            total = int(_vn) if _vn else 0
+            src_fps = float(_vfps) if _vfps else 30.0
         except Exception:
             total, src_fps = 0, 30.0
 

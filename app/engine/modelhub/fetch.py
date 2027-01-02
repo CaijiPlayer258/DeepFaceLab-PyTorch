@@ -42,6 +42,14 @@ def _sha256(p: Path, chunk: int = 1 << 20) -> str:
     return h.hexdigest()
 
 
+# 清单里没写 url、官方 release 也没这个资产的：代码里给一个默认下载地址。
+# genderage.onnx（性别分类，1.3MB）不在 weights-1227 的 20 个资产里，
+# 但 insightface 自家发布包里带（buffalo_l.zip），HF 上有同 sha256 的单文件镜像。
+_DEFAULT_URLS = {
+    "genderage.onnx": "https://huggingface.co/karanjakhar/insightface_weights/resolve/main/genderage.onnx",
+}
+
+
 def _entries(groups) -> list:
     data = W.manifest().get("files", [])
     if groups:
@@ -102,7 +110,8 @@ def cmd_fetch(entries, source: Path | None, url_base: str | None, force: bool):
     failed = []
     for e in entries:
         dst = _target(e)
-        if dst.is_file() and not force and _sha256(dst) == e["sha256"]:
+        _sha = e.get("sha256") or ""
+        if dst.is_file() and not force and (not _sha or _sha256(dst) == _sha):
             continue
         print("→ %s" % e["path"])
         try:
@@ -124,6 +133,9 @@ def cmd_fetch(entries, source: Path | None, url_base: str | None, force: bool):
                         urls.append(_base + "/" + e["path"].replace("/", "__"))
                 if e.get("url"):
                     urls.append(e["url"])
+                _du = _DEFAULT_URLS.get(str(e.get("path") or ""))
+                if _du and _du not in urls:
+                    urls.append(_du)
                 if not urls:
                     raise RuntimeError("清单里没有 url，也没给 --source/--url-base")
                 last_ex = None
@@ -144,11 +156,12 @@ def cmd_fetch(entries, source: Path | None, url_base: str | None, force: bool):
             print("   失败：%s" % ex)
             failed.append((e["path"], str(ex)))
             continue
-        got = _sha256(dst)
-        if got != e["sha256"]:
-            print("   sha256 不匹配（期望 %s，实际 %s），已删除" % (e["sha256"][:12], got[:12]))
-            dst.unlink(missing_ok=True)
-            failed.append((e["path"], "sha256 mismatch"))
+        if _sha:
+            got = _sha256(dst)
+            if got != _sha:
+                print("   sha256 不匹配（期望 %s，实际 %s），已删除" % (_sha[:12], got[:12]))
+                dst.unlink(missing_ok=True)
+                failed.append((e["path"], "sha256 mismatch"))
     print("\n完成：成功 %d，失败 %d" % (len(entries) - len(failed), len(failed)))
     for p, why in failed:
         print("  ✗ %s — %s" % (p, why))
@@ -171,6 +184,12 @@ def main(argv=None):
     entries = _entries(groups)
     if a.file:
         entries = [e for e in entries if e["path"] in set(a.file)]
+        # ★ 清单里没有的 --file（用户手上的 manifest.json 是旧版、缺新模型条目）也照常下：
+        #   按给定路径拼下载地址，没有 sha256/size 就跳过校验 —— 否则会静默 exit 0、什么都没下。
+        _known = set(e["path"] for e in entries)
+        for _f in a.file:
+            if _f and _f not in _known:
+                entries.append({"path": _f, "group": "core", "size": 0, "sha256": ""})
 
     if a.list:
         return cmd_list(entries)

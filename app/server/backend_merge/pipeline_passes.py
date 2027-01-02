@@ -51,6 +51,15 @@ def run(cfg, log=print, progress=None, cancelled=None) -> dict:
     crf = int(cfg.get("crf") or 17)
     need(cfg, ["video", "out", "config"], "passes.run")
 
+    # 上一单（失败/取消）留下的池先清掉：这一单会重新 scan 从头算，分趟不支持续跑。
+    # 旧 chunk 按 `<模型名>_NNNN` 覆写，换过模型 / 上一单 chunk 更多时就会一直留着 → 越攒越大。
+    try:
+        _stale_pool = video.parent / (video.stem + "_cache") / "pool"
+        if _stale_pool.is_dir():
+            shutil.rmtree(str(_stale_pool), ignore_errors=True)
+    except Exception:
+        pass
+
     enc = str(cfg.get("encoder") or "").strip()
     if "nvenc" in enc:
         preset = "p5"
@@ -110,11 +119,26 @@ def run(cfg, log=print, progress=None, cancelled=None) -> dict:
     _p(2, "分趟导出：扫描人脸分配表 …",
        meta={"phase": "scan", "pass_i": 0, "pass_n": len(models), "pool": 0,
              "mask_on": bool(_mask_on), "frozen": False})
+    _scan_t = {"n": 0, "last": 0.0}
     def _scan_frame(nb):
         try:
             _METER.tick("frames")
             if nb:
                 _METER.tick("det", nb)
+        except Exception:                                     # noqa: BLE001
+            pass
+        # 扫描心跳：以前这里只 tick 计数器、不调 _p → updated_at 一直停在起单那一刻：
+        #   · 10 分钟后 _merge_job_stale() 误判「僵尸」→ 允许再起一单，两个 scan 同时
+        #     tick 同一个单例 meter → 「切帧」计数翻倍（7.45 万 → 14 万）；
+        #   · 界面 pct 卡在 2%，像卡死。每秒一报 + 刷新心跳。
+        try:
+            _scan_t["n"] += 1
+            _hb["t"] = time.time()
+            if time.time() - _scan_t["last"] >= 1.0:
+                _scan_t["last"] = time.time()
+                _p(2, "分趟导出：扫描人脸分配表 %d 帧 …" % _scan_t["n"],
+                   meta={"phase": "scan", "pass_i": 0, "pass_n": len(models),
+                         "pool": 0, "mask_on": bool(_mask_on), "frozen": False})
         except Exception:                                     # noqa: BLE001
             pass
 
@@ -131,7 +155,10 @@ def run(cfg, log=print, progress=None, cancelled=None) -> dict:
                start=_start0,
                end=(int(cfg["end"]) if cfg.get("end") else None), log=log,
                with_kps=True,
-               on_frame=_scan_frame)
+               on_frame=_scan_frame,
+               cancelled=(cancelled or None))
+    if cancelled and cancelled():
+        raise RuntimeError("已取消")
     total_faces = int(idx.get("swap_faces") or 0)
     if not total_faces:
         raise RuntimeError("这一单没有任何待换的脸（检测 %d 张，一张都没分配到模型）"
@@ -323,6 +350,23 @@ def run(cfg, log=print, progress=None, cancelled=None) -> dict:
         _METER.tick("encode", max(0, int(res.get("frames") or 1) - int(_enc_done or 0)))
         _METER.stop()
     except Exception:                                     # noqa: BLE001
+        pass
+
+    # 分趟的池（<视频>_cache/pool：index.json + chunks/*.npz）是一次性的：
+    # 导出成功就删 —— 以前全链路没有一处清它，一个 3 小时片子的池子能留 20 GB。
+    # 失败/取消是 raise 走的，到不了这里（保留给下一次重新 scan 前自己清）。
+    try:
+        _pool_clean = video.parent / (video.stem + "_cache") / "pool"
+        if _pool_clean.is_dir():
+            shutil.rmtree(str(_pool_clean), ignore_errors=True)
+            log("分趟导出：已清理人脸暂存池 %s" % _pool_clean)
+        _cache_clean = video.parent / (video.stem + "_cache")
+        try:
+            if _cache_clean.is_dir() and not any(_cache_clean.iterdir()):
+                _cache_clean.rmdir()
+        except OSError:
+            pass
+    except Exception:
         pass
 
     _hb['done'] = True

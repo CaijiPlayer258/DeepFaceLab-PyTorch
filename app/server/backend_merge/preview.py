@@ -1169,11 +1169,38 @@ def _swap_desc(job: dict, frame, boxes, best, box_xyxy, box_wh, timings,
     no_swap = {int(x) for x in (job.get("no_swap") or ())}
     boxes = list(boxes or [])
 
+    # ---- 性别过滤（settings.gender_filter）：只换指定性别的脸，另一性别保持原像素 ----
+    _gf = str((job.get("config") or {}).get("gender_filter") or "").strip().lower()
+    if _gf not in ("male", "female"):
+        _gf = ""
+    _gf_lbl = "男" if _gf == "male" else "女"
+    _g_cache = {}
+
+    def _face_sex(b, box):
+        """这一张脸的预测性别（只开过滤时才去算）；算不出来返回 ""（不参与过滤）。"""
+        if not _gf or b is None:
+            return ""
+        key = id(b)
+        if key in _g_cache:
+            return _g_cache[key]
+        try:
+            from .compose import _face_gender
+            _g = _face_gender(frame, b, box) or {}
+        except Exception:
+            _g = {}
+        _g_cache[key] = str(_g.get("gender") or "")
+        return _g_cache[key]
+
     if not models:
         # ---- 单模型路径：主角那张脸被点名"不换"就整帧原样回去（不能假装换过）----
         best_i = next((i for i, b in enumerate(boxes) if b is best), None)
         if no_swap and best_i is not None and best_i in no_swap:
             return None, "第 %d 张脸在 no_swap_faces 里 —— 整帧保持原像素" % best_i
+        if _gf and best is not None:
+            _gs = _face_sex(best, box_xyxy)
+            if _gs and _gs != _gf:
+                return None, ("性别过滤：这张脸预测是%s —— 只换%s，整帧保持原像素"
+                              % ("男" if _gs == "male" else "女", _gf_lbl))
         stage_fn("landmarks")
         t_lm = time.time()
         lm68 = _frame_landmarks(frame, best, box_xyxy)
@@ -1207,6 +1234,13 @@ def _swap_desc(job: dict, frame, boxes, best, box_xyxy, box_wh, timings,
         except Exception:
             skipped.append({"face": int(i), "why": "检测框不合法"})
             continue
+        if _gf:
+            _gs = _face_sex(b, [x1, y1, x2, y2])
+            if _gs and _gs != _gf:
+                skipped.append({"face": int(i),
+                                "why": "性别过滤：预测是%s，只换%s"
+                                       % ("男" if _gs == "male" else "女", _gf_lbl)})
+                continue
         if _face_unassigned(int(i), models):
             # 显式点名了谁就只换谁：没被点名的脸保持原像素（第 3 条兜底会把它们算给第 0 个模型）
             skipped.append({"face": int(i), "why": "这一张没有分配模型：保持原像素"})
@@ -1229,6 +1263,8 @@ def _swap_desc(job: dict, frame, boxes, best, box_xyxy, box_wh, timings,
     if not plan:
         if no_swap and all(s.get("why", "").startswith("no_swap_faces") for s in skipped):
             return None, "这一帧的脸都在 no_swap_faces 里 —— 整帧保持原像素"
+        if _gf and any("性别过滤" in str(s.get("why") or "") for s in skipped):
+            return None, ("性别过滤：这一帧没有预测为%s的脸 —— 整帧保持原像素" % _gf_lbl)
         return None, "检出人脸但 68 点算不出来 —— 只回原帧"
 
     # 声明要用的整组（去重、按 models 顺序）。worker 只常驻 3 个，多出来的它自己
@@ -1581,9 +1617,13 @@ def _warm_do(dfms, names, det_name, t_req):
             # 和 /preview 里那个 = _float_val(..., 0.5) 的默认一致。
             try:
                 import numpy as _np
-                with _det_run_lock:
-                    det.thresh = 0.5
-                    det.detect(_np.zeros((720, 1280, 3), _np.uint8))
+                _det_want_enter()               # 预热也要抢在后台采样前面
+                try:
+                    with _det_run_lock:
+                        det.thresh = 0.5
+                        det.detect(_np.zeros((720, 1280, 3), _np.uint8))
+                finally:
+                    _det_want_leave()
             except Exception:                  # noqa: BLE001
                 pass
             box["ms"] = round((time.time() - t) * 1000.0, 1)
@@ -1726,7 +1766,8 @@ from ..app import (
 )
 
 from .compose import (
-    _det_run_lock, _detect_boxes, _detector, _detector_val, _frame_landmarks,
+    _det_run_lock, _det_want_enter, _det_want_leave,
+    _detect_boxes, _detector, _detector_val, _frame_landmarks,
 )
 
 from .._media.frames import (

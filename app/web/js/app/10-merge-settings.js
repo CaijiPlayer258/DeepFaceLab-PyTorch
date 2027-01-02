@@ -121,7 +121,19 @@
 
   /* chip 上那个模型名到底是谁（只用于上色 / 文案，不参与请求体）：
      用户手动指定 > 后端自动判定(faces[]) > 左栏选中的第一个。都没有 = 空串（灰框）。 */
+  /* 「按性别换脸」把这张脸排除了 → 后端不会换它（预览 skipped / 导出 no_swap）。
+     chip 上按「不换脸」显示，别还挂着模型名（名字只对真换的脸有意义）。 */
+  function mgFaceGenderSkip(i) {
+    var gf = (typeof window.mgGenderFilter === "function") ? window.mgGenderFilter() : "";
+    if (!gf) return false;
+    var r = MG_FACE_RAW[i] || null;
+    var g = (r && r.gender) ? String(r.gender) : "";
+    return !!(g && g !== gf);
+  }
+  window.mgFaceGenderSkip = mgFaceGenderSkip;
+
   function mgFaceChipModel(i) {
+    if (mgFaceGenderSkip(i)) return "";
     var nm = mgFaceModel(i);
     if (nm) return nm;
     if (mgFaceIsNoSwap(i)) return "";
@@ -139,6 +151,7 @@
      换得好好的画面，框上却写着「选择模型」（用户报的就是这个）。现在单选用左栏
      选中的那个名字，多选用「第一个 + 剩余个数」。 */
   function mgFaceChipText(i) {
+    if (mgFaceGenderSkip(i)) return "不换脸";
     var nm = mgFaceModel(i);
     if (nm) return nm;
     if (mgFaceIsNoSwap(i)) return "不换脸";
@@ -702,6 +715,13 @@
     });
   }
 
+  /* 这张脸的预测性别（后端 /api/merge/detect 每个框带的 gender：male/female，没有就是 ""） */
+  function mgFaceSex(i) {
+    var r = MG_FACE_RAW[i] || null;
+    return (r && r.gender) ? String(r.gender) : "";
+  }
+  window.mgFaceSex = mgFaceSex;
+
   function mgMakeFaceCard(i, r) {
     /* 颜色跟着 chip 上显示的那个名字走：单选/多选时那一帧的全部脸确实都在用
        左栏的 dfm，chip 不该是灰的（以前只有 MG_FACE_MODEL / faces[] 才算"已分配"）。 */
@@ -730,6 +750,14 @@
     btn.className = "ddbtn mgfb" + (color ? " has" : "");
     btn.title = mname ? ("这张脸用 " + mname + "（点击换）") : "给这张脸选一个模型";
     if (color) { btn.style.borderColor = color; btn.style.color = color; }
+    var _sx = mgFaceSex(i);
+    if (_sx) {
+      var gtag = document.createElement("i");
+      gtag.className = "mgsex";
+      gtag.textContent = (_sx === "male") ? "♂" : "♀";
+      gtag.title = "预测性别：" + (_sx === "male" ? "男" : "女");
+      btn.appendChild(gtag);
+    }
     var txt = document.createElement("span");
     txt.className = "ddtxt";
     txt.textContent = mgFaceChipText(i);
@@ -845,7 +873,21 @@
         btn.classList.toggle("has", !!color);
         btn.style.borderColor = color || "";
         btn.style.color = color || "";
-        btn.title = nm ? ("这张脸用 " + nm + "（点击换）") : "给这张脸选一个模型";
+        var _g = mgFaceSex(i);
+        var _sx = btn.querySelector(".mgsex");
+        if (_g) {
+          if (!_sx) {
+            _sx = document.createElement("i");
+            _sx.className = "mgsex";
+            btn.insertBefore(_sx, btn.querySelector(".ddtxt"));
+          }
+          _sx.textContent = (_g === "male") ? "♂" : "♀";
+          _sx.title = "预测性别：" + (_g === "male" ? "男" : "女");
+        } else if (_sx && _sx.parentNode) {
+          _sx.parentNode.removeChild(_sx);
+        }
+        btn.title = (nm ? ("这张脸用 " + nm + "（点击换）") : "给这张脸选一个模型")
+                  + (_g ? (" · 性别：" + (_g === "male" ? "男" : "女")) : "");
       }
       var ring = card.querySelector(".mgfring");
       if (ring) ring.hidden = !MG_FACE_BUSY[i];
@@ -957,6 +999,25 @@
     mgSrPaint();
   })();
 
+  /* 性别过滤：""=不过滤 / "male" 只换男 / "female" 只换女。
+     没有性别模型（后端 gender_ready=false）时下拉被禁用 → 永远返回 ""（不过滤）。 */
+  function mgGenderFilter() {
+    var el = document.getElementById("mgGender");
+    if (!el || el.disabled) return "";
+    var v = String(el.value || "").trim().toLowerCase();
+    return (v === "male" || v === "female") ? v : "";
+  }
+  window.mgGenderFilter = mgGenderFilter;
+  (function bindGenderSel() {
+    var el = document.getElementById("mgGender");
+    if (!el || el.dataset.gbBound) return;
+    el.dataset.gbBound = "1";
+    /* 选了「只换男/只换女」：chip 文字立刻按新过滤刷新（不等下一发预览回包） */
+    el.addEventListener("change", function () {
+      try { mgSyncFaceCards(); } catch (e) {}
+    });
+  })();
+
   function mgCmpSettings() {
     var ct = String((document.getElementById("mgColor") || {}).value || "mt");
     var mm = mgSegVal("mask", "prd×dst") || "prd×dst";
@@ -992,7 +1053,8 @@
       /* 人脸超分滑块 0..100（0 = 关；<=50 用 256，>50 用 512）—— 后端 knobs 读这个键 */
       sr: mgSrLevel(),
       detector: mgDetectorName(),
-      face_type: String((document.getElementById("mgFaceType") || {}).value || "whole_face")
+      face_type: String((document.getElementById("mgFaceType") || {}).value || "whole_face"),
+      gender_filter: mgGenderFilter()
     };
   }
   window.mgCmpSettings = mgCmpSettings;
@@ -1187,7 +1249,8 @@
      连发几十帧也只补最后一张，不会排队排到画面走远。 */
   var MG_BASE = { want: -1, busy: false };
   function mgBaseFrame(n) {
-    if (mgVidPath()) return;                  /* 视频模式底图是 <video> 自己 */
+    /* 视频流挂了（浏览器不吃这个编码，如 HEVC）→ streamDown：底图退回逐帧原图，别再指望 <video> */
+    if (mgVidPath() && !((window.__mgVideo || {}).streamDown)) return;
     MG_BASE.want = Math.max(0, parseInt(n, 10) || 0);
     if (MG_BASE.busy) return;                 /* 在飞：记下最新目标，回来再补 */
     mgBasePump();
@@ -1243,10 +1306,13 @@
     if (window.mgShowOverlay) window.mgShowOverlay("");     /* 撤掉上一帧留下的合成层 */
     if (window.mgCmpNote) window.mgCmpNote(false);
     if (window.mgHint) window.mgHint("本帧无人脸");
-    var videoMode = !!(window.mgVideoMode && window.mgVideoMode());
-    if (!videoMode && window.mgRawFrame) {
-      /* 轻量取帧：GET /api/merge/frame/<n>?raw=1 —— 只解码 + 编码，不检测不换脸。
-         它是「原图」，不是合成请求（raw=1 那条分支在 _frame_payload 最前面就返回了）。 */
+    /* 不管什么模式，都把这一帧原图自己取回来贴上（img.mgfrm，z1）：
+         · 视频流挂了（streamDown）时 <video> 已被隐藏 —— 不取就是全黑；
+         · 视频流正常时 <video> 也可能没 paint 出这一帧（暂停 seek 未完成 / HEVC 硬解
+           缓冲 / 解码被抢占）—— 表现就是用户报的「无人脸帧不出预览图」。
+       mgRawFrame = GET /api/merge/frame/<n>?raw=1（只解码+编码，不检测不换脸，最前面就返回）。
+       播放开始时 play 事件会把这张静帧收掉（见 02-merge-preview 的 play 处理）。 */
+    if (window.mgRawFrame) {
       var p = null;
       try { p = window.mgRawFrame(n); } catch (e) { p = null; }
       /* 原图落地会把舞台中间的小字收起来（mvStage 里 hint.display=none），
@@ -1281,7 +1347,7 @@
 
     /* ①-b 底图立刻跟到这一帧。合成还在路上（或根本不会来：无人脸 / 没模型 /
        失败 / 播放中）时，画面也必须先动 —— 否则时间轴点了像没点。 */
-    if (!mgVidPath()) {
+    if (!mgVidPath() || (window.__mgVideo || {}).streamDown) {
       mgHideOverlay();                       /* 上一帧的合成图不能盖着新底图 */
       mgBaseFrame(n);
     }
@@ -2243,6 +2309,25 @@
         .then(function (r) { return r.json(); })
         .then(function (d) {
           var st = (d && d.data) || d || {};
+          /* 特征点那一格：显示合成链路**实际**会用的 68 点模型（后端报什么就显示什么） */
+          var _lmEl = document.getElementById("mgLmVal");
+          if (_lmEl) {
+            var _lm = String(st.landmark || "");
+            _lmEl.textContent = (_lm === "HRFFA") ? "hrffa68"
+                              : (_lm === "2D106" ? "insightface-2d106det" : "—");
+          }
+          /* 性别过滤：没有性别模型（genderage.onnx）时不可选，强制回到「不过滤」 */
+          var _gsel = document.getElementById("mgGender");
+          if (_gsel) {
+            var _gok = !!st.gender_ready;
+            _gsel.disabled = !_gok;
+            if (_gok) {
+              _gsel.title = "「只换男」= 只换男脸（女脸保持原像素）；「只换女」= 只换女脸；「不过滤」= 全部换";
+            } else {
+              _gsel.value = "";
+              _gsel.title = "没有性别模型（weights/genderage.onnx）—— 只能「不过滤」（去引擎页下载/编译）";
+            }
+          }
           MGPJ_UNAVAILABLE = st.ok ? "" : String(st.why || "不可用");
           reuse.classList.toggle("dis", !st.ok);
           reuse.setAttribute("aria-disabled", st.ok ? "false" : "true");

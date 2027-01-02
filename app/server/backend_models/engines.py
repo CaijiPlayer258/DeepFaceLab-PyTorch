@@ -34,6 +34,8 @@ MODEL_SPECS = [
     ("hrffa68", ["hrffa_vitt_ibug68_256.onnx"], False),
     # 人脸特征（身份聚类用）：13 MB，比 r50 快 5 倍
     ("arcface_mbf", ["arcface_mbf.onnx"], False),
+    # 性别分类（合成器的性别过滤用）：1.3 MB，96×96 输入，输出 [男, 女, 年龄/100]
+    ("genderage", ["genderage.onnx"], False),
 ]
 
 # 动态维（batch）的模型必须给优化档位，否则 TRT 拒绝构建：
@@ -52,6 +54,8 @@ PROFILES = {
     "hrffa68": [(1, 3, 256, 256), (8, 3, 256, 256), (8, 3, 256, 256)],
     # 特征提取按 bs=32 跑；min 给 1，单张时也能用同一份引擎
     "arcface_mbf": [(1, 3, 112, 112), (32, 3, 112, 112), (32, 3, 112, 112)],
+    # 性别分类：batch 维是动态的（onnx 输入 [None,3,96,96]），给单张到 8 的档位
+    "genderage": [(1, 3, 96, 96), (8, 3, 96, 96), (8, 3, 96, 96)],
 }
 
 # 每颗模型该编什么精度 —— 这不是全局开关，是按**瓶颈**定的（docs/41-ENGINE-PRECISION.md）：
@@ -196,10 +200,17 @@ def weight_files_for(name, manifest_paths=None):
     paths = manifest_paths if manifest_paths is not None else _manifest_paths()
     out = []
     for rel in _spec_rels(name):
-        for p in paths:
-            if p == rel or p.startswith(rel + "."):
-                if p not in out:
-                    out.append(p)
+        if str(rel).startswith("workspace/"):
+            continue                      # workspace/model 下是用户自己训练的，没有可下载的文件
+        hit = [p for p in paths if p == rel or p.startswith(rel + ".")]
+        if not hit:
+            # ★ 默认值写在代码里：用户手上的 weights/manifest.json 可能是旧版（缺新模型条目）
+            #   → 以前 weight_files 为空，前端显示成「缺权重」/「编译」，实际也拉不到。
+            #   这里按 MODEL_SPECS 里的文件名兜底（同目录伴随文件如 .data 仍从 manifest 取）。
+            hit = [rel]
+        for p in hit:
+            if p not in out:
+                out.append(p)
     return out
 
 

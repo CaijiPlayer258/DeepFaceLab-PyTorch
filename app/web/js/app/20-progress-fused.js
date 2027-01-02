@@ -75,12 +75,27 @@
       for (k in sg) if (Object.prototype.hasOwnProperty.call(sg, k)) flat[k] = sg[k];
       /* 池列：只要这单是分趟，就永远给 paint 一个 pool 阶段 ——
          以前只在 21 号 tick 之后才有，中间那 1 秒里 paint 会把池列整个重建成「0 帧」。 */
+      var _poolStage = null;
       if (window.__mgMode === "passes") {
-        flat.pool = { ticks: Number(window.__mgPoolShown || 0),
-                      lanes: ["池"],
-                      inflight: 0 };
+        /* 用 21-pipe-phases.keepPool 建的那一份（和它传给 paint 的是同一个对象）：
+           自己另造一份 ticks=__mgPoolShown 的话，和 21 那份（ticks=_flow）数值不一样，
+           池那列计数会在 0 ⇄ N 之间闪。没有就退回占位。 */
+        _poolStage = window.__mgPoolStage
+          || { ticks: Number(window.__mgPoolShown || 0), lanes: ["池"], inflight: 0 };
       } else if (window.__mgPoolStage) {
-        flat.pool = window.__mgPoolStage;
+        _poolStage = window.__mgPoolStage;
+      }
+      if (_poolStage) {
+        flat.pool = _poolStage;
+        /* ★ MG_PIPE.paint 的 lanesOf 读的是 d.stages（不是摊平后的顶层）。
+           只把 pool 塞到 flat 顶层 → 250ms 这条轮询看到的 stages 里没有 pool，
+           lane 签名少一列 → build() 整张图重建（池列变「—」）；1s 那条轮询又带池
+           → 再重建回「池」。两份 status 每拍互闪，就是用户看到的「一闪一闪」。
+           所以 stages 也拷一份并把 pool 塞进去，两条轮询喂给 paint 的 lanes 一致。 */
+        var _st2 = {};
+        for (k in sg) if (Object.prototype.hasOwnProperty.call(sg, k)) _st2[k] = sg[k];
+        _st2.pool = _poolStage;
+        flat.stages = _st2;
       }
       return flat;
     }
@@ -110,16 +125,10 @@
                                   pool: d.pool, pass_info: d.pass_info });
           }
         } catch (e) {}
-        /* 后端这一单走的是哪条路：fused（六列）/ passes（分趟）。
-           以前完全看不到，用户选了 2 个模型却看到六列图时没法判断是哪种情况。 */
-        try {
-          var _sub = document.getElementById("mgPipeSub");
-          if (_sub && d && d.mode) {
-            _sub.textContent = (d.mode === "passes")
-              ? "分趟 · 一个模型一趟 · 池在闸门后才合成"
-              : "快速导出 · 六段并行";
-          }
-        } catch (e) {}
+        /* 副标题（#mgPipeSub）由 21-pipe-phases 的 syncSub 统一写：分趟用后端给的
+           mode_why（「distinct dfm=N…」），快速导出用「快速导出 · …」。
+           这里以前也写一遍固定文案（「一个模型一趟」），和 syncSub 每拍互相覆盖
+           → 用户看到标题一闪一闪，已删掉这条重复的写入。 */
             if (d.running) return;
             /* 还没开始的那一拍：running=False 且 ok 尚未写出来 —— 不是失败，别弹「导出失败」。 */
             if (d.ok === null || d.ok === undefined) return;
@@ -374,7 +383,9 @@
         blur_mask: payload.blur_mask,
         color_transfer: payload.color_transfer,
         face_type: payload.face_type,
-        image_format: payload.image_format || "jpg"
+        image_format: payload.image_format || "jpg",
+        /* 性别过滤（合成器）：""=不过滤 / "male" 只换男 / "female" 只换女 */
+        gender_filter: (window.mgGenderFilter ? window.mgGenderFilter() : "")
       };
     }
     window.mgMergeSettings = mgMergeSettings;

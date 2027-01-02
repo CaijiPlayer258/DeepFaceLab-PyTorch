@@ -4740,6 +4740,7 @@ html[data-theme="dark"] #p-merge .mgempty { background: rgba(12, 16, 24, .42); }
 }
 .fdb-meta .fdb-frame { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fdb-meta .fdb-id { margin-left: auto; font-family: ui-monospace, Consolas, monospace; font-size: 9px; }
+.fdb-meta .fdb-sex { flex: 0 0 auto; font-size: 10px; color: var(--ink-2); }
 
 /* ---------- ④ 回收站（自身即为「移入回收站」的拖放目标） ---------- */
 .fdb-trash {
@@ -5048,6 +5049,7 @@ body.fdb-dragging, body.fdb-dragging * { cursor: grabbing !important; }
   font-size: 10.5px;
 }
 .mgfb .ddtxt { max-width: 124px; font-weight: 500; }
+.mgfb .mgsex { font-style: normal; font-size: 12px; line-height: 1; opacity: .85; }
 .mgfb.has { font-weight: 600; }
 /* 小按钮上的箭头再小一号 */
 .mgfb::after { border-left-width: 3px; border-right-width: 3px; border-top-width: 4px; }

@@ -27,7 +27,7 @@ def _pool_dir(video: Path) -> Path:
 
 def scan(video, detector="tinymog", thresh=0.5, plan_payload=None, models=None,
          stride=1, start=0, end=None, out_dir=None, log=print,
-         with_kps=False, on_frame=None) -> dict:
+         with_kps=False, on_frame=None, cancelled=None) -> dict:
     """扫一遍视频，把「哪一帧的第几张脸归哪个模型」写成 index.json。
 
     plan_payload 交给 _auto_face_plan 判归属（有人脸库就按 embedding 判，没有就用 models）。
@@ -74,6 +74,11 @@ def scan(video, detector="tinymog", thresh=0.5, plan_payload=None, models=None,
     #   最后一帧」，-1 表示一帧都没读；取帧用 retrieve()（不前进）。
     _cur = i0 - 1
     while idx < i1:
+        # 用户点了取消：扫描一个 3 小时片子要很久，以前这里**完全不看取消标记** ——
+        # 取消后旧线程继续扫、继续 tick("frames")，界面上的「切帧」一直涨（两单叠在
+        # 一起就是 14 万 = 7.45 万 ×2）。每帧查一次，取消即抛。
+        if cancelled and cancelled():
+            raise RuntimeError("已取消（扫描阶段）")
         while _cur < idx:                     # stride>1 时把中间的帧读掉
             if not cap.grab():
                 break

@@ -556,7 +556,8 @@
       ctx.setLineDash([]);
       rects[i] = { x: rx - 0.5, y: ry - 0.5, w: rw, h: rh };
       /* kps68 是检测回包带的 68 点：点「＋」时原样交给 /faces/add 落库 */
-      raw[i] = { box: [x1, y1, x2, y2], score: b.score, kps68: b.kps68 || null };
+      raw[i] = { box: [x1, y1, x2, y2], score: b.score, kps68: b.kps68 || null,
+                 gender: b.gender || "", gender_score: b.gender_score || 0 };
     });
     mgSetRects(rects, raw);
   };
@@ -578,28 +579,48 @@
     }, 120);
   });
 
+  /* 时间轴人脸轨采样（采样点）。/api/merge/analyze 现在是**后台任务**：接口立刻回 token，
+     后台线程接着扫，前端每 500ms 查一次 status。预览载入不再等它；导出开始后后端会把
+     采样中断（status 回 cancelled / stale，这里静默处理）。 */
+  var MG_ANALYZE = { token: 0, timer: null };
   window.mvAnalyze = function (step) {
     var mv = window.__mv || {};
     if (!mv.path) { toast("先打开视频", "分析需要先选一个视频", "info"); return; }
     step = step || 12;
-    toast("开始分析", "每隔 " + step + " 帧检测一次，稍等…", "info");
+    if (MG_ANALYZE.timer) { clearInterval(MG_ANALYZE.timer); MG_ANALYZE.timer = null; }
+    var myToken = ++MG_ANALYZE.token;
+    toast("开始分析", "每隔 " + step + " 帧检测一次（后台跑，不挡预览）", "info");
     var t0 = Date.now();
     fetch("/api/merge/analyze?step=" + step + "&model=" + encodeURIComponent(mgDetectorName()))
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (!d.marks) { toast("分析失败", d.detail || "未知错误", "error"); return; }
-        var faces = [];
-        d.marks.forEach(function (m) {
-          if (m.count > 0) {
-            faces.push({ s: m.idx, e: Math.min(d.total, m.idx + d.step), n: m.count });
-          }
-        });
-        if (window.MergeTimeline && window.MergeTimeline.setData) {
-          window.MergeTimeline.setData({ faces: faces });
-        }
-        toast("分析完成",
-          d.scanned + " 个采样点 · " + faces.length + " 处有脸 · 用时 " + ((Date.now() - t0) / 1000).toFixed(1) + " 秒",
-          "success");
+        if (!d || d.ok === false) { toast("分析失败", (d && (d.detail || d.error)) || "未知错误", "error"); return; }
+        var tok = d.token;
+        MG_ANALYZE.timer = setInterval(function () {
+          if (myToken !== MG_ANALYZE.token) return;
+          fetch("/api/merge/analyze/status?token=" + encodeURIComponent(tok))
+            .then(function (r2) { return r2.json(); })
+            .then(function (s) {
+              if (myToken !== MG_ANALYZE.token) return;
+              if (!s || s.ok === false) return;
+              if (s.running) return;
+              clearInterval(MG_ANALYZE.timer); MG_ANALYZE.timer = null;
+              if (s.cancelled || s.stale) return;      /* 被导出/换素材/新一单顶掉：静默 */
+              if (!s.marks) { toast("分析失败", String(s.error || "未知错误"), "error"); return; }
+              var faces = [];
+              s.marks.forEach(function (m) {
+                if (m.count > 0) {
+                  faces.push({ s: m.idx, e: Math.min(s.total, m.idx + s.step), n: m.count });
+                }
+              });
+              if (window.MergeTimeline && window.MergeTimeline.setData) {
+                window.MergeTimeline.setData({ faces: faces });
+              }
+              toast("分析完成",
+                s.scanned + " 个采样点 · " + faces.length + " 处有脸 · 用时 " + ((Date.now() - t0) / 1000).toFixed(1) + " 秒",
+                "success");
+            }).catch(function () {});
+        }, 500);
       })
       .catch(function (e) { toast("分析失败", String((e && e.message) || e), "error"); });
   };
@@ -913,6 +934,9 @@ function mgStageEmpty(on) {
       /* 播放中不请求预览（省性能）：overlay 收起，直接看原片帧 */
       window.__mgVideo.playing = true;
       mgHideOverlay();
+      /* 无人脸帧贴的那张原图静帧（img.mgfrm）也要收掉，否则播放时它盖着 <video>，画面像冻住 */
+      var _rawf = document.querySelector("#mgStage img.mgfrm");
+      if (_rawf) _rawf.style.display = "none";
       mgHint("");
       mgSetPlayIcon(true);
       window.mgSyncTimeline();
@@ -1432,6 +1456,9 @@ function mgStageEmpty(on) {
           st.png = "";
           mgHideOverlay();
           mgHint("这一帧没有检测到人脸");
+          /* 无人脸帧必须看得见这一帧原图：以前只有 streamDown 才取原图，视频模式全靠
+             <video> paint —— 它没 paint 出来（暂停 seek / 硬解）就是整屏黑。这里也取一发。 */
+          if (window.mgRawFrame) { try { window.mgRawFrame(idx); } catch (e) {} }
           /* ★ 别把整条链掐死：这一帧 /preview 说没人脸，但 /api/merge/frame 那条路
             是按帧号解码的，它照样能出图（没人脸就回原图）。以前这里直接 return，
             于是尾部没人脸的帧（或 t 被钳住的帧）画面就永远停在上一次。 */

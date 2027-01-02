@@ -847,6 +847,41 @@ _cache_lock = threading.RLock()
 _det_load_lock = threading.Lock()      # 检测器懒加载：别让并发请求各建一份
 _det_run_lock = threading.Lock()       # det.thresh + det.detect 是共享对象上的两步操作
 
+# ---- 检测器让路机制 --------------------------------------------------------
+# 后台的「时间轴采样」（/api/merge/analyze）以前在请求里同步扫全片，一格接一格
+# 抢 _det_run_lock：预览 / 检测请求排在同一把锁后面等，看着就像「载入预览要等
+# 采样点采完」。现在：别人要检测先举牌（_det_want_n > 0），采样循环每格检测前
+# _det_want_wait() 让到它们用完；普通请求只等当前这一格（~20ms）。
+_det_want_cv = threading.Condition()
+_det_want_n = 0
+
+
+def _det_want_enter():
+    """非采样请求要用检测器：举牌，让后台采样让路。"""
+    global _det_want_n
+    with _det_want_cv:
+        _det_want_n += 1
+
+
+def _det_want_leave():
+    global _det_want_n
+    with _det_want_cv:
+        if _det_want_n > 0:
+            _det_want_n -= 1
+        if _det_want_n == 0:
+            _det_want_cv.notify_all()
+
+
+def _det_want_wait():
+    """采样循环每次检测前调用：有人在等检测器就阻塞等它们用完。
+
+    用 Condition 阻塞（不是 sleep 轮询）：轮询会把 GIL 搅得很碎，预览那侧
+    sleep 醒来抢不到 GIL，反而多等几百毫秒。
+    """
+    with _det_want_cv:
+        while _det_want_n > 0:
+            _det_want_cv.wait(0.05)
+
 
 def _cache_snap() -> dict:
     """取一份快照。
@@ -1176,12 +1211,16 @@ def _dfm_by_name(name: str):
 def _detect_boxes(frame, detector: str, thresh: float) -> list:
     """整帧检测：和 _preview_job 里那一步**完全同一条**（同一把锁、同一个 thresh）。"""
     det = _detector(detector)
-    with _det_run_lock:
-        det.thresh = float(thresh)
-        try:
-            return det.detect(frame) or []
-        except Exception as e:                            # noqa: BLE001
-            raise _BadInput("检测失败：%s" % (str(e)[:200],), 500)
+    _det_want_enter()                     # 预览/检测优先：后台采样会让路
+    try:
+        with _det_run_lock:
+            det.thresh = float(thresh)
+            try:
+                return det.detect(frame) or []
+            except Exception as e:                            # noqa: BLE001
+                raise _BadInput("检测失败：%s" % (str(e)[:200],), 500)
+    finally:
+        _det_want_leave()
 
 
 def _face_vector_from_frame(frame, det_box, box_xyxy):
@@ -2184,12 +2223,57 @@ def _detector(name=None):
     return det
 
 
+def _face_gender(frame, det_box, box_xyxy):
+    """一张检测脸 → 性别（InsightFace genderage.onnx，96×96，CPU，~1ms）。
+
+    和 68 点同一条对齐路：5 点 align_face 拿对齐脸（抗旋转）→ genderage.predict；
+    没 5 点就按框裁一个外扩 1.5 倍的方形（insightface Attribute 的取景）。
+    模型没装 / 算不出来返回 None（调用方当「不知道」，不报错、不加字段）。
+    """
+    try:
+        from .. import _gender
+        if not _gender.available():
+            return None
+    except Exception:
+        return None
+    face = None
+    kps = (det_box or {}).get("kps") or []
+    if len(kps) >= 5 and box_xyxy is not None:
+        try:
+            import numpy as np
+            from .._align import align_face
+            aligned, _meta = align_face(frame, np.array(kps, dtype=np.float64), box_xyxy)
+            if aligned is not None:
+                face = aligned
+        except Exception:
+            face = None
+    if face is None:
+        try:
+            x1, y1, x2, y2 = [float(v) for v in box_xyxy]
+            h, w = frame.shape[:2]
+            cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+            side = max(x2 - x1, y2 - y1) * 1.5
+            sx1 = int(max(0, cx - side / 2)); sy1 = int(max(0, cy - side / 2))
+            sx2 = int(min(w, cx + side / 2)); sy2 = int(min(h, cy + side / 2))
+            if sx2 - sx1 < 8 or sy2 - sy1 < 8:
+                return None
+            face = frame[sy1:sy2, sx1:sx2]
+        except Exception:
+            return None
+    try:
+        g = _gender.predict(face)
+    except Exception:
+        g = None
+    return g or None
+
+
 def _with_kps68(frame, boxes):
-    # 给每个检测框补一条 kps68（原图坐标，68 行 2 列，两位小数）。
+    # 给每个检测框补一条 kps68（原图坐标，68 行 2 列，两位小数）+ 性别（gender）。
     #
     # 为什么在这里补：人脸库要的是 68 点仿射（5 点抖动大，旋转/缩放不稳），
     # 而前端手上只有检测框。让检测回包把 68 点直接带出去，前端点「＋」时
     # 就是纯搬运 —— extract 和 add 拿到的是同一份数，像素差才是 0。
+    # 性别（genderage.onnx）顺手一起给：前端 chip 上标 ♂/♀ 用，算不出来就不给键。
     import numpy as np
     out = []
     for b in (boxes or []):
@@ -2208,6 +2292,13 @@ def _with_kps68(frame, boxes):
                 item["kps68"] = np.asarray(lm, dtype=np.float64).round(2).tolist()
             except Exception:
                 pass
+        try:
+            _g = _face_gender(frame, b, b.get("box"))
+        except Exception:
+            _g = None
+        if _g:
+            item["gender"] = _g.get("gender") or ""
+            item["gender_score"] = _g.get("score")
         out.append(item)
     return out
 
@@ -2215,8 +2306,61 @@ def _with_kps68(frame, boxes):
 _LM106 = {"m": None, "tried": False}
 
 
+def _lm_weight_bases():
+    """68 点模型的查找目录：和 extract 侧 _detector_path 同一组。
+
+    weights_dir()（$DFL_WEIGHTS_DIR 可改）→ 仓库 weights/ → workspace/modelhub（老位置）。
+    以前合成这边只搜前两个 → hrffa 权重放在老位置时，抽取用了 HRFFA、合成却退成 2D106。
+    """
+    out = []
+    try:
+        from .._paths import weights_dir
+        out.append(Path(weights_dir()))
+    except Exception:
+        pass
+    out.append(Path(__file__).resolve().parents[3] / "weights")
+    try:
+        out.append(Path(WORKSPACE) / "modelhub")
+    except Exception:
+        pass
+    seen, uniq = set(), []
+    for p in out:
+        k = str(p).lower()
+        if k not in seen:
+            seen.add(k)
+            uniq.append(p)
+    return uniq
+
+
+def _hrffa_weight_path():
+    """HRFFA 权重在哪（找不到返 None）。"""
+    try:
+        from .._landmarks_hrffa import MODEL_FILE
+    except Exception:
+        return None
+    for base in _lm_weight_bases():
+        cand = Path(base) / MODEL_FILE
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _lm106_weight_path():
+    """2D106 权重在哪（找不到返 None）。"""
+    for base in _lm_weight_bases():
+        for rel in ("insightface_2d106.onnx",
+                    "onnx/InsightFace2d106/InsightFace2D106.onnx"):
+            cand = Path(base) / rel
+            if cand.is_file():
+                return cand
+    return None
+
+
 def _landmarks_model():
-    """2D106 关键点模型（68 点由它回归出来），本进程只加载一次。
+    """68 点关键点模型：**有 HRFFA 就优先 HRFFA**，没有 / 加载失败才退回 2D106。
+
+    本进程只加载一次；但上次若退回了 2D106，而之后 hrffa 权重到位了（用户在引擎页
+    点了「下载」），会重新按优先顺序加载一次 —— 别让进程里缓存的旧选择卡死。
 
     **不传给 app._get_landmarks106()**：那个会把 workspace/engine_name 一起传下去，
     _engines.try_engine 会命中预编译的 TensorRT 引擎，_trt_session.run 走
@@ -2226,35 +2370,62 @@ def _landmarks_model():
     CPU 实测 4~5ms/张，够快，也不会碰 CUDA 图。
     """
     if _LM106["tried"]:
-        return _LM106["m"]
+        cur = _LM106["m"]
+        if cur is not None and getattr(cur, "source", "") == "hrffa":
+            return cur
+        # 缓存里不是 HRFFA（2D106 或 None）：hrffa 权重现在有了就重试
+        need_retry = False
+        try:
+            from .._landmarks_hrffa import use_hrffa
+            need_retry = bool(use_hrffa()) and (_hrffa_weight_path() is not None)
+        except Exception:
+            need_retry = False
+        if not need_retry:
+            return cur
+        _LM106["tried"] = False
     _LM106["tried"] = True
     try:
-        from .._landmarks_hrffa import HRFFA68, MODEL_FILE, use_hrffa
-        from .._paths import weights_dir
+        from .._landmarks_hrffa import HRFFA68, use_hrffa
         if use_hrffa():
-            for base in (weights_dir(), Path(__file__).resolve().parents[3] / "weights"):
-                cand = Path(base) / MODEL_FILE
-                if cand.is_file():
-                    _LM106["m"] = HRFFA68(str(cand))
-                    return _LM106["m"]
+            cand = _hrffa_weight_path()
+            if cand is not None:
+                _LM106["m"] = HRFFA68(str(cand))
+                return _LM106["m"]
     except Exception:
         traceback.print_exc()
     try:
         from .._landmarks106 import InsightFace106
-        from .._paths import weights_dir
-        # 平铺布局：<weights>/insightface_2d106.onnx；老的分目录布局作兜底
-        for base in (weights_dir(), Path(__file__).resolve().parents[3] / "weights"):
-            for rel in ("insightface_2d106.onnx",
-                        "onnx/InsightFace2d106/InsightFace2D106.onnx"):
-                cand = Path(base) / rel
-                if cand.is_file():
-                    _LM106["m"] = InsightFace106(str(cand),
-                                                 providers=["CPUExecutionProvider"])
-                    return _LM106["m"]
+        cand = _lm106_weight_path()
+        if cand is not None:
+            _LM106["m"] = InsightFace106(str(cand),
+                                         providers=["CPUExecutionProvider"])
+            return _LM106["m"]
     except Exception:
         traceback.print_exc()
     _LM106["m"] = None
     return None
+
+
+def landmark_model_name():
+    """给界面看的「合成链路实际用哪个 68 点模型」：HRFFA / 2D106 / 空串。
+
+    已加载就按加载到的说（真用了什么就报什么）；还没加载就按同一优先级看文件
+    （不为报一个名字去把模型加载起来）。
+    """
+    lm = _LM106.get("m")
+    if lm is not None:
+        return "HRFFA" if getattr(lm, "source", "") == "hrffa" else "2D106"
+    if _LM106.get("tried"):
+        return ""                 # 试过且没加载上（文件缺失 / 加载失败），别乱报
+    try:
+        from .._landmarks_hrffa import use_hrffa
+        if use_hrffa() and _hrffa_weight_path() is not None:
+            return "HRFFA"
+    except Exception:
+        pass
+    if _lm106_weight_path() is not None:
+        return "2D106"
+    return ""
 
 
 def _frame_landmarks(frame, det_box, box_xyxy):

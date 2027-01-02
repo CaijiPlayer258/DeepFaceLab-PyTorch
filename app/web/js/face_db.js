@@ -513,6 +513,16 @@
     var fr = make("span", "fdb-frame", label);
     var id = make("span", "fdb-id", face.id);
     meta.appendChild(fr); meta.appendChild(id);
+    /* 预测性别（后端存/补算的 gender：male/female；没有就不显示） */
+    var _sexTxt = (face.gender === "male") ? "♂" : (face.gender === "female" ? "♀" : "");
+    if (_sexTxt) {
+      var sx = make("span", "fdb-sex", _sexTxt);
+      sx.title = "预测性别：" + (face.gender === "male" ? "男" : "女");
+      meta.appendChild(sx);
+      aria = [aria, (face.gender === "male" ? "男" : "女")].filter(Boolean).join(" · ");
+      card.setAttribute("aria-label", aria);
+      card.title = aria;
+    }
     card.appendChild(meta);
     return card;
   }
