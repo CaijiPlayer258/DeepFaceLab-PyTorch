@@ -33,8 +33,12 @@ def _load_chunks(pool: Path, names) -> dict:
 
 def merge(video, passes, out_path=None, cfg=None, frames=None, log=print,
           limit=None, prefetch=2, png_dir=None, on_frame=None,
-          start=0, end=None) -> dict:
-    """passes = [pass_<model>.json 的路径, ...]（顺序无关，按帧号合并）。"""
+          start=0, end=None, sink=None) -> dict:
+    """passes = [pass_<model>.json 的路径, ...]（顺序无关，按帧号合并）。
+
+    sink(out_bgr)：可选。逐帧写进这个回调（pipeline_passes 用它把 rawvideo 直接灌给
+    ffmpeg 的 stdin）—— 不落 PNG 临时文件，省掉「1.6 万张 1080p PNG ≈ 40~60 GB」的临时盘。
+    """
     import cv2
     from .compose import compose_frame
 
@@ -97,8 +101,12 @@ def merge(video, passes, out_path=None, cfg=None, frames=None, log=print,
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     vw = None
-    if png_dir:
-        # 生产路径：帧写 PNG，交给 _merge_runner._build_encode_cmd 那套 ffmpeg
+    if sink is not None:
+        # 直通：逐帧交给 sink（ffmpeg 的 stdin），中间一张图都不落盘
+        if out_path is None:
+            out_path = str(video.with_name(video.stem + "_passes.mp4"))
+    elif png_dir:
+        # 老路径（调试/验收对照用）：帧写 PNG，交给 _merge_runner._build_encode_cmd 那套 ffmpeg
         Path(str(png_dir)).mkdir(parents=True, exist_ok=True)
         out_path = str(png_dir)
     else:
@@ -190,6 +198,8 @@ def merge(video, passes, out_path=None, cfg=None, frames=None, log=print,
             swapped += 1
         if vw is not None:
             vw.write(out)
+        elif sink is not None:
+            sink(out)
         else:
             cv2.imwrite(str(Path(str(png_dir)) / ("%08d.png" % (written + 1))), out)
         written += 1

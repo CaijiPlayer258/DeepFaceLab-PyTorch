@@ -255,87 +255,132 @@ def run(cfg, log=print, progress=None, cancelled=None) -> dict:
     if not metas:
         raise RuntimeError("没有任何模型产出脸原料")
 
-    # ④ 闸门后的合流
-    _p(45, "分趟导出：闸门打开，合流（每帧只混合一次）…",
+    # ④ 闸门后的合流 —— 逐帧合成后直接灌给 ffmpeg（rawvideo stdin），**不落 PNG 临时文件**
+    # 以前：merge() 先把全部帧写成 %TEMP%\dfl_passes_*/%08d.png，再让 ffmpeg 读序列编码。
+    # 1080p 一张 PNG ~2~3MB → 1.65 万帧 ≈ 40~60GB；C 盘只剩几个 GB 时就会在 mux 阶段
+    # 报「[out#0/mp4] Error muxing a packet … -28 (No space left on device)」。
+    # 现在和快速导出一致：rawvideo 直通 stdin，中间一张图都不落盘。
+    _p(45, "分趟导出：闸门打开，合流+编码（每帧只混合一次）…",
        meta={"phase": "merge", "pass_i": len(todo), "pass_n": len(todo),
              "pool": done_faces, "faces_total": total_faces,
              "mask_on": bool(_mask_on), "frozen": True})
-    png_dir = Path(tempfile.mkdtemp(prefix="dfl_passes_"))
+    _end0 = (int(cfg["end"]) if cfg.get("end") else None)
+    _tot = int(idx.get("frames") or 0)
+    _exp_n = max(1, (int(_end0) if _end0 else _tot) - _start0)
+    import subprocess as sp
+    import cv2
     try:
+        _ff = MR._resolve_ffmpeg("", "", Path("."))
+        ffmpeg = str(_ff[0] if isinstance(_ff, (tuple, list)) else _ff)
+    except Exception as e:                                     # noqa: BLE001
+        note("passes 找 ffmpeg", e, "无法编码，这一单会失败", log)
+        raise
+    # 源片宽高 / fps（merge 里用的是同一组 cv2 值）
+    _cap0 = cv2.VideoCapture(str(video))
+    _w0 = int(_cap0.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    _h0 = int(_cap0.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    fps = float(_cap0.get(cv2.CAP_PROP_FPS) or 25.0)
+    _cap0.release()
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+    except Exception as _e:                                     # noqa: BLE001
+        note("passes 建输出目录", _e, "编码可能失败", log)
+    part = Path(str(out)).with_suffix(".part.mp4")
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostats",
+           "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "%dx%d" % (_w0, _h0),
+           "-framerate", "%.6g" % fps, "-i", "-"]
+    if _start0:
+        # 音频要跟视频段对齐：-ss 放在 -i 之前是输入 seek（关键帧对齐，够用；精确 seek
+        # 会重编码，这里必须 copy 所以只能这样）。
+        cmd += ["-ss", "%.6f" % (float(_start0) / fps)]
+    cmd += ["-i", str(video), "-map", "0:v:0", "-map", "1:a:0?",
+            "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-c:v", enc, "-crf", str(int(crf)), "-preset", preset,
+            "-pix_fmt", "yuv420p", "-c:a", "copy",
+            # 音频必须跟着截断，否则声音从 seek 点一直拷到源片结尾。
+            "-t", "%.6f" % (max(1, _exp_n) / max(1e-6, fps)),
+            "-progress", "pipe:1", "-nostats", str(part)]
+    errfh = tempfile.NamedTemporaryFile(delete=False, suffix=".ffmpeg.log")
+    err_path = errfh.name
+    errfh.close()
+    pr = None
+    errfp = None
+    _enc_done = 0
+    _enc_n = {"n": 0}
+    try:
+        errfp = open(err_path, "wb")
+        pr = sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=errfp)
+
+        def _enc_reader():
+            _f = pr.stdout
+            if _f is None:
+                return
+            try:
+                for _raw in iter(_f.readline, b""):
+                    _s = _raw.decode("utf-8", "replace").strip()
+                    if not _s.startswith("frame="):
+                        continue
+                    try:
+                        _n = int(_s.split("=", 1)[1])
+                    except Exception:                         # noqa: BLE001
+                        continue
+                    _step = _n - _enc_n["n"]
+                    if _step > 0:
+                        _enc_n["n"] = _n
+                        try:
+                            _METER.tick("encode", _step)
+                        except Exception:                     # noqa: BLE001
+                            pass
+                        try:
+                            _p(92 + int(7 * min(1.0, _n / max(1, _exp_n))),
+                               "分趟导出：编码 %d/%d 帧" % (_n, _exp_n), _n, _exp_n,
+                               meta={"phase": "encode", "mask_on": bool(_mask_on)})
+                        except Exception:                     # noqa: BLE001
+                            pass
+            except Exception:                                 # noqa: BLE001
+                pass
+
+        _th = threading.Thread(target=_enc_reader, daemon=True, name="passes-enc-prog")
+        _th.start()
+
         def _on_merged(n):
             try:
                 _METER.tick("compose")
-            except Exception:                             # noqa: BLE001
+            except Exception:                                 # noqa: BLE001
                 pass
-            _p(45 + int(45 * min(1.0, n / max(1, idx.get("frames") or n))),
-               "分趟导出：合流 %d 帧" % n, n, int(idx.get("frames") or 0))
+            _p(45 + int(45 * min(1.0, n / max(1, _exp_n))),
+               "分趟导出：合流+编码 %d/%d 帧" % (n, _exp_n))
+
+        def _sink(buf):
+            try:
+                pr.stdin.write(buf.tobytes())
+            except (BrokenPipeError, OSError, ValueError) as _e:
+                raise RuntimeError("编码进程提前退出（ffmpeg stdin）：%s" % _e)
 
         # 区间必须一起传下去：以前只给了 scan()，merge() 从第 0 帧写照整片 ——
-        # 「选 100~200 帧导出」静默变成全长，音画不错位但范围选择完全失效。
-        _end0 = (int(cfg["end"]) if cfg.get("end") else None)
-        res = merge(video, metas, cfg=dict(cfg.get("config") or {}), png_dir=str(png_dir),
-                    on_frame=_on_merged, log=log, start=_start0, end=_end0)
-        _p(92, "分趟导出：编码 …", meta={"phase": "encode"})
+        # 「选 100~200 帧导出」静默变成全长。
         try:
-            _ff = MR._resolve_ffmpeg("", "", Path("."))
-            ffmpeg = str(_ff[0] if isinstance(_ff, (tuple, list)) else _ff)
-        except Exception as e:                                 # noqa: BLE001
-            note("passes 找 ffmpeg", e, "无法编码，这一单会失败", log)
-            raise
-        # ★ 成片以前**从来没落到 out 上**：ffmpeg 只写 .part.mp4，之后没有 os.replace，
-        #   而 finally 又把 png_dir 删了 —— 于是 job 报 ok=True / pct=100 / out=<承诺路径>，
-        #   磁盘上却只有一个 <名字>.part.mp4，而本仓所有其他路径都把 .part 当半截文件
-        #   （pipeline_stages.py:1718-1726 还会主动删掉它）。
+            res = merge(video, metas, cfg=dict(cfg.get("config") or {}), out_path=str(out),
+                        sink=_sink, on_frame=_on_merged, log=log, start=_start0, end=_end0)
+        finally:
+            try:
+                pr.stdin.close()
+            except Exception:                                 # noqa: BLE001
+                pass
+        _th.join(timeout=10)
+        _rc = pr.wait()
+        _enc_done = _enc_n["n"]
         try:
-            out.parent.mkdir(parents=True, exist_ok=True)
-        except Exception as _e:                                # noqa: BLE001
-            note("passes 建输出目录", _e, "编码可能失败", log)
-        part = Path(str(out)).with_suffix(".part.mp4")
-        fps = float(res.get("fps") or 25.0)
-        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-               "-framerate", "%.6g" % fps, "-start_number", "1",
-               "-i", str(png_dir / "%08d.png"),
-               # 音频要跟视频段对齐：段是从 _start0 开始的，而 -c:a copy 直接拷整条，
-               # 不 seek 就是「视频从 100 帧起、音频从 0 起」—— 音画整段错开。
-               # -ss 放在 -i 之前是输入 seek（关键帧对齐，够用；精确 seek 会重编码，
-               # 这里必须 copy 所以只能这样）。
-               ] + (["-ss", "%.6f" % (float(_start0) / fps)] if _start0 else []) + [
-               "-i", str(video),
-               "-map", "0:v:0", "-map", "1:a:0?",
-               "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-               "-c:v", enc, "-crf", str(int(crf)), "-preset", preset,
-               "-pix_fmt", "yuv420p", "-c:a", "copy",
-               # ★ 音频必须跟着截断。只给 -ss 不给 -t 的话，声音会从 seek 点一直拷到
-               #   源片结尾 —— 成片时长 = 音轨剩余长度 > 画面长度，片尾画面冻住、声音还在走。
-               #   对照 _merge_runner.py:704-705 那边是有 `-t` 的（还多吃 0.02s 防切片）。
-               "-t", "%.6f" % (max(1, int(res.get("frames") or 1)) / max(1e-6, fps)),
-               "-progress", "pipe:1", "-nostats", str(part)]
-        import subprocess as sp
-        _n_all = max(1, int(res.get("frames") or 1))
-        pr = sp.Popen(cmd, stdout=sp.PIPE, stderr=sp.PIPE, text=True,
-                      encoding="utf-8", errors="replace")
-        _enc_done = 0
-        for _line in (pr.stdout or []):
-            _line = (_line or "").strip()
-            if _line.startswith("frame="):
-                try:
-                    _n = int(_line.split("=", 1)[1])
-                except Exception:                             # noqa: BLE001
-                    continue
-                _step = _n - _enc_done
-                if _step > 0:
-                    _enc_done = _n
-                    try:
-                        _METER.tick("encode", _step)
-                    except Exception:                         # noqa: BLE001
-                        pass
-                    _p(92 + int(7 * min(1.0, _n / _n_all)),
-                       "分趟导出：编码 %d/%d 帧" % (_n, _n_all),
-                       _n, _n_all, meta={"phase": "encode", "mask_on": bool(_mask_on)})
-        _err = (pr.stderr.read() if pr.stderr else "") or ""
-        pr.wait()
-        if pr.returncode:
-            raise RuntimeError("编码失败（ffmpeg %s）：%s" % (pr.returncode, _err[-400:]))
+            errfp.close()
+        except Exception:                                     # noqa: BLE001
+            pass
+        try:
+            with open(err_path, "rb") as _ef:
+                err_tail = _ef.read()[-2000:].decode("utf-8", "ignore").strip()
+        except OSError:
+            err_tail = ""
+        if _rc:
+            raise RuntimeError("编码失败（ffmpeg %s）：%s" % (_rc, err_tail))
         # 编码成功才改名：半截的 .part 留给排障，不要覆盖掉上一次的好成片。
         try:
             os.replace(str(part), str(out))
@@ -344,7 +389,20 @@ def run(cfg, log=print, progress=None, cancelled=None) -> dict:
                  "成片还在 %s 这个临时名上" % part, log)
             raise
     finally:
-        shutil.rmtree(str(png_dir), ignore_errors=True)
+        try:
+            if pr is not None and pr.poll() is None:
+                pr.kill()
+        except Exception:                                      # noqa: BLE001
+            pass
+        try:
+            if errfp is not None and not errfp.closed:
+                errfp.close()
+        except Exception:                                      # noqa: BLE001
+            pass
+        try:
+            os.unlink(err_path)
+        except OSError:
+            pass
 
     try:
         _METER.tick("encode", max(0, int(res.get("frames") or 1) - int(_enc_done or 0)))
