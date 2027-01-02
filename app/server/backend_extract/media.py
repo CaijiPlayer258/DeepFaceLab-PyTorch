@@ -17,13 +17,62 @@ from .._common.bootstrap import _NO_WINDOW
 # ============================================================
 
 def _video_probe(path):
+    """视频元信息 (frames, fps, w, h) —— 先读容器头，**不整片解码**。
+
+    ★ 以前这里是 imageio_ffmpeg.count_frames_and_secs()：它跑的是 ffmpeg -vf null
+      -f null -，把整部片子逐帧解码一遍来数帧。3 小时 1080p（7.7GB / 323803 帧）
+      要解码好几分钟 —— /api/merge/open 一直不返回，前端就停在「载入中」不出预览。
+    现在：
+      ① cv2 的 FRAME_COUNT / FPS / 宽高：mp4 索引里直接有总帧数，只读文件头（~0.1s）；
+      ② 拿不全再用 imageio 的 immeta（ffmpeg 只探容器头，~0.4s）补：frames = 时长×fps；
+      ③ 两条快路都失败（畸形容器）才退回 count_frames_and_secs（慢但准）。
+    """
+    frames = 0
+    fps = 0.0
+    w = h = 0
+    try:
+        import cv2
+        cap = cv2.VideoCapture(str(path))
+        try:
+            n = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+            f = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            if n > 0:
+                frames = int(round(n))
+            if f > 0:
+                fps = f
+        finally:
+            cap.release()
+    except Exception:
+        pass
+    if frames > 0 and fps > 0 and w > 0 and h > 0:
+        return frames, fps, w, h
+
+    try:
+        import imageio.v3 as iio
+        meta = iio.immeta(str(path), plugin="FFMPEG")
+        _fps = float(meta.get("fps") or 0.0)
+        _dur = float(meta.get("duration") or 0.0)
+        if _fps > 0:
+            fps = _fps
+        _size = meta.get("size") or (0, 0)
+        try:
+            if (not w or not h) and len(_size) >= 2:
+                w, h = int(_size[0] or 0), int(_size[1] or 0)
+        except Exception:
+            pass
+        if frames <= 0 and _dur > 0 and fps > 0:
+            frames = int(round(_dur * fps))
+    except Exception:
+        pass
+    if frames > 0:
+        return int(frames), float(fps or 30.0), int(w), int(h)
+
+    # 快路都拿不到：退回整片解码数帧（慢但准）
     import imageio_ffmpeg
-    import imageio.v3 as iio
-    frames, _secs = imageio_ffmpeg.count_frames_and_secs(str(path))
-    meta = iio.immeta(str(path), plugin="FFMPEG")
-    fps = float(meta.get("fps") or 30.0)
-    size = meta.get("size") or (0, 0)
-    return int(frames), fps, int(size[0]), int(size[1])
+    _n, _secs = imageio_ffmpeg.count_frames_and_secs(str(path))
+    return int(_n), float(fps or 30.0), int(w), int(h)
 
 # ============================================================
 # DFL 项目格式：DFLJPG = JPEG + 末尾 APP15 段（pickle 的 dict）

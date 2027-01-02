@@ -58,10 +58,11 @@ def _frames_run(src: str, dst: str, fps: float = 2.0, rotate: int = 0,
     # 对齐模式：原帧不落盘，ffmpeg 出帧 → 内存里检测 → 直接写对齐图
     if align:
         try:
+            from .media import _video_probe
             src_fps = 30.0
-            n, secs = imageio_ffmpeg.count_frames_and_secs(str(src))
-            if secs > 0:
-                src_fps = n / secs
+            n, _fps, _w, _h = _video_probe(src)
+            if _fps and _fps > 0:
+                src_fps = float(_fps)
             if skip and skip > 0:
                 fps = max(0.05, src_fps / float(skip))
             fps = min(float(fps), src_fps)
@@ -87,10 +88,11 @@ def _frames_run(src: str, dst: str, fps: float = 2.0, rotate: int = 0,
             for _v in _vids:
                 _vfps, _vsfps, _vsecs = float(fps), float(src_fps), 0.0
                 try:
-                    _nf, _secs = imageio_ffmpeg.count_frames_and_secs(str(_v))
-                    if _secs > 0:
-                        _vsecs = float(_secs)
-                        _vsfps = float(_nf) / float(_secs)
+                    from .media import _video_probe as _vp
+                    _nf, _fps, _w, _h = _vp(_v)
+                    if _nf > 0 and _fps > 0:
+                        _vsecs = float(_nf) / float(_fps)
+                        _vsfps = float(_fps)
                         if skip and skip > 0:
                             _vfps = max(0.05, _vsfps / float(skip))
                         else:
@@ -179,17 +181,19 @@ def _frames_run(src: str, dst: str, fps: float = 2.0, rotate: int = 0,
         except Exception:
             start_no = len(existing) + 1
 
-    # ---- 2) 源帧率 ----
+    # ---- 2) 源帧率（读容器头即可，不必整片解码）----
     src_fps = 30.0
     total = 1
     try:
-        n, secs = imageio_ffmpeg.count_frames_and_secs(str(src))
-        if secs > 0:
-            src_fps = n / secs
+        from .media import _video_probe as _vp2
+        _vf, _vfps, _vw, _vh = _vp2(str(src))
+        if _vfps and _vfps > 0:
+            src_fps = float(_vfps)
         if skip and skip > 0:
             fps = max(0.05, src_fps / float(skip))
         fps = min(float(fps), src_fps)
-        total = max(1, int(secs * fps)) if secs else 1
+        if _vf and _vf > 0:
+            total = max(1, int(round(_vf * fps / src_fps))) if src_fps > 0 else 1
     except Exception:
         pass
 
