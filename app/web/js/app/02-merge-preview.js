@@ -556,7 +556,8 @@
       ctx.setLineDash([]);
       rects[i] = { x: rx - 0.5, y: ry - 0.5, w: rw, h: rh };
       /* kps68 是检测回包带的 68 点：点「＋」时原样交给 /faces/add 落库 */
-      raw[i] = { box: [x1, y1, x2, y2], score: b.score, kps68: b.kps68 || null };
+      raw[i] = { box: [x1, y1, x2, y2], score: b.score, kps68: b.kps68 || null,
+                 gender: b.gender || "", gender_score: b.gender_score || 0 };
     });
     mgSetRects(rects, raw);
   };

@@ -436,6 +436,8 @@ def normalize_index(raw) -> dict:
             "align": (_text(f.get("align")) or ""),
             # 同一帧里的第几张脸（老库没这个键 = 0）：同帧去重键的一部分
             "idx": idx,
+            # 性别（genderage.onnx 预测的弱标签）："male"/"female"/""（老库没有 = 空）
+            "gender": _text(f.get("gender")),
         })
         fids.add(fid)
 
@@ -680,6 +682,13 @@ def add_faces(project: Path, crops: list, source: dict,
             for n, crop in enumerate(crops):
                 idx = _idx_val(seq[n] if n < len(seq) else 0)
                 blob = _encode_png(crop)
+                # 性别：从对齐好的人脸图上现算（genderage.onnx，CPU ~1ms）；算不出来留空
+                try:
+                    from .. import _gender
+                    _g = _gender.predict(crop) or {}
+                except Exception:
+                    _g = {}
+                _gender_val = str(_g.get("gender") or "")
                 key = (src["video"], src["frame"], idx)
                 old = by_key.get(key)
                 if old is not None:
@@ -688,6 +697,7 @@ def add_faces(project: Path, crops: list, source: dict,
                     old["added_at"] = round(time.time(), 3)
                     old["align"] = _text(align)
                     old["idx"] = idx
+                    old["gender"] = _gender_val
                     _drop_thumb(project, old["id"])
                     # ★ 特征向量也要一起作废。PNG 换成新脸了，而 emb/<id>.npy 还是
                     #   上一张脸的向量 —— 组均值从此按旧脸算，缩略图却是新脸，
@@ -717,6 +727,7 @@ def add_faces(project: Path, crops: list, source: dict,
                     "trashed": False,
                     "align": _text(align),
                     "idx": idx,
+                    "gender": _gender_val,
                 }
                 index["faces"].append(rec)
                 by_key[key] = rec
@@ -730,6 +741,56 @@ def add_faces(project: Path, crops: list, source: dict,
                     pass
             raise
     return records, (group or "")
+
+
+def backfill_gender(project: Path, limit: int = 64) -> dict:
+    """老库里没有 gender 的脸：读 PNG 现算（一次最多 limit 张，别卡列表首屏）。
+
+    返回 {"computed": n, "have": h, "total": t, "pending": p}。
+    模型没装 / 读图失败的不算，下次 GET 再试（和 emb 的 backfill 一个口径）。
+    """
+    out = {"computed": 0, "have": 0, "total": 0, "pending": 0}
+    try:
+        from .. import _gender
+        if not _gender.available():
+            return out
+    except Exception:
+        return out
+    try:
+        import cv2
+    except Exception:
+        return out
+    try:
+        d = faces_dir(project)
+        with project_lock(project):
+            index = load_index(project)
+            active = [f for f in index["faces"] if not f.get("trashed")]
+            todo = [f for f in active if not str(f.get("gender") or "")]
+            out["total"] = len(active)
+            n = 0
+            for f in todo:
+                if n >= int(limit):
+                    break
+                try:
+                    p = safe_join(d, f.get("file") or "", "人脸文件")
+                    img = cv2.imread(str(p), cv2.IMREAD_COLOR) if p.is_file() else None
+                except Exception:
+                    img = None
+                if img is None:
+                    continue
+                g = _gender.predict(img) or {}
+                if not g.get("gender"):
+                    continue
+                f["gender"] = g["gender"]
+                n += 1
+            if n:
+                save_index(project, index)
+            out["computed"] = n
+            out["have"] = len(active) - len(todo) + n
+            out["pending"] = max(0, len(todo) - n)
+    except Exception:
+        return {"computed": 0, "have": 0, "total": 0, "pending": 0}
+    return out
 
 
 def dedup_frames(project: Path) -> int:
@@ -951,6 +1012,8 @@ def _public_face(face: dict) -> dict:
         "trashed": bool(face.get("trashed")),
         "align": str(face.get("align") or ""),
         "idx": int(face.get("idx") or 0),
+        # 性别（genderage.onnx 预测）："male"/"female"/""（老库没算过 = 空串）
+        "gender": str(face.get("gender") or ""),
     }
 
 

@@ -2223,12 +2223,57 @@ def _detector(name=None):
     return det
 
 
+def _face_gender(frame, det_box, box_xyxy):
+    """一张检测脸 → 性别（InsightFace genderage.onnx，96×96，CPU，~1ms）。
+
+    和 68 点同一条对齐路：5 点 align_face 拿对齐脸（抗旋转）→ genderage.predict；
+    没 5 点就按框裁一个外扩 1.5 倍的方形（insightface Attribute 的取景）。
+    模型没装 / 算不出来返回 None（调用方当「不知道」，不报错、不加字段）。
+    """
+    try:
+        from .. import _gender
+        if not _gender.available():
+            return None
+    except Exception:
+        return None
+    face = None
+    kps = (det_box or {}).get("kps") or []
+    if len(kps) >= 5 and box_xyxy is not None:
+        try:
+            import numpy as np
+            from .._align import align_face
+            aligned, _meta = align_face(frame, np.array(kps, dtype=np.float64), box_xyxy)
+            if aligned is not None:
+                face = aligned
+        except Exception:
+            face = None
+    if face is None:
+        try:
+            x1, y1, x2, y2 = [float(v) for v in box_xyxy]
+            h, w = frame.shape[:2]
+            cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+            side = max(x2 - x1, y2 - y1) * 1.5
+            sx1 = int(max(0, cx - side / 2)); sy1 = int(max(0, cy - side / 2))
+            sx2 = int(min(w, cx + side / 2)); sy2 = int(min(h, cy + side / 2))
+            if sx2 - sx1 < 8 or sy2 - sy1 < 8:
+                return None
+            face = frame[sy1:sy2, sx1:sx2]
+        except Exception:
+            return None
+    try:
+        g = _gender.predict(face)
+    except Exception:
+        g = None
+    return g or None
+
+
 def _with_kps68(frame, boxes):
-    # 给每个检测框补一条 kps68（原图坐标，68 行 2 列，两位小数）。
+    # 给每个检测框补一条 kps68（原图坐标，68 行 2 列，两位小数）+ 性别（gender）。
     #
     # 为什么在这里补：人脸库要的是 68 点仿射（5 点抖动大，旋转/缩放不稳），
     # 而前端手上只有检测框。让检测回包把 68 点直接带出去，前端点「＋」时
     # 就是纯搬运 —— extract 和 add 拿到的是同一份数，像素差才是 0。
+    # 性别（genderage.onnx）顺手一起给：前端 chip 上标 ♂/♀ 用，算不出来就不给键。
     import numpy as np
     out = []
     for b in (boxes or []):
@@ -2247,6 +2292,13 @@ def _with_kps68(frame, boxes):
                 item["kps68"] = np.asarray(lm, dtype=np.float64).round(2).tolist()
             except Exception:
                 pass
+        try:
+            _g = _face_gender(frame, b, b.get("box"))
+        except Exception:
+            _g = None
+        if _g:
+            item["gender"] = _g.get("gender") or ""
+            item["gender_score"] = _g.get("score")
         out.append(item)
     return out
 

@@ -42,6 +42,14 @@ def _sha256(p: Path, chunk: int = 1 << 20) -> str:
     return h.hexdigest()
 
 
+# 清单里没写 url、官方 release 也没这个资产的：代码里给一个默认下载地址。
+# genderage.onnx（性别分类，1.3MB）不在 weights-1227 的 20 个资产里，
+# 但 insightface 自家发布包里带（buffalo_l.zip），HF 上有同 sha256 的单文件镜像。
+_DEFAULT_URLS = {
+    "genderage.onnx": "https://huggingface.co/karanjakhar/insightface_weights/resolve/main/genderage.onnx",
+}
+
+
 def _entries(groups) -> list:
     data = W.manifest().get("files", [])
     if groups:
@@ -125,6 +133,9 @@ def cmd_fetch(entries, source: Path | None, url_base: str | None, force: bool):
                         urls.append(_base + "/" + e["path"].replace("/", "__"))
                 if e.get("url"):
                     urls.append(e["url"])
+                _du = _DEFAULT_URLS.get(str(e.get("path") or ""))
+                if _du and _du not in urls:
+                    urls.append(_du)
                 if not urls:
                     raise RuntimeError("清单里没有 url，也没给 --source/--url-base")
                 last_ex = None

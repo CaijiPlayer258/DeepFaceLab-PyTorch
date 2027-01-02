@@ -702,6 +702,13 @@
     });
   }
 
+  /* 这张脸的预测性别（后端 /api/merge/detect 每个框带的 gender：male/female，没有就是 ""） */
+  function mgFaceSex(i) {
+    var r = MG_FACE_RAW[i] || null;
+    return (r && r.gender) ? String(r.gender) : "";
+  }
+  window.mgFaceSex = mgFaceSex;
+
   function mgMakeFaceCard(i, r) {
     /* 颜色跟着 chip 上显示的那个名字走：单选/多选时那一帧的全部脸确实都在用
        左栏的 dfm，chip 不该是灰的（以前只有 MG_FACE_MODEL / faces[] 才算"已分配"）。 */
@@ -730,6 +737,14 @@
     btn.className = "ddbtn mgfb" + (color ? " has" : "");
     btn.title = mname ? ("这张脸用 " + mname + "（点击换）") : "给这张脸选一个模型";
     if (color) { btn.style.borderColor = color; btn.style.color = color; }
+    var _sx = mgFaceSex(i);
+    if (_sx) {
+      var gtag = document.createElement("i");
+      gtag.className = "mgsex";
+      gtag.textContent = (_sx === "male") ? "♂" : "♀";
+      gtag.title = "预测性别：" + (_sx === "male" ? "男" : "女");
+      btn.appendChild(gtag);
+    }
     var txt = document.createElement("span");
     txt.className = "ddtxt";
     txt.textContent = mgFaceChipText(i);
@@ -845,7 +860,21 @@
         btn.classList.toggle("has", !!color);
         btn.style.borderColor = color || "";
         btn.style.color = color || "";
-        btn.title = nm ? ("这张脸用 " + nm + "（点击换）") : "给这张脸选一个模型";
+        var _g = mgFaceSex(i);
+        var _sx = btn.querySelector(".mgsex");
+        if (_g) {
+          if (!_sx) {
+            _sx = document.createElement("i");
+            _sx.className = "mgsex";
+            btn.insertBefore(_sx, btn.querySelector(".ddtxt"));
+          }
+          _sx.textContent = (_g === "male") ? "♂" : "♀";
+          _sx.title = "预测性别：" + (_g === "male" ? "男" : "女");
+        } else if (_sx && _sx.parentNode) {
+          _sx.parentNode.removeChild(_sx);
+        }
+        btn.title = (nm ? ("这张脸用 " + nm + "（点击换）") : "给这张脸选一个模型")
+                  + (_g ? (" · 性别：" + (_g === "male" ? "男" : "女")) : "");
       }
       var ring = card.querySelector(".mgfring");
       if (ring) ring.hidden = !MG_FACE_BUSY[i];

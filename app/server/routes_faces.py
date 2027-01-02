@@ -444,6 +444,8 @@ def list_faces(project: str = ""):
     p = store.resolve_library(project)
     # 同一帧同一张脸只留一张：老库里堆出来的重复在这里挪进回收站（可还原，不删）
     deduped = store.dedup_frames(p)
+    # 老库的脸没有 gender：惰性补算（读 PNG 跑 genderage，一次最多 64 张，别卡首屏）
+    _gdb = store.backfill_gender(p)
     data = store.snapshot(p)
     # 老库的脸没有特征文件：**在这里惰性补算**（有 PNG 就能算）。
     # 算不出来的跳过，列表照常返回；一次最多补 BACKFILL_PER_GET 张，大库不卡首屏。
@@ -453,7 +455,11 @@ def list_faces(project: str = ""):
     return {"ok": True, "project": str(p), "deduped": int(deduped),
             "embedded": int(emb["computed"]), "emb_have": int(emb["have"]),
             "emb_total": int(emb["total"]), "emb_failed": int(emb["failed"]),
-            "emb_pending": int(emb["pending"]), **data}
+            "emb_pending": int(emb["pending"]),
+            "gender_computed": int(_gdb.get("computed") or 0),
+            "gender_have": int(_gdb.get("have") or 0),
+            "gender_total": int(_gdb.get("total") or 0),
+            "gender_pending": int(_gdb.get("pending") or 0), **data}
 
 
 def _attach_extras(p: Path, records, boxes, scores, kps68):
