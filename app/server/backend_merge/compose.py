@@ -847,6 +847,41 @@ _cache_lock = threading.RLock()
 _det_load_lock = threading.Lock()      # 检测器懒加载：别让并发请求各建一份
 _det_run_lock = threading.Lock()       # det.thresh + det.detect 是共享对象上的两步操作
 
+# ---- 检测器让路机制 --------------------------------------------------------
+# 后台的「时间轴采样」（/api/merge/analyze）以前在请求里同步扫全片，一格接一格
+# 抢 _det_run_lock：预览 / 检测请求排在同一把锁后面等，看着就像「载入预览要等
+# 采样点采完」。现在：别人要检测先举牌（_det_want_n > 0），采样循环每格检测前
+# _det_want_wait() 让到它们用完；普通请求只等当前这一格（~20ms）。
+_det_want_cv = threading.Condition()
+_det_want_n = 0
+
+
+def _det_want_enter():
+    """非采样请求要用检测器：举牌，让后台采样让路。"""
+    global _det_want_n
+    with _det_want_cv:
+        _det_want_n += 1
+
+
+def _det_want_leave():
+    global _det_want_n
+    with _det_want_cv:
+        if _det_want_n > 0:
+            _det_want_n -= 1
+        if _det_want_n == 0:
+            _det_want_cv.notify_all()
+
+
+def _det_want_wait():
+    """采样循环每次检测前调用：有人在等检测器就阻塞等它们用完。
+
+    用 Condition 阻塞（不是 sleep 轮询）：轮询会把 GIL 搅得很碎，预览那侧
+    sleep 醒来抢不到 GIL，反而多等几百毫秒。
+    """
+    with _det_want_cv:
+        while _det_want_n > 0:
+            _det_want_cv.wait(0.05)
+
 
 def _cache_snap() -> dict:
     """取一份快照。
@@ -1176,12 +1211,16 @@ def _dfm_by_name(name: str):
 def _detect_boxes(frame, detector: str, thresh: float) -> list:
     """整帧检测：和 _preview_job 里那一步**完全同一条**（同一把锁、同一个 thresh）。"""
     det = _detector(detector)
-    with _det_run_lock:
-        det.thresh = float(thresh)
-        try:
-            return det.detect(frame) or []
-        except Exception as e:                            # noqa: BLE001
-            raise _BadInput("检测失败：%s" % (str(e)[:200],), 500)
+    _det_want_enter()                     # 预览/检测优先：后台采样会让路
+    try:
+        with _det_run_lock:
+            det.thresh = float(thresh)
+            try:
+                return det.detect(frame) or []
+            except Exception as e:                            # noqa: BLE001
+                raise _BadInput("检测失败：%s" % (str(e)[:200],), 500)
+    finally:
+        _det_want_leave()
 
 
 def _face_vector_from_frame(frame, det_box, box_xyxy):

@@ -259,6 +259,7 @@ def merge_videos(dir: str = ""):
 def merge_prepare(body: dict):
     """视频 → 可合成项目（抽帧 + 对齐）。跑在后台，进度用 /status 拉。"""
     body = _as_dict(body)
+    _analyze_cancel("prepare")         # 导入新视频：旧素材的采样停掉
     video = _norm_path(body.get("video"))
     if video is None:
         raise _BadInput("缺少 video：要一个视频文件路径")
@@ -378,6 +379,7 @@ def merge_prepare_status():
 def merge_open(body: dict):
     """打开一个 DFL 项目目录（data_dst / aligned / 裸帧目录）或一个视频。"""
     body = _as_dict(body)
+    _analyze_cancel("open")            # 换素材：上一份的采样已无意义（新 open 后会重新 analyze）
     p = _norm_path(body.get("path"))
     if p is None:
         raise _BadInput("缺少 path：要一个 DFL 项目目录或视频文件")
@@ -530,6 +532,7 @@ def merge_export(body: dict):
       · 给了帧目录 -> 老路：4.0 MergeStudio 子进程一口气出 mp4（下面的代码）。
     """
     body = _as_dict(body)
+    _analyze_cancel("export")            # 开始导出：后台时间轴采样立刻收摊，别白烧算力
     # ---- 检测策略：沿用 DFL = 走项目模式（用现成 aligned，不重新检测）----
     # 这是**两个按钮合成一个按钮之后唯一的区分依据**（界面上那格「总是重检 / 沿用 DFL」）。
     # 判定规则见 _dfl_mode_state()：同名文件夹 + aligned/ + 至少一张帧图，仅此而已。
@@ -969,12 +972,16 @@ def merge_detect(idx: int, model: str = _DEFAULT_DETECTOR, thresh: float = 0.5):
     det_name = _detector_val(model)
     frame, total = _frame_image(idx)
     det = _detector(det_name)
-    with _det_run_lock:                    # thresh 是共享检测器上的可变字段
-        det.thresh = t
-        try:
-            boxes = det.detect(frame)
-        except Exception as e:
-            raise _BadInput("检测失败：%s" % str(e)[:200], 500)
+    _det_want_enter()                      # 预览/检测优先：后台采样会让路
+    try:
+        with _det_run_lock:                    # thresh 是共享检测器上的可变字段
+            det.thresh = t
+            try:
+                boxes = det.detect(frame)
+            except Exception as e:
+                raise _BadInput("检测失败：%s" % str(e)[:200], 500)
+    finally:
+        _det_want_leave()
     h, w = frame.shape[:2]
     # 每张脸顺手回归一次 68 点（2D106）：前端点「＋」时直接把它交给
     # /api/merge/faces/add 落库，和人脸库 extract 的取点链路是同一条。
@@ -984,11 +991,109 @@ def merge_detect(idx: int, model: str = _DEFAULT_DETECTOR, thresh: float = 0.5):
                model=model, detector=det_name, thresh=t, boxes=boxes)
 
 
+# ============================================================
+# 时间轴人脸轨采样（/api/merge/analyze）—— 后台任务，可被导出中断
+# ============================================================
+_ANALYZE_LOCK = threading.Lock()
+_ANALYZE = {"token": 0, "running": False, "done": False, "cancel": False,
+            "cancelled": False, "step": 12, "detector": "", "thresh": 0.5,
+            "total": 0, "scanned": 0, "marks": None, "error": "",
+            "truncated": False, "truncated_msg": "",
+            "started_at": 0.0, "finished_at": 0.0, "cancelled_by": ""}
+
+
+def _analyze_cancel(reason: str = ""):
+    """中断正在跑的采样（导出开始 / 换素材时调）。不等待它退出 ——
+    采样循环在每格检测前后都会看 token / cancel，很快就会自己收摊。"""
+    with _ANALYZE_LOCK:
+        if _ANALYZE.get("running"):
+            _ANALYZE["cancel"] = True
+            if reason:
+                _ANALYZE["cancelled_by"] = str(reason)
+
+
+def _analyze_stop_requested(tok) -> bool:
+    with _ANALYZE_LOCK:
+        return bool(_ANALYZE.get("cancel")) or int(_ANALYZE.get("token") or 0) != int(tok)
+
+
+def _analyze_worker(tok, step, det_name, t, total):
+    """后台线程：按 step 扫全片统计每帧的人脸数；可被 _analyze_cancel 打断。
+
+    每格检测前先 _det_want_wait()：预览 / 检测要用检测器就让路，别让采样把
+    _det_run_lock 一直占着。单帧检测失败不该让整次分析挂掉（少一个采样点而已），
+    连续 8 次才判系统性问题（口径和以前一样）。
+    """
+    marks, idx, scanned, broken = [], 0, 0, ""
+    fail_streak, fail_first = 0, ""
+    cancelled = False
+    err = ""
+    try:
+        det = _detector(det_name)
+        while idx < total:
+            if _analyze_stop_requested(tok):
+                cancelled = True
+                break
+            try:
+                frame, _n = _frame_image(idx)
+            except _BadInput as e:
+                broken = e.msg
+                break
+            # 有人等着用检测器：让到它们用完（普通请求只等当前这一格，~20ms）
+            _det_want_wait()
+            if _analyze_stop_requested(tok):
+                cancelled = True
+                break
+            with _det_run_lock:
+                if _analyze_stop_requested(tok):
+                    cancelled = True
+                    break
+                det.thresh = t
+                try:
+                    boxes = det.detect(frame)
+                    fail_streak = 0
+                except Exception as e:                 # noqa: BLE001
+                    fail_streak += 1
+                    if not fail_first:
+                        fail_first = "第 %d 帧：%s" % (idx, str(e)[:200])
+                    if fail_streak >= 8:
+                        raise _BadInput(
+                            "检测连续失败 %d 次（%s）—— 不是单帧问题，先看输出页有没有 CUDA / 显存报错"
+                            % (fail_streak, fail_first), 500)
+                    boxes = []
+            marks.append({"idx": idx, "count": len(boxes),
+                          "box": boxes[0]["box"] if boxes else None})
+            scanned += 1
+            idx += step
+            with _ANALYZE_LOCK:
+                if int(_ANALYZE.get("token") or 0) == int(tok):
+                    _ANALYZE["scanned"] = scanned
+    except _BadInput as e:
+        err = e.msg
+    except Exception as e:                            # noqa: BLE001
+        traceback.print_exc()
+        err = "%s: %s" % (e.__class__.__name__, str(e)[:200])
+    with _ANALYZE_LOCK:
+        if int(_ANALYZE.get("token") or 0) == int(tok):
+            _ANALYZE.update(running=False, done=True, scanned=scanned,
+                            marks=(None if err else marks), error=err,
+                            truncated=bool(broken), truncated_msg=broken,
+                            cancelled=bool(cancelled),
+                            cancelled_by=(_ANALYZE.get("cancelled_by") or "") if cancelled else "",
+                            finished_at=time.time())
+
+
 @router.get("/api/merge/analyze")
 @_api
 def merge_analyze(step: int = 12, model: str = _DEFAULT_DETECTOR, thresh: float = 0.5):
-    """按步长扫全片，统计每帧的人脸数，给时间轴的人脸轨用。
-    486 帧 / step=12 → 41 次推理，约 20 秒。model 缺省 = tinymog。"""
+    """按步长扫全片统计每帧的人脸数，给时间轴人脸轨用（**后台跑，立刻返回**）。
+
+    以前这里是请求里同步扫完才回：486 帧 / step=12 要 20 秒，长片就是几十秒 ——
+    前端虽然没 await 它，但采样循环反复抢检测器，预览/检测只能排在后面等（看着
+    就是「载入预览要等采样点采完」）；用户点导出时它还在白烧算力。现在：起后台
+    线程扫、接口立刻回 token，前端轮询 /api/merge/analyze/status 拿结果；导出入口
+    会 _analyze_cancel() 中断它。model 缺省 = tinymog。
+    """
     step = _int_val("step", step, 1, 500, 12)
     det_name = _detector_val(model)
     t = _float_val("thresh", thresh, 0.0, 1.0, 0.5)
@@ -997,43 +1102,42 @@ def merge_analyze(step: int = 12, model: str = _DEFAULT_DETECTOR, thresh: float 
     _check_cache_ready(snap)
     if total <= 0:
         raise _BadInput("还没有打开素材（先 /api/merge/open 或 /api/merge/prepare）", 409)
-    det = _detector(det_name)
 
-    marks, idx, scanned, broken = [], 0, 0, ""
-    # 单帧检测失败不该让整次分析挂掉：那只是一帧没读到脸，时间轴上少一个采样点而已。
-    # 以前这里是 raise，于是第 43608 帧一次 ORT 抖动（CUDA failure 900 那种）就把整条
-    # 分析废掉，界面上弹一句「分析失败」—— 而此时导出页正显示「12535 帧 完成」，
-    # 两件事没关系，用户却只能看到一条红字。
-    # 连续 _DET_FAIL_MAX 次才真放弃：那是系统性问题（context 坏了 / 模型没加载），
-    # 继续扫只会把同一句话重复上万次。
-    _fail_streak = 0
-    _fail_first = ""
-    _DET_FAIL_MAX = 8
-    while idx < total:
-        try:
-            frame, _n = _frame_image(idx)
-        except _BadInput as e:              # 扫到一半文件没了：别装作扫完了
-            broken = e.msg
-            break
-        with _det_run_lock:
-            det.thresh = t
-            try:
-                boxes = det.detect(frame)
-                _fail_streak = 0
-            except Exception as e:
-                _fail_streak += 1
-                if not _fail_first:
-                    _fail_first = "第 %d 帧：%s" % (idx, str(e)[:200])
-                if _fail_streak >= _DET_FAIL_MAX:
-                    raise _BadInput("检测连续失败 %d 次（%s）—— 不是单帧问题，先看输出页有没有 CUDA / 显存报错" % (_fail_streak, _fail_first), 500)
-                boxes = []            # 这一帧按「没脸」算，继续往下扫
-        marks.append({"idx": idx, "count": len(boxes),
-                      "box": boxes[0]["box"] if boxes else None})
-        scanned += 1
-        idx += step
-    return _ok(total=total, step=step, scanned=scanned, model=model,
-               detector=det_name, thresh=t, marks=marks, truncated=bool(broken),
-               error=broken)
+    with _ANALYZE_LOCK:
+        # 上一单还在跑：让它退出（token 变了，它下一格就会看到），自己接新的一单
+        _ANALYZE["cancel"] = True
+        tok = int(_ANALYZE.get("token") or 0) + 1
+        _ANALYZE.update({"token": tok, "running": True, "done": False, "cancel": False,
+                         "cancelled": False, "step": step, "detector": det_name,
+                         "thresh": t, "total": total, "scanned": 0, "marks": None,
+                         "error": "", "truncated": False, "truncated_msg": "",
+                         "started_at": time.time(), "finished_at": 0.0,
+                         "cancelled_by": ""})
+    threading.Thread(target=_analyze_worker, args=(tok, step, det_name, t, total),
+                     daemon=True, name="merge-analyze").start()
+    return _ok(started=True, running=True, token=tok, step=step, total=total,
+               detector=det_name, thresh=t, model=model)
+
+
+@router.get("/api/merge/analyze/status")
+@_api
+def merge_analyze_status(token: int = 0):
+    """时间轴采样的进度 / 结果。token 不给 = 看最新一单；给了旧 token = 那单已被顶掉。"""
+    with _ANALYZE_LOCK:
+        st = dict(_ANALYZE)
+    tok = int(st.get("token") or 0)
+    if token and int(token) != tok:
+        return _ok(running=False, done=True, token=int(token), stale=True,
+                   cancelled=True, scanned=0, total=0, step=0, detector="",
+                   marks=[], error="", truncated=False, truncated_msg="")
+    return _ok(running=bool(st.get("running")), done=bool(st.get("done")),
+               token=tok, stale=False, cancelled=bool(st.get("cancelled")),
+               step=st.get("step"), detector=st.get("detector") or "",
+               total=int(st.get("total") or 0), scanned=int(st.get("scanned") or 0),
+               marks=st.get("marks"), error=str(st.get("error") or ""),
+               truncated=bool(st.get("truncated")),
+               truncated_msg=str(st.get("truncated_msg") or ""))
+
 
 
 @router.post("/api/merge/project")
@@ -1686,6 +1790,7 @@ def merge_export_project(body: dict):
       （拒绝是 HTTP 400 + need_mb/avail_mb/suggest 等结构化字段）。
     """
     body = _as_dict(body)
+    _analyze_cancel("export")
     _eff.log_request("/api/merge/export-project", body)
     project = _norm_path(body.get("project_dir") or body.get("project"))
     if project is None:
@@ -2301,6 +2406,7 @@ from ..app import (
 
 from .compose import (
     _body_idx, _cache_mode, _cache_set, _cache_snap, _check_cache_ready, _det_run_lock,
+    _det_want_enter, _det_want_leave, _det_want_wait,
     _detector, _detector_val, _face_debug_payload, _frame_body, _frame_image, _frame_payload,
     _has_dfl_meta, _merge_query_into, _merged_from_export, _scan_first, _with_kps68,
 )

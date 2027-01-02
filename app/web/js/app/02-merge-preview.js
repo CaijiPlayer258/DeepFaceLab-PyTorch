@@ -578,28 +578,48 @@
     }, 120);
   });
 
+  /* 时间轴人脸轨采样（采样点）。/api/merge/analyze 现在是**后台任务**：接口立刻回 token，
+     后台线程接着扫，前端每 500ms 查一次 status。预览载入不再等它；导出开始后后端会把
+     采样中断（status 回 cancelled / stale，这里静默处理）。 */
+  var MG_ANALYZE = { token: 0, timer: null };
   window.mvAnalyze = function (step) {
     var mv = window.__mv || {};
     if (!mv.path) { toast("先打开视频", "分析需要先选一个视频", "info"); return; }
     step = step || 12;
-    toast("开始分析", "每隔 " + step + " 帧检测一次，稍等…", "info");
+    if (MG_ANALYZE.timer) { clearInterval(MG_ANALYZE.timer); MG_ANALYZE.timer = null; }
+    var myToken = ++MG_ANALYZE.token;
+    toast("开始分析", "每隔 " + step + " 帧检测一次（后台跑，不挡预览）", "info");
     var t0 = Date.now();
     fetch("/api/merge/analyze?step=" + step + "&model=" + encodeURIComponent(mgDetectorName()))
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (!d.marks) { toast("分析失败", d.detail || "未知错误", "error"); return; }
-        var faces = [];
-        d.marks.forEach(function (m) {
-          if (m.count > 0) {
-            faces.push({ s: m.idx, e: Math.min(d.total, m.idx + d.step), n: m.count });
-          }
-        });
-        if (window.MergeTimeline && window.MergeTimeline.setData) {
-          window.MergeTimeline.setData({ faces: faces });
-        }
-        toast("分析完成",
-          d.scanned + " 个采样点 · " + faces.length + " 处有脸 · 用时 " + ((Date.now() - t0) / 1000).toFixed(1) + " 秒",
-          "success");
+        if (!d || d.ok === false) { toast("分析失败", (d && (d.detail || d.error)) || "未知错误", "error"); return; }
+        var tok = d.token;
+        MG_ANALYZE.timer = setInterval(function () {
+          if (myToken !== MG_ANALYZE.token) return;
+          fetch("/api/merge/analyze/status?token=" + encodeURIComponent(tok))
+            .then(function (r2) { return r2.json(); })
+            .then(function (s) {
+              if (myToken !== MG_ANALYZE.token) return;
+              if (!s || s.ok === false) return;
+              if (s.running) return;
+              clearInterval(MG_ANALYZE.timer); MG_ANALYZE.timer = null;
+              if (s.cancelled || s.stale) return;      /* 被导出/换素材/新一单顶掉：静默 */
+              if (!s.marks) { toast("分析失败", String(s.error || "未知错误"), "error"); return; }
+              var faces = [];
+              s.marks.forEach(function (m) {
+                if (m.count > 0) {
+                  faces.push({ s: m.idx, e: Math.min(s.total, m.idx + s.step), n: m.count });
+                }
+              });
+              if (window.MergeTimeline && window.MergeTimeline.setData) {
+                window.MergeTimeline.setData({ faces: faces });
+              }
+              toast("分析完成",
+                s.scanned + " 个采样点 · " + faces.length + " 处有脸 · 用时 " + ((Date.now() - t0) / 1000).toFixed(1) + " 秒",
+                "success");
+            }).catch(function () {});
+        }, 500);
       })
       .catch(function (e) { toast("分析失败", String((e && e.message) || e), "error"); });
   };

@@ -1581,9 +1581,13 @@ def _warm_do(dfms, names, det_name, t_req):
             # 和 /preview 里那个 = _float_val(..., 0.5) 的默认一致。
             try:
                 import numpy as _np
-                with _det_run_lock:
-                    det.thresh = 0.5
-                    det.detect(_np.zeros((720, 1280, 3), _np.uint8))
+                _det_want_enter()               # 预热也要抢在后台采样前面
+                try:
+                    with _det_run_lock:
+                        det.thresh = 0.5
+                        det.detect(_np.zeros((720, 1280, 3), _np.uint8))
+                finally:
+                    _det_want_leave()
             except Exception:                  # noqa: BLE001
                 pass
             box["ms"] = round((time.time() - t) * 1000.0, 1)
@@ -1726,7 +1730,8 @@ from ..app import (
 )
 
 from .compose import (
-    _det_run_lock, _detect_boxes, _detector, _detector_val, _frame_landmarks,
+    _det_run_lock, _det_want_enter, _det_want_leave,
+    _detect_boxes, _detector, _detector_val, _frame_landmarks,
 )
 
 from .._media.frames import (
